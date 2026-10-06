@@ -138,9 +138,13 @@ class EIP8141(BaseFork):
     def _frame_transaction_charged_bytes(
         cls,
         frames: Sequence[FrameGasInfo],
+        nonce_keys: Sequence[int],
+        nonce_seq: int,
     ) -> List[Bytes]:
         """
-        Return the `data` of each frame, as priced as calldata.
+        Return the transaction's byte fields priced as calldata: the
+        `data` of each frame, plus any nonce field encoding priced by a
+        later EIP.
 
         The canonical signature hash commits only to the length of the
         proof in a `PROOF` frame's data, so it stands in as that many
@@ -155,7 +159,9 @@ class EIP8141(BaseFork):
                     data[:PROOF_CLAIM_LENGTH] + b"\xff" * proof_length
                 )
             charged_bytes.append(data)
-        return charged_bytes
+        return charged_bytes + cls._frame_transaction_nonce_bytes(
+            nonce_keys, nonce_seq
+        )
 
     @classmethod
     def _frame_list(
@@ -215,11 +221,15 @@ class EIP8141(BaseFork):
             *,
             frames: Sequence[FrameGasInfo] | int,
             sender: BytesConvertible | None = None,
+            nonce_keys: Sequence[int] = (0,),
+            nonce_seq: int = 0,
         ) -> int:
             frame_list = cls._frame_list(frames)
             data_length = sum(
                 len(data)
-                for data in cls._frame_transaction_charged_bytes(frame_list)
+                for data in cls._frame_transaction_charged_bytes(
+                    frame_list, nonce_keys, nonce_seq
+                )
             )
             return cls._frame_transaction_base_cost(frame_list, sender) + (
                 data_length
@@ -289,6 +299,8 @@ class EIP8141(BaseFork):
             *,
             frames: Sequence[FrameGasInfo] | int,
             sender: BytesConvertible | None = None,
+            nonce_keys: Sequence[int] = (0,),
+            nonce_seq: int = 0,
             return_cost_deducted_prior_execution: bool = False,
         ) -> int:
             frame_list = cls._frame_list(frames)
@@ -296,7 +308,9 @@ class EIP8141(BaseFork):
                 frame_list, sender
             ) + sum(
                 calldata_gas_calculator(data=data)
-                for data in cls._frame_transaction_charged_bytes(frame_list)
+                for data in cls._frame_transaction_charged_bytes(
+                    frame_list, nonce_keys, nonce_seq
+                )
             )
 
             if return_cost_deducted_prior_execution:
@@ -312,7 +326,12 @@ class EIP8141(BaseFork):
             )
             return max(
                 standard_gas_limit,
-                floor_cost_calculator(frames=frame_list, sender=sender)
+                floor_cost_calculator(
+                    frames=frame_list,
+                    sender=sender,
+                    nonce_keys=nonce_keys,
+                    nonce_seq=nonce_seq,
+                )
                 + total_state_gas,
             )
 
