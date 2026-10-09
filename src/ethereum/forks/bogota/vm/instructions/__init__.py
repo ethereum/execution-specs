@@ -16,6 +16,7 @@ import enum
 from typing import Callable, Dict, FrozenSet
 
 from . import arithmetic as arithmetic_instructions
+from . import assertion as assertion_instructions
 from . import bitwise as bitwise_instructions
 from . import block as block_instructions
 from . import comparison as comparison_instructions
@@ -216,6 +217,9 @@ class Ops(enum.Enum):
     FRAMEDATACOPY = 0xB2
     FRAMEPARAM = 0xB3
     HASCLAIM = 0xB4
+    TXTRACE = 0xB6
+    TXDIFF = 0xB7
+    EVENTDATACOPY = 0xB8
 
     # System Operations
     CREATE = 0xF0
@@ -380,6 +384,9 @@ op_implementation: Dict[Ops, Callable] = {
     Ops.FRAMEDATACOPY: frame_instructions.framedatacopy,
     Ops.FRAMEPARAM: frame_instructions.frameparam,
     Ops.HASCLAIM: frame_instructions.hasclaim,
+    Ops.TXTRACE: assertion_instructions.txtrace,
+    Ops.TXDIFF: assertion_instructions.txdiff,
+    Ops.EVENTDATACOPY: assertion_instructions.eventdatacopy,
     Ops.CREATE: system_instructions.create,
     Ops.RETURN: system_instructions.return_,
     Ops.CALL: system_instructions.call,
