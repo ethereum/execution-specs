@@ -180,12 +180,14 @@ class EIP8141(BaseFork):
         cls,
         frames: Sequence[FrameGasInfo],
         sender: BytesConvertible | None,
+        nonce_keys: Sequence[int],
     ) -> int:
         """
         Return the costs a frame transaction always pays regardless of
-        execution: the base cost, the per-frame cost, and the value
-        transfer cost of each value-bearing frame whose explicit target
-        differs from the sender.
+        execution: the base cost, the per-frame cost, the value transfer
+        cost of each value-bearing frame whose explicit target differs
+        from the sender, and any nonce key access cost priced by a later
+        EIP.
         """
         gas_costs = cls.gas_costs()
         value_transfer_cost = 0
@@ -202,6 +204,7 @@ class EIP8141(BaseFork):
             gas_costs.TX_FRAME_INTRINSIC
             + len(frames) * gas_costs.TX_PER_FRAME
             + value_transfer_cost
+            + cls._frame_transaction_nonce_access_cost(nonce_keys)
         )
 
     @classmethod
@@ -231,7 +234,9 @@ class EIP8141(BaseFork):
                     frame_list, nonce_keys, nonce_seq
                 )
             )
-            return cls._frame_transaction_base_cost(frame_list, sender) + (
+            return cls._frame_transaction_base_cost(
+                frame_list, sender, nonce_keys
+            ) + (
                 data_length
                 * gas_costs.TX_DATA_TOKEN_STANDARD
                 * gas_costs.TX_DATA_TOKEN_FLOOR
@@ -305,7 +310,7 @@ class EIP8141(BaseFork):
         ) -> int:
             frame_list = cls._frame_list(frames)
             intrinsic_cost = cls._frame_transaction_base_cost(
-                frame_list, sender
+                frame_list, sender, nonce_keys
             ) + sum(
                 calldata_gas_calculator(data=data)
                 for data in cls._frame_transaction_charged_bytes(
