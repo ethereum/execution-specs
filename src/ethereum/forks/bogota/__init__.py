@@ -6,11 +6,13 @@ accepted.
 ### Changes
 
 - [EIP-7851: Code-Controlled EOA Delegation][EIP-7851]
+- [EIP-8151: Account Code Restricted ecRecover][EIP-8151]
 
 ### Releases
 
 [EIP-8081]: https://eips.ethereum.org/EIPS/eip-8081
 [EIP-7851]: https://eips.ethereum.org/EIPS/eip-7851
+[EIP-8151]: https://eips.ethereum.org/EIPS/eip-8151
 """
 
 from ethereum.fork_criteria import ForkCriteria, Unscheduled
