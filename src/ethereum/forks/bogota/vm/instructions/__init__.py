@@ -218,8 +218,7 @@ class Ops(enum.Enum):
     FRAMEPARAM = 0xB3
     HASCLAIM = 0xB4
     TXTRACE = 0xB6
-    TXDIFF = 0xB7
-    EVENTDATACOPY = 0xB8
+    EVENTDATACOPY = 0xB7
 
     # System Operations
     CREATE = 0xF0
@@ -385,7 +384,6 @@ op_implementation: Dict[Ops, Callable] = {
     Ops.FRAMEPARAM: frame_instructions.frameparam,
     Ops.HASCLAIM: frame_instructions.hasclaim,
     Ops.TXTRACE: assertion_instructions.txtrace,
-    Ops.TXDIFF: assertion_instructions.txdiff,
     Ops.EVENTDATACOPY: assertion_instructions.eventdatacopy,
     Ops.CREATE: system_instructions.create,
     Ops.RETURN: system_instructions.return_,
