@@ -14,6 +14,7 @@ from execution_testing import (
     EOA,
     Address,
     Bytes,
+    Bytecode,
     Fork,
     Frame,
     GasConsumer,
@@ -21,6 +22,8 @@ from execution_testing import (
     Op,
     Transaction,
     add_kzg_version,
+    compute_create_address,
+    create_op,
 )
 from execution_testing.base_types import CamelModel
 from pydantic import TypeAdapter
@@ -250,3 +253,41 @@ def load_transaction_hash_vectors() -> Dict[str, TransactionHashVector]:
         TRANSACTION_HASH_VECTORS_PATH.read_text()
     )
     return {vector.name: vector for vector in vectors}
+
+
+def frame_data_create_code(create_opcode: Op, init_code: Bytecode) -> Bytecode:
+    """
+    Return factory code creating a contract with `create_opcode` from
+    the frame's data, which holds `init_code`.
+    """
+    size = len(init_code)
+    return (
+        Op.CALLDATACOPY(
+            0, 0, Op.CALLDATASIZE, data_size=size, new_memory_size=size
+        )
+        + Op.POP(
+            create_op(
+                create_opcode,
+                size=Op.CALLDATASIZE,
+                init_code_size=size,
+            )
+        )
+        + Op.STOP
+    )
+
+
+def created_address(
+    factory: Address, create_opcode: Op, init_code: Bytecode
+) -> Address:
+    """
+    Return the address a pre-state contract's first `create_opcode`
+    creation from `init_code` lands at.
+    """
+    # A contract deployed in the pre-state starts at nonce one.
+    return compute_create_address(
+        address=factory,
+        nonce=1,
+        salt=0,
+        initcode=init_code,
+        opcode=create_opcode,
+    )
