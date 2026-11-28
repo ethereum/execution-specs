@@ -36,7 +36,9 @@ from ..fork_types import ExecutionGas, StateGas
 from ..state_tracker import (
     TransactionState,
     account_deployable,
+    commit_pending_code_hash,
     copy_tx_state,
+    get_pending_code_hash,
     destroy_storage,
     get_account,
     get_code,
@@ -389,46 +391,56 @@ def process_create(evm: Evm) -> Evm:
 
     increment_nonce(tx_state, evm.current_target)
 
-    evm = process_call(evm)
-    if not evm.error:
-        created_account = get_account(tx_state, evm.current_target)
-        if created_account.code_hash != EMPTY_CODE_HASH:
-            # Code adopted through `SETCODEFROM` stays; the returned bytes
-            # are neither validated nor deposited, and cost nothing.
-            return evm
-        contract_code = evm.output
-        try:
-            if len(contract_code) > 0:
-                if contract_code[0] == 0xEF:
-                    raise InvalidContractPrefix
-            if len(contract_code) > MAX_CODE_SIZE:
-                raise OutOfGasError
-            # Hash cost for computing keccak256 of deployed bytecode
-            code_hash_gas = ExecutionGas(
-                GasCosts.OPCODE_KECCAK256_PER_WORD
-                * ceil32(ulen(contract_code))
-                // Uint(32)
-            )
-            charge_gas(evm, code_hash_gas)
-            code_deposit_state_gas = (
-                ulen(contract_code) * StateGasCosts.COST_PER_STATE_BYTE
-            )
-            charge_state_gas(evm, code_deposit_state_gas)
-        except ExceptionalHalt as error:
+    tx_state.active_frame_depth[evm.current_target] = (
+        tx_state.active_frame_depth.get(evm.current_target, 0) + 1
+    )
+    try:
+        evm = process_call(evm)
+        if not evm.error:
+            if get_pending_code_hash(tx_state, evm.current_target) is not None:
+                # Code adopted through `SETCODEFROM` is committed now; the
+                # returned bytes are neither validated nor deposited.
+                commit_pending_code_hash(tx_state, evm.current_target)
+                return evm
+            contract_code = evm.output
+            try:
+                if len(contract_code) > 0:
+                    if contract_code[0] == 0xEF:
+                        raise InvalidContractPrefix
+                if len(contract_code) > MAX_CODE_SIZE:
+                    raise OutOfGasError
+                # Hash cost for computing keccak256 of deployed bytecode
+                code_hash_gas = ExecutionGas(
+                    GasCosts.OPCODE_KECCAK256_PER_WORD
+                    * ceil32(ulen(contract_code))
+                    // Uint(32)
+                )
+                charge_gas(evm, code_hash_gas)
+                code_deposit_state_gas = (
+                    ulen(contract_code) * StateGasCosts.COST_PER_STATE_BYTE
+                )
+                charge_state_gas(evm, code_deposit_state_gas)
+            except ExceptionalHalt as error:
+                restore_tx_state(tx_state, snapshot)
+                restore_frame_context(evm.tx_env, frame_context_snapshot)
+                # A create frame never applies authorizations, so its
+                # baseline is still the frame's entry reservoir.
+                restore_state_gas(evm.gas_meter)
+                forfeit_remaining_gas(evm.gas_meter)
+                evm.output = b""
+                evm.error = error
+            else:
+                set_code(tx_state, evm.current_target, contract_code)
+        else:
             restore_tx_state(tx_state, snapshot)
             restore_frame_context(evm.tx_env, frame_context_snapshot)
-            # A create frame never applies authorizations, so its
-            # baseline is still the frame's entry reservoir.
-            restore_state_gas(evm.gas_meter)
-            forfeit_remaining_gas(evm.gas_meter)
-            evm.output = b""
-            evm.error = error
+        return evm
+    finally:
+        remaining = tx_state.active_frame_depth[evm.current_target] - 1
+        if remaining == 0:
+            del tx_state.active_frame_depth[evm.current_target]
         else:
-            set_code(tx_state, evm.current_target, contract_code)
-    else:
-        restore_tx_state(tx_state, snapshot)
-        restore_frame_context(evm.tx_env, frame_context_snapshot)
-    return evm
+            tx_state.active_frame_depth[evm.current_target] = remaining
 
 
 def process_call(evm: Evm) -> Evm:
@@ -453,6 +465,9 @@ def process_call(evm: Evm) -> Evm:
     snapshot = copy_tx_state(tx_state)
     frame_context_snapshot = copy_frame_context(evm.tx_env)
 
+    tx_state.active_frame_depth[evm.current_target] = (
+        tx_state.active_frame_depth.get(evm.current_target, 0) + 1
+    )
     # Execute message code and handle errors
     try:
         if evm.should_transfer_value and evm.value != 0:
@@ -504,7 +519,15 @@ def process_call(evm: Evm) -> Evm:
         restore_state_gas(evm.gas_meter)
         evm.error = error
 
+    remaining = tx_state.active_frame_depth[evm.current_target] - 1
+    if remaining == 0:
+        del tx_state.active_frame_depth[evm.current_target]
+    else:
+        tx_state.active_frame_depth[evm.current_target] = remaining
+
     if evm.error:
         restore_tx_state(tx_state, snapshot)
         restore_frame_context(evm.tx_env, frame_context_snapshot)
+    elif evm.current_target not in tx_state.active_frame_depth:
+        commit_pending_code_hash(tx_state, evm.current_target)
     return evm

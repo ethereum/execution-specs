@@ -106,6 +106,13 @@ class CodeChangeInSystemContract(ExceptionalHalt):
     pass
 
 
+
+class CodeChangeInDelegatedContext(ExceptionalHalt):
+    """
+    Raised when `SETCODEFROM` executes code other than the current account's
+    own regular deployed code (EIP-8298 / EIPs#12716).
+    """
+
 class OutOfBoundsRead(ExceptionalHalt):
     """
     Raised when an attempt was made to read data beyond the

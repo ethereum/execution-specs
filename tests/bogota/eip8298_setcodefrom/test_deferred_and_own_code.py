@@ -1,0 +1,614 @@
+"""
+Prototype STEEL tests for EIPs#12716 (EIP-8298 deferred SETCODEFROM and
+own-code restriction).
+
+Covers:
+1. Sudoswap mid-call codehash-spoof rejection (outermost active frame deferral)
+2. Safe DELEGATECALL / CALLCODE hijack halt + BAL source exclusion, contrasted
+   with DELEGATECALL to identical bytecode (own-code hash equality)
+3. Nested revert discarding pending code hash (both inner-revert keeping outer
+   pending hash and outer-revert discarding inner pending hash)
+4. Repeated-adoption gas (compared against pending hash) and adopt-then-restore
+   BAL net-zero code-change omission
+5. EIP-7702 EOA migration via delegate and nested DELEGATECALL migration helper
+6. EIP-8141 Frame-1 (SENDER) adoption visible in Frame-2 (SENDER), plus Frame-2
+   adoption revert preserving Frame-1 commitment
+7. Initcode RETURN conflict (non-empty 0xEF return silently ignored) and
+   initcode DELEGATECALL helper overriding returned runtime bytecode
+"""
+
+import pytest
+from execution_testing import (
+    Account,
+    Alloc,
+    AuthorizationTuple,
+    BalAccountExpectation,
+    Block,
+    BlockAccessListExpectation,
+    BlockchainTestFiller,
+    Bytecode,
+    CodeGasMeasure,
+    Conditional,
+    EOA,
+    Fork,
+    Frame,
+    Op,
+    StateTestFiller,
+    Transaction,
+    compute_create_address,
+)
+
+from ..eip8141_frame_transactions.spec import Spec as Spec8141
+from .helpers import (
+    MARKER_A,
+    MARKER_SLOT,
+    RESULT_SLOT,
+    SENTINEL,
+    SSTORE_MARKER_A,
+    SSTORE_MARKER_B,
+    adoption,
+    word,
+)
+from .spec import ref_spec_8298
+
+REFERENCE_SPEC_GIT_PATH = ref_spec_8298.git_path
+REFERENCE_SPEC_VERSION = ref_spec_8298.version
+
+pytestmark = pytest.mark.valid_from("Bogota")
+
+APPROVE_ALL = Op.APPROVE(0, 0, Spec8141.APPROVE_EXECUTION_AND_PAYMENT)
+
+
+def test_sudoswap_mid_call_spoof_blocked(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Verify an adopting contract cannot present the adopted code hash to a
+    router it calls during the same active frame, nor during a re-entrant
+    callback, and that the adopted code takes effect once its outermost frame
+    completes.
+    """
+    pair_template = pre.deploy_contract(SSTORE_MARKER_A)
+
+    router = pre.deploy_contract(
+        Op.SSTORE(0, Op.EXTCODEHASH(Op.CALLER))
+        + Op.SSTORE(1, Op.EXTCODESIZE(Op.CALLER))
+        + Op.MSTORE(0, 1)
+        + Op.POP(Op.CALL(address=Op.CALLER, args_size=32))
+        + Op.SSTORE(2, Op.EXTCODEHASH(Op.CALLER))
+        + Op.STOP
+    )
+
+    attacker_code = Conditional(
+        condition=Op.EQ(Op.CALLDATALOAD(0), 1),
+        if_true=Op.SSTORE(5, 0xAA) + Op.STOP,
+        if_false=(
+            Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(pair_template))
+            + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
+            + Op.POP(Op.CALL(address=router))
+            + Op.STOP
+        ),
+    )
+    attacker = pre.deploy_contract(attacker_code)
+
+    driver = pre.deploy_contract(
+        Op.POP(Op.CALL(address=attacker))
+        + Op.SSTORE(0, Op.EXTCODEHASH(attacker))
+        + Op.POP(Op.CALL(address=attacker))
+        + Op.STOP
+    )
+    sender = pre.fund_eoa()
+    tx = Transaction(sender=sender, to=driver, gas_limit=2_000_000)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[tx],
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        attacker: BalAccountExpectation(
+                            code_changes=adoption(1, SSTORE_MARKER_A),
+                        ),
+                    }
+                ),
+            )
+        ],
+        post={
+            attacker: Account(
+                code=SSTORE_MARKER_A,
+                storage={
+                    RESULT_SLOT: 1,
+                    1: attacker_code.keccak256(),
+                    5: 0xAA,
+                    MARKER_SLOT: MARKER_A,
+                },
+            ),
+            router: Account(
+                storage={
+                    0: attacker_code.keccak256(),
+                    1: len(attacker_code),
+                    2: attacker_code.keccak256(),
+                }
+            ),
+            driver: Account(storage={0: SSTORE_MARKER_A.keccak256()}),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "call_opcode",
+    [
+        pytest.param(Op.DELEGATECALL, id="DELEGATECALL"),
+        pytest.param(Op.CALLCODE, id="CALLCODE"),
+    ],
+)
+def test_safe_delegatecall_hijack_halts(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    call_opcode: Op,
+) -> None:
+    """
+    Verify a contract holding regular deployed code halts if a module or
+    library invoked via DELEGATECALL or CALLCODE executes SETCODEFROM, and
+    that the source is never accessed or added to the BAL.
+    """
+    evil_template = pre.deploy_contract(SSTORE_MARKER_A)
+    evil_module = pre.deploy_contract(
+        Op.POP(Op.SETCODEFROM(evil_template)) + Op.STOP
+    )
+    safe_code = (
+        Op.SSTORE(0, call_opcode(address=evil_module, gas=100_000)) + Op.STOP
+    )
+    safe_proxy = pre.deploy_contract(safe_code, storage={0: SENTINEL})
+    sender = pre.fund_eoa()
+    tx = Transaction(sender=sender, to=safe_proxy, gas_limit=300_000)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[tx],
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        safe_proxy: BalAccountExpectation(code_changes=[]),
+                        evil_template: None,
+                    }
+                ),
+            )
+        ],
+        post={
+            safe_proxy: Account(code=safe_code, storage={0: 0}),
+        },
+    )
+
+
+def test_delegatecall_same_code_allowed(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Verify EIPs#12716 compares code hashes rather than call opcodes: a
+    contract executing DELEGATECALL into a sibling holding identical bytecode
+    is allowed to record a pending adoption, which commits when its outermost
+    frame exits.
+    """
+    template = pre.deploy_contract(SSTORE_MARKER_A)
+    shared_code = Conditional(
+        condition=Op.EQ(Op.CALLDATALOAD(0), 1),
+        if_true=Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template)) + Op.STOP,
+        if_false=(
+            Op.MSTORE(0, 1)
+            + Op.SSTORE(
+                1,
+                Op.DELEGATECALL(address=Op.CALLDATALOAD(0), args_size=32),
+            )
+            + Op.SSTORE(2, Op.EXTCODEHASH(Op.ADDRESS))
+            + Op.STOP
+        ),
+    )
+    contract_a = pre.deploy_contract(shared_code)
+    sibling_b = pre.deploy_contract(shared_code)
+    sender = pre.fund_eoa()
+    tx = Transaction(
+        sender=sender,
+        to=contract_a,
+        data=word(sibling_b),
+    )
+
+    state_test(
+        pre=pre,
+        post={
+            contract_a: Account(
+                code=SSTORE_MARKER_A,
+                storage={
+                    RESULT_SLOT: 1,
+                    1: 1,
+                    2: shared_code.keccak256(),
+                },
+            ),
+            sibling_b: Account(code=shared_code, storage={}),
+        },
+        tx=tx,
+    )
+
+
+@pytest.mark.parametrize(
+    "revert_outer",
+    [
+        pytest.param(False, id="inner-reverts-outer-pending-kept"),
+        pytest.param(True, id="outer-reverts-inner-pending-discarded"),
+    ],
+)
+def test_nested_revert_pending_hash(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    revert_outer: bool,
+) -> None:
+    """
+    Verify pending code hashes follow EVM revert journaling:
+    - When inner re-entrant call records C and reverts, outer pending B is
+      restored (and a follow-up SETCODEFROM(B) pays warm unchanged gas, not
+      ACCOUNT_WRITE) and B commits on outer exit.
+    - When inner re-entrant call records C and succeeds (not yet written),
+      then outer frame reverts, pending C is discarded and BAL has no change.
+    """
+    template_b = pre.deploy_contract(SSTORE_MARKER_A)
+    template_c = pre.deploy_contract(SSTORE_MARKER_B)
+
+    if not revert_outer:
+        code = Conditional(
+            condition=Op.EQ(Op.CALLDATALOAD(0), 1),
+            if_true=Op.POP(Op.SETCODEFROM(template_c)) + Op.REVERT(0, 0),
+            if_false=(
+                Op.SSTORE(0, Op.SETCODEFROM(template_b))
+                + Op.MSTORE(0, 1)
+                + Op.SSTORE(1, Op.CALL(address=Op.ADDRESS, args_size=32))
+                + CodeGasMeasure(
+                    code=Op.SETCODEFROM(template_b),
+                    extra_stack_items=1,
+                    sstore_key=2,
+                )
+                + Op.STOP
+            ),
+        )
+        adopter = pre.deploy_contract(code)
+        sender = pre.fund_eoa()
+        tx = Transaction(sender=sender, to=adopter, gas_limit=2_000_000)
+
+        expected_warm_unchanged = Op.SETCODEFROM(
+            template_b,
+            address_warm=True,
+            source_valid=True,
+            code_changed=False,
+        ).gas_cost(fork)
+        blockchain_test(
+            pre=pre,
+            blocks=[
+                Block(
+                    txs=[tx],
+                    expected_block_access_list=BlockAccessListExpectation(
+                        account_expectations={
+                            adopter: BalAccountExpectation(
+                                code_changes=adoption(1, SSTORE_MARKER_A),
+                            )
+                        }
+                    ),
+                )
+            ],
+            post={
+                adopter: Account(
+                    code=SSTORE_MARKER_A,
+                    storage={0: 1, 1: 0, 2: expected_warm_unchanged},
+                )
+            },
+        )
+    else:
+        code = Conditional(
+            condition=Op.EQ(Op.CALLDATALOAD(0), 1),
+            if_true=Op.POP(Op.SETCODEFROM(template_c)) + Op.STOP,
+            if_false=(
+                Op.MSTORE(0, 1)
+                + Op.POP(Op.CALL(address=Op.ADDRESS, args_size=32))
+                + Op.REVERT(0, 0)
+            ),
+        )
+        adopter = pre.deploy_contract(code)
+        driver = pre.deploy_contract(
+            Op.SSTORE(0, Op.CALL(address=adopter)) + Op.STOP,
+            storage={0: SENTINEL},
+        )
+        sender = pre.fund_eoa()
+        tx = Transaction(sender=sender, to=driver, gas_limit=500_000)
+
+        blockchain_test(
+            pre=pre,
+            blocks=[
+                Block(
+                    txs=[tx],
+                    expected_block_access_list=BlockAccessListExpectation(
+                        account_expectations={
+                            adopter: BalAccountExpectation(code_changes=[]),
+                        }
+                    ),
+                )
+            ],
+            post={
+                adopter: Account(code=code, storage={}),
+                driver: Account(storage={0: 0}),
+            },
+        )
+
+
+def test_repeated_adoption_gas_and_self_restore_bal(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    Verify:
+    1. First SETCODEFROM(B) charges cold write (12,200).
+    2. Second SETCODEFROM(B) in the same frame compares against pending H_B
+       and charges warm unchanged (300, no ACCOUNT_WRITE).
+    3. Third SETCODEFROM(self) compares H_self against pending H_B, charges
+       warm write (9,300), replaces pending with H_self, and on frame exit
+       writes nothing -> BAL records NO code change.
+    """
+    template_b = pre.deploy_contract(SSTORE_MARKER_A)
+    code = (
+        CodeGasMeasure(
+            code=Op.SETCODEFROM(template_b),
+            extra_stack_items=1,
+            sstore_key=0,
+        )
+        + CodeGasMeasure(
+            code=Op.SETCODEFROM(template_b),
+            extra_stack_items=1,
+            sstore_key=1,
+        )
+        + CodeGasMeasure(
+            code=Op.SETCODEFROM(Op.ADDRESS),
+            extra_stack_items=1,
+            sstore_key=2,
+        )
+        + Op.STOP
+    )
+    adopter = pre.deploy_contract(code)
+    sender = pre.fund_eoa()
+    tx = Transaction(sender=sender, to=adopter, gas_limit=2_000_000)
+
+    expected_cold_write = Op.SETCODEFROM(
+        template_b,
+        address_warm=False,
+        source_valid=True,
+        code_changed=True,
+    ).gas_cost(fork)
+    expected_warm_unchanged = Op.SETCODEFROM(
+        template_b,
+        address_warm=True,
+        source_valid=True,
+        code_changed=False,
+    ).gas_cost(fork)
+    expected_warm_restore = (
+        Op.ADDRESS.gas_cost(fork)
+        + Op.SETCODEFROM(
+            address_warm=True,
+            source_valid=True,
+            code_changed=True,
+        ).gas_cost(fork)
+    )
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[tx],
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        adopter: BalAccountExpectation(code_changes=[]),
+                    }
+                ),
+            )
+        ],
+        post={
+            adopter: Account(
+                code=code,
+                storage={
+                    0: expected_cold_write,
+                    1: expected_warm_unchanged,
+                    2: expected_warm_restore,
+                },
+            )
+        },
+    )
+
+
+def test_eip7702_migration_via_delegatecall_helper(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Verify an EIP-7702 delegated EOA can migrate via a DELEGATECALL migration
+    helper (exempt from the regular-code own-code check), committing the
+    adopted PQ wallet code when the EOA's outermost frame ends so a second
+    call in the same tx runs the adopted code.
+    """
+    pq_wallet = pre.deploy_contract(SSTORE_MARKER_A)
+    migration_helper = pre.deploy_contract(
+        Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(pq_wallet)) + Op.STOP
+    )
+    delegator = pre.deploy_contract(
+        Op.SSTORE(1, Op.DELEGATECALL(address=migration_helper))
+        + Op.SSTORE(2, Op.EXTCODESIZE(Op.ADDRESS))
+        + Op.STOP
+    )
+    eoa: EOA = pre.fund_eoa()
+    driver = pre.deploy_contract(
+        Op.POP(Op.CALL(address=eoa))
+        + Op.SSTORE(0, Op.EXTCODEHASH(eoa))
+        + Op.POP(Op.CALL(address=eoa))
+        + Op.STOP
+    )
+    sponsor = pre.fund_eoa()
+    tx = Transaction(
+        sender=sponsor,
+        to=driver,
+        gas_limit=2_000_000,
+        authorization_list=[
+            AuthorizationTuple(
+                address=delegator,
+                nonce=0,
+                signer=eoa,
+            )
+        ],
+    )
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[tx],
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        eoa: BalAccountExpectation(
+                            code_changes=adoption(1, SSTORE_MARKER_A),
+                        ),
+                    }
+                ),
+            )
+        ],
+        post={
+            eoa: Account(
+                code=SSTORE_MARKER_A,
+                storage={
+                    RESULT_SLOT: 1,
+                    1: 1,
+                    2: 23,
+                    MARKER_SLOT: MARKER_A,
+                },
+            ),
+            driver: Account(storage={0: SSTORE_MARKER_A.keccak256()}),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "frame2_reverts",
+    [
+        pytest.param(False, id="frame2-runs-adopted-code"),
+        pytest.param(True, id="frame2-adopt-reverts-frame1-kept"),
+    ],
+)
+def test_eip8141_frame1_adopt_and_frame2_revert(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    frame2_reverts: bool,
+) -> None:
+    """
+    Verify in EIP-8141 frame transactions:
+    - Frame 0 (VERIFY) approves; Frame 1 (SENDER) executes SETCODEFROM(v2)
+      and exits -> outermost active frame ends -> v2 is committed.
+    - Frame 2 (SENDER) immediately runs v2 in the same tx.
+    - If Frame 2 runs SETCODEFROM(v3) and reverts, Frame 2's pending v3 is
+      discarded while Frame 1's committed v2 survives.
+    """
+    v3_code = SSTORE_MARKER_B
+    v3 = pre.deploy_contract(v3_code)
+    if frame2_reverts:
+        v2_code = Op.POP(Op.SETCODEFROM(v3)) + Op.REVERT(0, 0)
+    else:
+        v2_code = SSTORE_MARKER_A
+    v2 = pre.deploy_contract(v2_code)
+
+    sender_code = Conditional(
+        condition=Op.ISZERO(Op.TXPARAM(Spec8141.TXPARAM_CURRENT_FRAME_INDEX)),
+        if_true=APPROVE_ALL,
+        if_false=Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(v2)) + Op.STOP,
+    )
+    sender = pre.deploy_contract(sender_code, balance=10**18)
+
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[Frame.verify(), Frame.sender(), Frame.sender()],
+    )
+
+    expected_storage = (
+        {RESULT_SLOT: 1}
+        if frame2_reverts
+        else {RESULT_SLOT: 1, MARKER_SLOT: MARKER_A}
+    )
+    state_test(
+        pre=pre,
+        post={sender: Account(code=v2_code, storage=expected_storage)},
+        tx=tx,
+    )
+
+
+@pytest.mark.parametrize(
+    "via_delegatecall_helper",
+    [
+        pytest.param(False, id="direct-initcode-with-0xEF-return"),
+        pytest.param(True, id="delegatecall-helper-overrides-return"),
+    ],
+)
+def test_initcode_return_conflict_and_delegatecall_helper(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    via_delegatecall_helper: bool,
+) -> None:
+    """
+    Demonstrate EIPs#12716 initcode behavior (highlighting the exact review
+    questions on RETURN conflict and initcode DELEGATECALL):
+    - During initcode, EXTCODEHASH(ADDRESS) stays EMPTY_CODE_HASH even after
+      SETCODEFROM succeeds.
+    - Both direct initcode returning invalid 0xEF00 bytes and initcode calling
+      a DELEGATECALL helper that runs SETCODEFROM while returning valid
+      runtime bytes silently discard the returned bytes and deploy template.
+    """
+    template = pre.deploy_contract(SSTORE_MARKER_A)
+    helper = pre.deploy_contract(
+        Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template)) + Op.STOP
+    )
+    if not via_delegatecall_helper:
+        initcode = (
+            Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template))
+            + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
+            + Op.MSTORE8(0, 0xEF)
+            + Op.MSTORE8(1, 0x00)
+            + Op.RETURN(0, 2)
+        )
+    else:
+        initcode = (
+            Op.SSTORE(2, Op.DELEGATECALL(address=helper))
+            + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
+            + Op.MSTORE8(0, 0x00)
+            + Op.RETURN(0, 1)
+        )
+
+    factory = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.SSTORE(0, Op.CREATE(0, 0, Op.CALLDATASIZE))
+        + Op.STOP
+    )
+    created = compute_create_address(address=factory, nonce=1)
+    sender = pre.fund_eoa()
+    tx = Transaction(sender=sender, to=factory, data=initcode)
+
+    expected_storage = {
+        RESULT_SLOT: 1,
+        1: Bytecode().keccak256(),
+    }
+    if via_delegatecall_helper:
+        expected_storage[2] = 1
+
+    state_test(
+        pre=pre,
+        post={
+            factory: Account(storage={0: created}),
+            created: Account(code=SSTORE_MARKER_A, storage=expected_storage),
+        },
+        tx=tx,
+    )

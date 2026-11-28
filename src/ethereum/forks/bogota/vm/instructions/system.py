@@ -18,13 +18,15 @@ from ethereum_types.bytes import Bytes
 from ethereum_types.numeric import U256, Uint
 
 from ethereum.crypto.hash import Hash32
+from ethereum.crypto.hash import keccak256
 from ethereum.state import EMPTY_CODE_HASH, Address
 from ethereum.utils.numeric import ceil32
 
 from ...fork_types import ExecutionGas, StateGas
 from ...state_tracker import (
     account_deployable,
-    adopt_code,
+    get_pending_code_hash,
+    set_pending_code_hash,
     get_account,
     get_account_optional,
     get_code,
@@ -38,9 +40,10 @@ from ...utils.address import (
     compute_create2_contract_address,
     to_address_masked,
 )
-from ...vm.eoa_delegation import calculate_delegation_cost
+from ...vm.eoa_delegation import calculate_delegation_cost, is_valid_delegation
 from .. import CALL_SUCCESS, Evm, emit_transfer_log, incorporate_child
 from ..exceptions import (
+    CodeChangeInDelegatedContext,
     CodeChangeInSystemContract,
     OutOfGasError,
     Revert,
@@ -829,6 +832,16 @@ def setcodefrom(evm: Evm) -> None:
     if evm.current_target in SYSTEM_CONTRACTS:
         raise CodeChangeInSystemContract
 
+    tx_state = evm.tx_env.state
+    current_account = get_account(tx_state, evm.current_target)
+    if current_account.code_hash != EMPTY_CODE_HASH:
+        current_code = get_code(tx_state, current_account.code_hash)
+        if (
+            not is_valid_delegation(current_code)
+            and keccak256(evm.code) != current_account.code_hash
+        ):
+            raise CodeChangeInDelegatedContext
+
     # STACK
     source = to_address_masked(pop(evm.stack))
 
@@ -844,12 +857,12 @@ def setcodefrom(evm: Evm) -> None:
     charge_gas(evm, access_gas_cost)
 
     # STATE ACCESS (STATE-DEPENDENT GAS)
-    # A valid `source` also pays to compare the current account's code hash
-    # with its own, and to write it when the two differ.
+    # A valid `source` also pays to compare `source.code_hash` with the
+    # pending code hash (if any) or the current account's code hash, and
+    # pays `ACCOUNT_WRITE` when they differ.
     if is_cold_access:
         evm.accessed_addresses.add(source)
 
-    tx_state = evm.tx_env.state
     source_account = get_account_optional(tx_state, source)
     success = U256(0)
     new_code_hash: Optional[Hash32] = None
@@ -861,14 +874,18 @@ def setcodefrom(evm: Evm) -> None:
     ):
         success = U256(1)
         charge_gas(evm, GasCosts.WARM_ACCESS)
-        current_account = get_account(tx_state, evm.current_target)
-        if current_account.code_hash != source_account.code_hash:
+        effective_code_hash = get_pending_code_hash(
+            tx_state, evm.current_target
+        )
+        if effective_code_hash is None:
+            effective_code_hash = current_account.code_hash
+        if effective_code_hash != source_account.code_hash:
             charge_gas(evm, GasCosts.ACCOUNT_WRITE)
             new_code_hash = source_account.code_hash
 
     # OPERATION
     if new_code_hash is not None:
-        adopt_code(tx_state, evm.current_target, new_code_hash)
+        set_pending_code_hash(tx_state, evm.current_target, new_code_hash)
     push(evm.stack, success)
 
     # PROGRAM COUNTER
