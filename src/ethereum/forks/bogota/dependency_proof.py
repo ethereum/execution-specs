@@ -343,7 +343,7 @@ def validate_dependency_proof(
     # Every claim charges its full `gas_limit` to its transaction, so a
     # valid block never needs more verifier gas than its gas limit. Check
     # this before running any verifier.
-    if sum(dependency.gas_limit for dependency in dependencies) > (
+    if sum((dependency.gas_limit for dependency in dependencies), Uint(0)) > (
         header.gas_limit
     ):
         raise InvalidBlock("dependency verification exceeds block gas limit")
