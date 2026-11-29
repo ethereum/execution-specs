@@ -295,6 +295,8 @@ class ChainBuilderEthRPC(BaseEthRPC, namespace="eth"):
             block_number=payload.execution_payload.number,
             timestamp=payload.execution_payload.timestamp,
         )
+        if payload_fork.engine_new_payload_inclusion_list_transactions():
+            new_payload_args.append([])
         new_payload_version = payload_fork.engine_new_payload_version()
         assert new_payload_version is not None, (
             "Fork does not support engine new_payload"

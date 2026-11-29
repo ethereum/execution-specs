@@ -1001,9 +1001,12 @@ def test_method_versions() -> None:  # noqa: D103
 
     assert Amsterdam.engine_get_payload_version() == 6
     assert Amsterdam.engine_new_payload_version() == 5
+    assert Amsterdam.engine_forkchoice_updated_version() == 4
 
-    assert Bogota.engine_get_payload_version() == 6
-    assert Bogota.engine_new_payload_version() == 5
+    # EIP-8141 takes newPayloadV7; V6 is EIP-7805's.
+    assert Bogota.engine_get_payload_version() == 7
+    assert Bogota.engine_new_payload_version() == 7
+    assert Bogota.engine_forkchoice_updated_version() == 5
 
 
 def test_eips() -> None:  # noqa: D103

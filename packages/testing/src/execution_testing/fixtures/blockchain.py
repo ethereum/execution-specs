@@ -632,10 +632,18 @@ EngineNewPayloadV4Parameters = Tuple[
     List[Bytes],
 ]
 EngineNewPayloadV5Parameters = EngineNewPayloadV4Parameters
+EngineNewPayloadV7Parameters = Tuple[
+    FixtureExecutionPayload,
+    List[Hash],
+    Hash,
+    List[Bytes],
+    List[Bytes],
+]
 
 # Important: We check EngineNewPayloadV3Parameters first as it has more fields,
 # and pydantic has a weird behavior when the smaller tuple is checked first.
 EngineNewPayloadParameters = Union[
+    EngineNewPayloadV7Parameters,
     EngineNewPayloadV5Parameters,
     EngineNewPayloadV4Parameters,
     EngineNewPayloadV3Parameters,
@@ -672,6 +680,7 @@ class PayloadAttributes(CamelModel):
     max_blobs_per_block: HexNumber | None = None
     slot_number: HexNumber | None = None
     target_gas_limit: HexNumber | None = None
+    inclusion_list_transactions: List[Bytes] | None = None
 
     @classmethod
     def for_fork(
@@ -691,7 +700,8 @@ class PayloadAttributes(CamelModel):
 
         ``withdrawals`` and ``parent_beacon_block_root`` default to
         fork-appropriate empty values; blob and slot fields are populated
-        when the fork's engine API requires them.
+        when the fork's engine API requires them. The inclusion list is
+        empty: the test framework does not model EIP-7805 inclusion lists.
         """
         if withdrawals is None and fork.header_withdrawals_required():
             withdrawals = []
@@ -731,6 +741,11 @@ class PayloadAttributes(CamelModel):
                 if fork.engine_payload_attribute_target_gas_limit()
                 else None
             ),
+            inclusion_list_transactions=(
+                []
+                if fork.engine_payload_attribute_inclusion_list_transactions()
+                else None
+            ),
         )
 
 
@@ -754,8 +769,10 @@ def engine_new_payload_params(
 ) -> EngineNewPayloadParameters:
     """
     Build the ``engine_newPayloadVX`` parameters ``fork`` takes: the payload,
-    then the blob versioned hashes, the parent beacon block root and the
-    execution requests from the fork that added each.
+    then the blob versioned hashes, the parent beacon block root, the
+    execution requests and the inclusion list transactions from the fork that
+    added each. The inclusion list is empty: the test framework does not
+    model EIP-7805 inclusion lists.
     """
     params: List[Any] = [payload]
     if fork.engine_new_payload_blob_hashes():
@@ -772,6 +789,8 @@ def engine_new_payload_params(
         if requests is None:
             raise ValueError(f"Requests are required for {fork}.")
         params.append(requests)
+    if fork.engine_new_payload_inclusion_list_transactions():
+        params.append([])
     return cast(EngineNewPayloadParameters, tuple(params))
 
 
@@ -822,6 +841,12 @@ class FixtureEngineNewPayload(FixtureNewPayloadRequest):
             target_gas_limit=(
                 execution_payload.gas_limit
                 if self.forkchoice_updated_version >= 4
+                else None
+            ),
+            inclusion_list_transactions=(
+                self.params[4]
+                if self.forkchoice_updated_version >= 5
+                and len(self.params) >= 5
                 else None
             ),
         )

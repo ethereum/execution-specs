@@ -388,6 +388,8 @@ class ClientBackend:
             new_payload_args.append(parent_beacon_block_root)
         if payload_response.execution_requests is not None:
             new_payload_args.append(payload_response.execution_requests)
+        if block_fork.engine_new_payload_inclusion_list_transactions():
+            new_payload_args.append([])
 
         new_payload_response = self.engine_rpc.new_payload_with_retry(
             *new_payload_args, version=new_payload_version

@@ -49,8 +49,27 @@ class _DatalessFrame:
 _DATALESS_FRAME = _DatalessFrame()
 
 
-class EIP8141(BaseFork):
+class EIP8141(
+    BaseFork,
+    # Engine API method version bumps
+    # New field `dependencyProof` in ExecutionPayload, sent with
+    # `engine_newPayloadV7`. V6 is EIP-7805's, whose
+    # `inclusionListTransactions` V7 keeps even without EIP-7805.
+    engine_new_payload_version_bump=2,
+    engine_get_payload_version_bump=True,
+    engine_forkchoice_updated_version_bump=True,
+):
     """EIP-8141 class."""
+
+    @classmethod
+    def engine_new_payload_inclusion_list_transactions(cls) -> bool:
+        """`engine_newPayloadV7` takes the inclusion list transactions."""
+        return True
+
+    @classmethod
+    def engine_payload_attribute_inclusion_list_transactions(cls) -> bool:
+        """`PayloadAttributesV5` carries the inclusion list transactions."""
+        return True
 
     @classmethod
     def tx_types(cls) -> List[int]:

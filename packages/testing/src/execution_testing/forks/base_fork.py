@@ -600,7 +600,7 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
     _enabling_forks: ClassVar[Set[Type["BaseFork"]]] = set()
 
     # Method version bumps
-    _engine_new_payload_version_bump: ClassVar[bool] = False
+    _engine_new_payload_version_bump: ClassVar[int] = 0
     _engine_forkchoice_updated_version_bump: ClassVar[bool] = False
     _engine_get_payload_version_bump: ClassVar[bool] = False
     _engine_get_blobs_version_bump: ClassVar[bool] = False
@@ -615,7 +615,7 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         fork_by_timestamp: Optional[bool] = None,
         deployed: Optional[bool] = None,
         update_blob_constants: Optional[Dict[str, int]] = None,
-        engine_new_payload_version_bump: Optional[bool] = None,
+        engine_new_payload_version_bump: Optional[int] = None,
         engine_forkchoice_updated_version_bump: Optional[bool] = None,
         engine_get_payload_version_bump: Optional[bool] = None,
         engine_get_blobs_version_bump: Optional[bool] = None,
@@ -623,6 +623,10 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         """
         Initialize new fork with values that don't carry over to subclass
         forks.
+
+        `engine_new_payload_version_bump` is the number of `engine_newPayload`
+        versions the fork advances by (`True` is one). A fork whose EIPs bump
+        it takes the largest of their bumps.
         """
         cls._transition_tool_name = transition_tool_name
         cls._ignore = ignore
@@ -661,9 +665,12 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
                 engine_new_payload_version_bump
             )
         else:
-            cls._engine_new_payload_version_bump = any(
-                eip_base._engine_new_payload_version_bump
-                for eip_base in eip_bases
+            cls._engine_new_payload_version_bump = max(
+                (
+                    eip_base._engine_new_payload_version_bump
+                    for eip_base in eip_bases
+                ),
+                default=0,
             )
 
         if engine_forkchoice_updated_version_bump is not None:
@@ -1533,6 +1540,24 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         """
         pass
 
+    @classmethod
+    @abstractmethod
+    def engine_new_payload_inclusion_list_transactions(cls) -> bool:
+        """
+        Return true if the engine api version requires new payload calls to
+        include the inclusion list transactions.
+        """
+        pass
+
+    @classmethod
+    @abstractmethod
+    def engine_payload_attribute_inclusion_list_transactions(cls) -> bool:
+        """
+        Return true if the payload attributes include the inclusion list
+        transactions.
+        """
+        pass
+
     # Engine API method versions
     @classmethod
     def engine_new_payload_version(cls) -> Optional[int]:
@@ -1543,8 +1568,7 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         current_version = 0
         current_cls: Type["BaseFork"] | None = cls
         while current_cls is not None:
-            if current_cls._engine_new_payload_version_bump:
-                current_version += 1
+            current_version += current_cls._engine_new_payload_version_bump
             current_cls = current_cls.parent()
         return current_version if current_version > 0 else None
 

@@ -1031,6 +1031,19 @@ class Frontier(BaseFork):
         return False
 
     @classmethod
+    def engine_new_payload_inclusion_list_transactions(cls) -> bool:
+        """At genesis, payloads do not have inclusion list transactions."""
+        return False
+
+    @classmethod
+    def engine_payload_attribute_inclusion_list_transactions(cls) -> bool:
+        """
+        At genesis, payload attributes do not include the inclusion list
+        transactions.
+        """
+        return False
+
+    @classmethod
     def get_reward(cls) -> int:
         """
         At Genesis the expected reward amount in wei is
