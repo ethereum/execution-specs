@@ -76,6 +76,14 @@ VERIFIER_GAS = 100_000
 SLOT_RESULT = 0x01
 """Storage slot a probe writes what it read into."""
 
+UNSATISFIED_CLAIM = BlockException.INVALID_DEPENDENCY_PROOF
+"""
+How a block is rejected when a witness does not satisfy its claim: the
+witness travels in the dependency proof, which `validate_dependency_proof`
+checks before any transaction runs. A state test carries the witness in its
+transaction, so it rejects the transaction with `TYPE_6_INVALID_SIGNATURE`.
+"""
+
 
 def custom_claim(
     verifier: Address, witness: bytes = b"", **overrides: Any
@@ -391,7 +399,8 @@ WITNESS_CASES = [
 """
 Witnesses of a claim appended after the sender's claim, each with the
 exception the transaction must be rejected with, or `None` where the
-witness satisfies its claim.
+witness satisfies its claim. A block carrying the transaction is rejected
+with `UNSATISFIED_CLAIM`.
 """
 
 
@@ -405,7 +414,8 @@ def test_witness_verification(
     """
     Verify the witness of a claim appended to a minimal frame
     transaction against its protocol or custom verifier: a witness that
-    does not satisfy its claim invalidates the transaction.
+    does not satisfy its claim invalidates the transaction, and the
+    block's dependency proof.
     """
     sender = pre.fund_eoa()
     case_claims = claims(pre, sender) if callable(claims) else claims
@@ -420,6 +430,7 @@ def test_witness_verification(
         pre=pre,
         tx=tx,
         post={sender: Account(nonce=0 if error else 1)},
+        block_exception=UNSATISFIED_CLAIM if error else None,
     )
 
 
@@ -456,7 +467,12 @@ def test_missing_witness(
         error=TransactionException.TYPE_6_INVALID_SIGNATURE,
     )
 
-    state_test(pre=pre, tx=tx, post={sender: Account(nonce=0)})
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce=0)},
+        block_exception=UNSATISFIED_CLAIM,
+    )
 
 
 # --- HASCLAIM --- #
@@ -877,6 +893,7 @@ def test_pure_context(
         pre=pre,
         tx=tx,
         post={sender: Account(nonce=1 if succeeds else 0)},
+        block_exception=None if succeeds else UNSATISFIED_CLAIM,
     )
 
 
@@ -956,6 +973,7 @@ def test_custom_verifier_outcome(
         pre=pre,
         tx=tx,
         post={sender: Account(nonce=1 if succeeds else 0)},
+        block_exception=None if succeeds else UNSATISFIED_CLAIM,
     )
 
 
@@ -1045,6 +1063,7 @@ def test_verifier_account(
         pre=pre,
         tx=tx,
         post={sender: Account(nonce=1 if succeeds else 0)},
+        block_exception=None if succeeds else UNSATISFIED_CLAIM,
     )
 
 
@@ -1103,6 +1122,7 @@ def test_verifier_gas_limit(
         pre=pre,
         tx=tx,
         post={sender: Account(nonce=0 if shortfall else 1)},
+        block_exception=UNSATISFIED_CLAIM if shortfall else None,
     )
 
 
@@ -1171,7 +1191,7 @@ def test_verifier_deployed_before_block(
         blocks = [
             Block(
                 txs=[deploy_tx, claim_tx],
-                exception=TransactionException.TYPE_6_INVALID_SIGNATURE,
+                exception=UNSATISFIED_CLAIM,
             )
         ]
         post: Dict[Address, Account | None] = {
