@@ -18,7 +18,7 @@ All three MUST take any number of fixture paths, files or directories mixed, and
 |---|---|
 | `0` | Every fixture ran and passed. |
 | `1` | Every fixture ran, and at least one failed. |
-| `2` | The runner could not run every fixture: a path that does not exist or cannot be read (reported before any fixture runs), or a fixture file it cannot parse (reported on stderr, never in the results; the other files still run and are reported). |
+| `2` | The runner could not run every fixture: a usage error, such as a flag the command does not take, or a path that does not exist or cannot be read (both reported before any fixture runs), or a fixture file it cannot parse (reported on stderr, never in the results; the other files still run and are reported). |
 
 A harness trusts the [results](#results) only after `0` or `1`; any other code, a crash's included, means results may be missing. A runner whose CI relies on exit `0` for failing fixtures MAY keep it, as [Clients](#clients) lists, since `pass` still carries every verdict; it MUST still exit `2` in the cases above.
 
@@ -110,7 +110,7 @@ A fixture passes when every payload it builds has no mismatch and imports as val
 [{"name": "tests/prague/eip7002_el_triggerable_withdrawals/test_x.py::test_y[fork_Prague-blockchain_test_engine]", "pass": false, "rejections": [], "built": 2, "mismatches": [{"index": 1, "field": "stateRoot", "expected": "0x…", "got": "0x…"}]}]
 ```
 
-The BAL flags do not apply to `buildtest`: the client derives each access list itself while building.
+The BAL flags do not apply to `buildtest`: the client derives each access list itself while building. `buildtest` given one exits `2`, as for any usage error.
 
 The [`build-block`](../running.md#block-building) simulator runs the same checks over hive, against a running client's `testing_buildBlockV1`. A runner checks in-process and sets the gas limit target, so it also compares `gasLimit` and `blockHash`, which the simulator only checks against the allowed range.
 
