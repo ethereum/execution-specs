@@ -111,5 +111,17 @@ def test_fixture_payload_covers_every_engine_payload_attribute(
             if fork.engine_execution_payload_block_access_list()
             else None
         ),
+        inclusion_list_transactions=[]
+        if fork.engine_new_payload_inclusion_list_transactions()
+        else None,
+        inclusion_lists=[[] for _ in range(16)]
+        if fork.engine_new_payload_omission_claims()
+        else None,
+        omission_claims=[]
+        if fork.engine_new_payload_omission_claims()
+        else None,
+        inclusion_list_satisfied=True
+        if fork.engine_new_payload_inclusion_list_transactions()
+        else None,
     )
     assert_attributes_cover_fork(payload.get_payload_attributes(), fork)

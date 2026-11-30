@@ -41,7 +41,12 @@ from execution_testing.forks.helpers import (
     get_development_forks,
     get_forks,
 )
-from execution_testing.test_types import Alloc, Environment, Transaction
+from execution_testing.test_types import (
+    Alloc,
+    Environment,
+    OmissionClaim,
+    Transaction,
+)
 
 from .cli_types import (
     LazyAlloc,
@@ -337,6 +342,9 @@ class TransitionTool(EthereumCLI):
         reward: int
         blob_schedule: BlobSchedule | None
         state_test: bool = False
+        inclusion_list_txs: List[Transaction] | None = None
+        inclusion_lists: List[List[Transaction]] | None = None
+        omission_claims: List[OmissionClaim] | None = None
         zero_nonce_storage_accounts: List[Address] = field(
             default_factory=list
         )
@@ -399,6 +407,9 @@ class TransitionTool(EthereumCLI):
                 txs=self.txs,
                 env=self.env,
                 blob_params=self.blob_params,
+                inclusion_list_txs=self.inclusion_list_txs,
+                inclusion_lists=self.inclusion_lists,
+                omission_claims=self.omission_claims,
             )
 
         def get_request_data(self) -> TransitionToolRequest:
@@ -473,6 +484,13 @@ class TransitionTool(EthereumCLI):
             "--state.chainid",
             str(t8n_data.chain_id),
         ]
+        for name in (
+            "inclusionListTransactions",
+            "inclusionLists",
+            "omissionClaims",
+        ):
+            if name in input_paths:
+                args.extend([f"--input.{name}", input_paths[name]])
         if self.supports_opcode_count and self.opcode_count is not None:
             args.extend(
                 [

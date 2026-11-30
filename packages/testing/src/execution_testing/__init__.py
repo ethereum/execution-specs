@@ -98,6 +98,7 @@ from .test_types import (
     FrameStatus,
     GasFee,
     NetworkWrappedTransaction,
+    OmissionClaim,
     Removable,
     SystemContractInteractionBase,
     SystemContractInteractionContract,
@@ -160,6 +161,7 @@ from .vm import (
 )
 
 __all__ = (
+    "OmissionClaim",
     "DETERMINISTIC_FACTORY_ADDRESS",
     "AccessList",
     "Account",

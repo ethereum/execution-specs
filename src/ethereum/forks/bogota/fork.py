@@ -43,6 +43,13 @@ from .bloom import logs_bloom
 from .exceptions import WrongChainIdError
 from .fork_types import Authorization, BlockAccessIndex, ExecutionGas, StateGas
 from .frame_processing import process_frame_transaction
+from .inclusion_lists import (
+    InclusionListInputs,
+    capture_inclusion_list_state,
+    check_inclusion_list,
+    snapshot_indices,
+    validate_inclusion_list_inputs,
+)
 from .requests import (
     BUILDER_DEPOSIT_REQUEST_TYPE,
     BUILDER_EXIT_REQUEST_TYPE,
@@ -224,7 +231,11 @@ def get_last_256_block_hashes(chain: BlockChain) -> List[Hash32]:
     return recent_block_hashes
 
 
-def state_transition(chain: BlockChain, block: Block) -> None:
+def state_transition(
+    chain: BlockChain,
+    block: Block,
+    inclusion_list_transactions: Tuple[LegacyTransaction | Bytes, ...] = (),
+) -> None:
     """
     Attempts to apply a block to an existing block chain.
 
@@ -245,6 +256,8 @@ def state_transition(chain: BlockChain, block: Block) -> None:
         History and current state.
     block :
         Block to apply to `chain`.
+    inclusion_list_transactions :
+        Inclusion list transactions against which the block will be checked.
 
     """
     chain_context = ChainContext(
@@ -254,7 +267,9 @@ def state_transition(chain: BlockChain, block: Block) -> None:
         zero_nonce_storage_accounts=chain.zero_nonce_storage_accounts,
     )
 
-    block_diff = execute_block(block, chain.state, chain_context)
+    block_diff = execute_block(
+        block, chain.state, chain_context, inclusion_list_transactions
+    )
 
     apply_changes_to_state(chain.state, block_diff)
     chain.blocks.append(block)
@@ -268,6 +283,7 @@ def execute_block(
     block: Block,
     pre_state: State,
     chain_context: ChainContext,
+    inclusion_list_transactions: Tuple[LegacyTransaction | Bytes, ...] = (),
 ) -> BlockDiff:
     """
     Execute a block and validate the resulting roots against the header.
@@ -282,6 +298,8 @@ def execute_block(
         Pre-execution state provider.
     chain_context :
         Chain context that the block may need during execution.
+    inclusion_list_transactions :
+        Inclusion list transactions against which the block will be checked.
 
     Returns
     -------
@@ -289,6 +307,30 @@ def execute_block(
         Account, storage, and code changes produced by block execution.
 
     """
+    block_diff, _ = execute_block_with_inclusion_list(
+        block,
+        pre_state,
+        chain_context,
+        InclusionListInputs(transactions=inclusion_list_transactions),
+    )
+    return block_diff
+
+
+def execute_block_with_inclusion_list(
+    block: Block,
+    pre_state: State,
+    chain_context: ChainContext,
+    inputs: InclusionListInputs,
+) -> Tuple[BlockDiff, bool]:
+    """
+    Validate the payload before evaluating its inclusion-list obligations.
+
+    Return the block changes and a separate inclusion verdict. An omitted
+    eligible transaction makes that verdict false without invalidating the
+    execution payload. Metadata errors and missing authenticated state
+    propagate to the caller instead of becoming omission exemptions.
+    """
+    validate_inclusion_list_inputs(inputs)
     if len(rlp.encode(block)) > MAX_RLP_BLOCK_SIZE:
         raise InvalidBlock("Block rlp size exceeds MAX_RLP_BLOCK_SIZE")
 
@@ -325,6 +367,8 @@ def execute_block(
         block_env=block_env,
         transactions=block.transactions,
         withdrawals=block.withdrawals,
+        inclusion_list_inputs=inputs,
+        defer_inclusion_check=True,
     )
     block_diff = extract_block_diff(block_state)
     block_state_root = pre_state.compute_state_root(block_diff)
@@ -360,7 +404,13 @@ def execute_block(
     if computed_block_access_list_hash != block.header.block_access_list_hash:
         raise InvalidBlock("Invalid block access list hash")
 
-    return block_diff
+    satisfied = check_inclusion_list(
+        block_env,
+        block.transactions,
+        inputs,
+        block_output.inclusion_list_snapshots,
+    )
+    return block_diff, satisfied
 
 
 def is_fork_block(
@@ -834,6 +884,10 @@ def apply_body(
     block_env: vm.BlockEnvironment,
     transactions: Tuple[LegacyTransaction | Bytes, ...],
     withdrawals: Tuple[Withdrawal, ...],
+    inclusion_list_transactions: Tuple[LegacyTransaction | Bytes, ...] = (),
+    *,
+    inclusion_list_inputs: InclusionListInputs | None = None,
+    defer_inclusion_check: bool = False,
 ) -> vm.BlockOutput:
     """
     Executes a block.
@@ -853,6 +907,12 @@ def apply_body(
         Transactions included in the block.
     withdrawals :
         Withdrawals to be processed in the current block.
+    inclusion_list_transactions :
+        Legacy inclusion-list envelopes without Profile 2 metadata.
+    inclusion_list_inputs :
+        Envelopes, committee membership, claims and replay configuration.
+    defer_inclusion_check :
+        Leave the verdict to the caller after validating header roots.
 
     Returns
     -------
@@ -860,6 +920,15 @@ def apply_body(
         The block output for the current block.
 
     """
+    inputs = inclusion_list_inputs or InclusionListInputs(
+        transactions=inclusion_list_transactions
+    )
+    validate_inclusion_list_inputs(inputs)
+    indices = (
+        snapshot_indices(inputs, ulen(transactions), transactions)
+        if inputs.all_transactions
+        else set()
+    )
     block_output = vm.BlockOutput()
 
     process_unchecked_system_transaction(
@@ -874,8 +943,17 @@ def apply_body(
         data=block_env.block_hashes[-1],  # The parent hash
     )
 
+    if Uint(0) in indices:
+        block_output.inclusion_list_snapshots[Uint(0)] = (
+            capture_inclusion_list_state(block_env, block_output)
+        )
     for i, tx in enumerate(map(decode_transaction, transactions)):
         process_transaction(block_env, block_output, tx, Uint(i))
+        index = Uint(i + 1)
+        if index in indices:
+            block_output.inclusion_list_snapshots[index] = (
+                capture_inclusion_list_state(block_env, block_output)
+            )
 
     # EIP-7928: Post-execution operations use index N+1
     block_env.block_access_list_builder.block_access_index = BlockAccessIndex(
@@ -898,6 +976,14 @@ def apply_body(
         block_access_list=block_output.block_access_list,
         block_gas_limit=block_env.block_gas_limit,
     )
+
+    if not defer_inclusion_check:
+        block_output.inclusion_list_satisfied = check_inclusion_list(
+            block_env,
+            transactions,
+            inputs,
+            block_output.inclusion_list_snapshots,
+        )
 
     return block_output
 
@@ -1200,3 +1286,48 @@ def check_gas_limit(gas_limit: Uint, parent_gas_limit: Uint) -> bool:
         return False
 
     return True
+
+
+def check_inclusion_list_transactions(
+    block_env: vm.BlockEnvironment,
+    block_output: vm.BlockOutput,
+    transactions: Tuple[LegacyTransaction | Bytes, ...],
+    inclusion_list_transactions: Tuple[LegacyTransaction | Bytes, ...],
+) -> bool:
+    """
+    Check whether the block satisfies the inclusion list constraints.
+
+    For each inclusion list transaction not present in the block,
+    check whether it could have been validly appended to the end of the block.
+    If any such transaction could have been appended, the block fails the
+    inclusion list check.
+
+    The inclusion list compliance does not affect any other block outputs.
+
+    Parameters
+    ----------
+    block_env :
+        The block scoped environment.
+    block_output :
+        The block output for the current block.
+    transactions :
+        Transactions included in the block.
+    inclusion_list_transactions :
+        Inclusion list transactions against which the block will be checked.
+
+    Returns
+    -------
+    inclusion_list_satisfied : `bool`
+        True if the block passes the inclusion list check, False otherwise.
+
+    """
+    return check_inclusion_list(
+        block_env,
+        transactions,
+        InclusionListInputs(transactions=inclusion_list_transactions),
+        {
+            ulen(transactions): capture_inclusion_list_state(
+                block_env, block_output
+            )
+        },
+    )
