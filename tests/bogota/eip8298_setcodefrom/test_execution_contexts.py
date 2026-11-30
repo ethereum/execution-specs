@@ -82,24 +82,31 @@ def test_call_opcodes(
             callee: Account(code=SSTORE_MARKER_A),
         }
     elif call_opcode in (Op.CALLCODE, Op.DELEGATECALL):
-        adopter = caller
+        # Different code executing in caller's context halts before accessing
+        # the source account.
+        adopter = None
         post = {
-            caller: Account(code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1}),
+            caller: Account(code=caller_code, storage={RESULT_SLOT: 0}),
             callee: Account(code=callee_code),
         }
     else:
         raise ValueError(f"unexpected call opcode: {call_opcode}")
+    bal: dict[Address, BalAccountExpectation | None]
+    if adopter is None:
+        bal = {template: None}
+    else:
+        bal = {
+            template: BalAccountExpectation.empty(),
+            adopter: BalAccountExpectation(
+                code_changes=adoption(1, SSTORE_MARKER_A)
+            ),
+        }
     state_test(
         pre=pre,
         post=post,
         tx=Transaction(sender=pre.fund_eoa(), to=caller),
         expected_block_access_list=BlockAccessListExpectation(
-            account_expectations={
-                template: BalAccountExpectation.empty(),
-                adopter: BalAccountExpectation(
-                    code_changes=adoption(1, SSTORE_MARKER_A)
-                ),
-            }
+            account_expectations=bal
         ),
     )
 
@@ -279,9 +286,9 @@ def self_inspection(
         + Op.STOP
     )
     storage: dict[int, int | Hash] = {
-        0: SSTORE_MARKER_A.keccak256(),
-        1: len(SSTORE_MARKER_A),
-        2: Hash(bytes(SSTORE_MARKER_A)[:32], right_padding=True),
+        0: Bytecode().keccak256(),
+        1: 0,
+        2: Hash(0),
         3: len(initcode),
         4: Hash(bytes(initcode)[:32], right_padding=True),
     }
@@ -461,8 +468,9 @@ def test_initcode_reentrant_call_sees_adopted_code(
     reentry: str,
 ) -> None:
     """
-    Verify a call back into the new account runs the adopted code, and
-    that `CODESIZE` and `CODECOPY` in that frame see it.
+    Verify a call back into an account under construction executes no code
+    even after `SETCODEFROM` succeeded in initcode; the adopted code takes
+    effect once creation completes.
     """
     template_code = (
         Op.SSTORE(0, Op.CODESIZE)
@@ -487,10 +495,7 @@ def test_initcode_reentrant_call_sees_adopted_code(
         post={
             tx.created_contract: Account(
                 code=template_code,
-                storage={
-                    0: len(template_code),
-                    1: Hash(bytes(template_code)[:32], right_padding=True),
-                },
+                storage={},
             )
         },
         tx=tx,
@@ -514,7 +519,7 @@ def test_initcode_revert_after_adopt(
     adopt = Op.POP(Op.SETCODEFROM(template))
     if ending == "revert":
         initcode = adopt + REVERT_WITH_CODE_HASH
-        returned = SSTORE_MARKER_A.keccak256()
+        returned = Bytecode().keccak256()
     elif ending == "invalid":
         initcode = adopt + Op.INVALID
         returned = Hash(0)
@@ -610,14 +615,17 @@ def test_adopt_code_owner(
         ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
     )
     if context == "delegatecall":
-        adopter = pre.deploy_contract(
+        adopter_code = (
             Op.SSTORE(1, call_with(shell, shell, call_opcode=Op.DELEGATECALL))
-            + Op.STOP,
+            + Op.STOP
+        )
+        adopter = pre.deploy_contract(
+            adopter_code,
             storage={RESULT_SLOT: SENTINEL, 1: SENTINEL},
         )
         tx = Transaction(sender=pre.fund_eoa(), to=adopter)
         adopter_post = Account(
-            code=ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: 1, 1: 1}
+            code=adopter_code, storage={RESULT_SLOT: SENTINEL, 1: 0}
         )
     elif context == "set_code":
         adopter = pre.fund_eoa(delegation=shell)
@@ -828,9 +836,12 @@ def test_system_contract_as_current_account(
         Op.SSTORE(1, call_with(address, call_opcode=call_opcode)) + Op.STOP,
         storage={1: SENTINEL},
     )
+    # Under the own-code rule, DELEGATECALL into different code always halts
+    # before reading source; direct CALL halts only when the target is a
+    # protocol-called system contract.
     halting = (
-        context != "delegatecall_in"
-        and fork.system_contract_call_phases()[address] != SystemCallPhase.NONE
+        context != "call"
+        or fork.system_contract_call_phases()[address] != SystemCallPhase.NONE
     )
     adopter: Address | None
     if halting and context == "call":
@@ -839,19 +850,19 @@ def test_system_contract_as_current_account(
             driver: Account(storage={1: 0}),
             address: Account(code=override, storage={}),
         }
-    elif halting and context == "delegatecall_out":
+    elif context == "delegatecall_out":
         adopter = None
         post = {
             driver: Account(storage={1: 1}),
             address: Account(code=override, storage={0: 0}),
         }
     elif context == "delegatecall_in":
-        adopter = driver
+        adopter = None
         post = {
-            driver: Account(code=SSTORE_MARKER_A, storage={0: 1, 1: 1}),
+            driver: Account(storage={1: 0}),
             address: Account(code=override, storage={}),
         }
-    elif context in ("call", "delegatecall_out"):
+    elif context == "call":
         adopter = address
         post = {
             driver: Account(storage={1: 1}),

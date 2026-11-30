@@ -100,7 +100,6 @@ class TransactionState:
     created_accounts: Set[Address] = field(default_factory=set)
     accounts_with_adopted_code: Set[Address] = field(default_factory=set)
     pending_code_hashes: Dict[Address, Hash32] = field(default_factory=dict)
-    active_frame_depth: Dict[Address, int] = field(default_factory=dict)
     storage_clears: Set[Address] = field(default_factory=set)
     transient_storage: Dict[Tuple[Address, Bytes32], U256] = field(
         default_factory=dict
@@ -776,15 +775,29 @@ def commit_pending_code_hash(
     """
     Write and clear any pending `SETCODEFROM` code hash for `address`.
 
-    Called when the outermost active frame of `address` ends successfully.
-    If the pending hash equals the account's current `code_hash`, nothing
-    is written and no BAL adoption entry is recorded.
+    Called when contract creation completes for `address`. If the pending
+    hash equals the account's current `code_hash`, nothing is written and
+    no BAL adoption entry is recorded.
     """
     pending = tx_state.pending_code_hashes.pop(address, None)
     if pending is None:
         return
     if get_account(tx_state, address).code_hash != pending:
         adopt_code(tx_state, address, pending)
+
+
+def commit_all_pending_code_hashes(tx_state: TransactionState) -> None:
+    """
+    Write and clear every pending `SETCODEFROM` code hash in `tx_state`.
+
+    Called when a top-level frame ends successfully (the frame of a regular
+    transaction, each frame of an EIP-8141 frame transaction, or a protocol
+    system call).
+    """
+    for address, pending in list(tx_state.pending_code_hashes.items()):
+        if get_account(tx_state, address).code_hash != pending:
+            adopt_code(tx_state, address, pending)
+    tx_state.pending_code_hashes.clear()
 
 
 # -- Snapshot / Rollback ---------------------------------------------------
@@ -820,7 +833,6 @@ def copy_tx_state(tx_state: TransactionState) -> TransactionState:
         created_accounts=tx_state.created_accounts,
         accounts_with_adopted_code=set(tx_state.accounts_with_adopted_code),
         pending_code_hashes=dict(tx_state.pending_code_hashes),
-        active_frame_depth=tx_state.active_frame_depth,
         storage_clears=set(tx_state.storage_clears),
         transient_storage=dict(tx_state.transient_storage),
         storage_reads=tx_state.storage_reads,
@@ -905,7 +917,6 @@ def incorporate_tx_into_block(
     tx_state.created_accounts.clear()
     tx_state.accounts_with_adopted_code.clear()
     tx_state.pending_code_hashes.clear()
-    tx_state.active_frame_depth.clear()
     tx_state.storage_clears.clear()
     tx_state.transient_storage.clear()
     tx_state.storage_reads = set()

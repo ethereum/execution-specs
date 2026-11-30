@@ -24,6 +24,7 @@ from ..exceptions import FrameTransactionExecutionError
 from ..fork_types import ExecutionGas, StateGas
 from ..state_tracker import (
     TransactionState,
+    commit_all_pending_code_hashes,
     copy_tx_state,
     get_account,
     get_code,
@@ -549,6 +550,7 @@ def execute_frame(
         state=state_budget - Uint(frame_context.state_gas_left),
     )
     if evm.error is None:
+        commit_all_pending_code_hashes(tx_env.state)
         journal.warm_addresses.update(evm.accessed_addresses)
         journal.warm_storage_keys.update(evm.accessed_storage_keys)
         receipt = FrameReceipt(

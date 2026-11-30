@@ -17,22 +17,21 @@ from typing import Optional, final
 from ethereum_types.bytes import Bytes
 from ethereum_types.numeric import U256, Uint
 
-from ethereum.crypto.hash import Hash32
-from ethereum.crypto.hash import keccak256
+from ethereum.crypto.hash import Hash32, keccak256
 from ethereum.state import EMPTY_CODE_HASH, Address
 from ethereum.utils.numeric import ceil32
 
 from ...fork_types import ExecutionGas, StateGas
 from ...state_tracker import (
     account_deployable,
-    get_pending_code_hash,
-    set_pending_code_hash,
     get_account,
     get_account_optional,
     get_code,
+    get_pending_code_hash,
     increment_nonce,
     is_account_alive,
     move_ether,
+    set_pending_code_hash,
 )
 from ...system_contracts import SYSTEM_CONTRACTS
 from ...utils.address import (
@@ -40,7 +39,10 @@ from ...utils.address import (
     compute_create2_contract_address,
     to_address_masked,
 )
-from ...vm.eoa_delegation import calculate_delegation_cost, is_valid_delegation
+from ...vm.eoa_delegation import (
+    calculate_delegation_cost,
+    get_delegated_code_address,
+)
 from .. import CALL_SUCCESS, Evm, emit_transfer_log, incorporate_child
 from ..exceptions import (
     CodeChangeInDelegatedContext,
@@ -834,12 +836,20 @@ def setcodefrom(evm: Evm) -> None:
 
     tx_state = evm.tx_env.state
     current_account = get_account(tx_state, evm.current_target)
-    if current_account.code_hash != EMPTY_CODE_HASH:
+    if current_account.code_hash == EMPTY_CODE_HASH:
+        # Empty-code accounts may adopt only from their own creation frame.
+        if evm.code_address is not None:
+            raise CodeChangeInDelegatedContext
+    else:
         current_code = get_code(tx_state, current_account.code_hash)
-        if (
-            not is_valid_delegation(current_code)
-            and keccak256(evm.code) != current_account.code_hash
-        ):
+        delegated_address = get_delegated_code_address(current_code)
+        if delegated_address is not None:
+            expected_code_hash = get_account(
+                tx_state, delegated_address
+            ).code_hash
+        else:
+            expected_code_hash = current_account.code_hash
+        if keccak256(evm.code) != expected_code_hash:
             raise CodeChangeInDelegatedContext
 
     # STACK

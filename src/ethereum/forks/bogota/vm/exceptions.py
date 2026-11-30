@@ -106,12 +106,12 @@ class CodeChangeInSystemContract(ExceptionalHalt):
     pass
 
 
-
 class CodeChangeInDelegatedContext(ExceptionalHalt):
     """
     Raised when `SETCODEFROM` executes code other than the current account's
-    own regular deployed code (EIP-8298 / EIPs#12716).
+    own code (regular code, EIP-7702 delegate code, or its own initcode).
     """
+
 
 class OutOfBoundsRead(ExceptionalHalt):
     """
