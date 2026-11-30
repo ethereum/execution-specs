@@ -177,7 +177,12 @@ class Header:
 
     gas_used: Uint
     """
-    Total gas used by all transactions in this block.
+    The larger of the execution gas and the state gas used by all
+    transactions in this block ([EIP-8037]). Unlike the cumulative gas of
+    the receipts, it is not reduced by refunds ([EIP-7778]).
+
+    [EIP-7778]: https://eips.ethereum.org/EIPS/eip-7778
+    [EIP-8037]: https://eips.ethereum.org/EIPS/eip-8037
     """
 
     timestamp: U256
