@@ -1,5 +1,7 @@
 """Test the models of client test runner output."""
 
+from typing import Any, Dict
+
 import pytest
 from pydantic import ValidationError
 
@@ -8,12 +10,122 @@ from execution_testing.client_clis.runner_interface import (
     BalFallback,
     BuildFixtureResult,
     BuildRunnerResults,
+    FixtureResult,
     Mismatch,
+    ReasonMismatch,
     RunnerResults,
+    check_rejection_reasons,
+)
+from execution_testing.exceptions import (
+    BlockException,
+    ExceptionMapper,
+    TransactionException,
 )
 
 BLOCK_HASH = "0x" + "ab" * 32
 OTHER_HASH = "0x" + "cd" * 32
+
+
+class ClientMapper(ExceptionMapper):
+    """A client's mapper that reads two of its errors."""
+
+    mapping_substring = {
+        TransactionException.NONCE_MISMATCH_TOO_HIGH: "nonce too high",
+        BlockException.INVALID_GAS_USED: "gas used mismatch",
+    }
+    mapping_regex = {}
+
+
+NONCE = "TransactionException.NONCE_MISMATCH_TOO_HIGH"
+GAS_USED = "BlockException.INVALID_GAS_USED"
+NUMBER = "BlockException.INVALID_BLOCK_NUMBER"
+
+
+def reasons(
+    fixture: Dict[str, Any], *rejections: Dict[str, Any]
+) -> list[ReasonMismatch]:
+    """Check one result, whose rejections are given, against `fixture`."""
+    result = FixtureResult.model_validate(
+        {"name": "t", "pass": True, "rejections": list(rejections)}
+    )
+    return check_rejection_reasons(result, fixture, ClientMapper())
+
+
+def blocks(*expected: str | None) -> Dict[str, Any]:
+    """A block fixture expecting each given exception, or a valid block."""
+    return {
+        "blocks": [
+            {"expectException": e} if e else {"blockHeader": {}}
+            for e in expected
+        ]
+    }
+
+
+def test_a_reason_read_as_one_expected_exception_passes() -> None:
+    """An error the mapper reads as any of the alternatives matches."""
+    fixture = blocks(None, f"{GAS_USED}|{NONCE}")
+    assert reasons(fixture, {"index": 1, "error": "nonce too high"}) == []
+
+
+def test_a_reason_read_as_another_exception_is_wrong() -> None:
+    """The mapper reads the error, as an exception the fixture does not."""
+    fixture = blocks(None, GAS_USED)
+    assert reasons(fixture, {"index": 1, "error": "nonce too high"}) == [
+        ReasonMismatch(1, GAS_USED, "nonce too high", "wrong", (NONCE,))
+    ]
+
+
+def test_an_error_the_mapper_cannot_read_is_unmapped() -> None:
+    """An unread error fails, as strict exception matching does in hive."""
+    fixture = blocks(None, GAS_USED)
+    assert reasons(fixture, {"index": 1, "error": "bad block"}) == [
+        ReasonMismatch(1, GAS_USED, "bad block", "unmapped")
+    ]
+
+
+def test_every_rejection_the_fixture_expects_is_read() -> None:
+    """A fixture expecting several rejections has each one read."""
+    fixture = blocks(None, NONCE, None, GAS_USED)
+    assert reasons(
+        fixture,
+        {"index": 1, "error": "nonce too high"},
+        {"index": 3, "error": "nonce too high"},
+    ) == [ReasonMismatch(3, GAS_USED, "nonce too high", "wrong", (NONCE,))]
+
+
+def test_a_rejection_the_fixture_does_not_expect_is_not_read() -> None:
+    """Rejecting a valid block is a failed outcome, not a wrong reason."""
+    assert (
+        reasons(blocks(None, None), {"index": 0, "error": "bad block"}) == []
+    )
+
+
+def test_an_answer_without_a_verdict() -> None:
+    """
+    `SYNCING` judges nothing, so it fails as a reason, except for an
+    invalid block number, whose parent the client cannot find by number.
+    """
+    payloads = {
+        "engineNewPayloads": [
+            {"validationError": NUMBER},
+            {"validationError": GAS_USED},
+        ]
+    }
+    assert reasons(
+        payloads,
+        {"index": 0, "error": "SYNCING"},
+        {"index": 1, "error": "SYNCING"},
+    ) == [ReasonMismatch(1, GAS_USED, "SYNCING", "no-verdict")]
+
+
+def test_a_payload_expecting_an_error_code_is_left_to_its_code() -> None:
+    """A JSON-RPC error's code is its reason, which a runner may compare."""
+    payloads = {
+        "engineNewPayloads": [
+            {"validationError": GAS_USED, "errorCode": -32602},
+        ]
+    }
+    assert reasons(payloads, {"index": 0, "error": "-32602: bad"}) == []
 
 
 def test_results_round_trip_keeps_pass_and_client_keys() -> None:

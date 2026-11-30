@@ -65,6 +65,14 @@ Clients MAY add keys to a result, such as `fork`, and consumers ignore keys they
 
 A runner MUST NOT map errors to exception names or compare them with the fixture's expected exception. The consumer checks reasons through the client's [exception mapper](exceptions.md). An engine runner MUST fail a fixture whose payload has an `errorCode` unless the handler returns a JSON-RPC error with that code, since that code belongs to the Engine API, not to the client.
 
+EELS checks reasons with `check_rejection_reasons` in `execution_testing.client_clis.runner_interface`. It reads the error of each rejection at an index the fixture expects rejected through the client's mapper, and reports the error as:
+
+- `wrong`, when the mapper reads it as none of the expected exceptions.
+- `unmapped`, when the mapper cannot read it. This fails too, as hive's strict exception matching does.
+- `no-verdict`, when the client answered without judging the block, such as `SYNCING`. A payload whose number is invalid is the exception, since the Engine API allows `SYNCING` for a parent the client cannot find.
+
+A payload with an `errorCode` is left to its code, and a rejection the fixture does not expect is a failed outcome, which `pass` already reports.
+
 ## Block tests deliver the access list
 
 `blocktest` MUST deliver the access list of each block from Amsterdam on with the block (`blockAccessList`, or `rlp_decoded.blockAccessList` for an expected-invalid block), as the client's sync delivers a list received from a peer. Without it, block tests never reach the parallel executor a node runs for a block received with its list.
