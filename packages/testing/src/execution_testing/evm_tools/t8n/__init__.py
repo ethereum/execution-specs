@@ -428,9 +428,12 @@ class T8N(Load):
         Check whether this block is the first block of its fork.
 
         Mirror the spec's ``is_fork_block`` with the testing fork
-        schedule: the block falls on a different side of the transition
-        than its parent. A plain fork has no boundary, so a chain that
-        starts inside the fork has no fork block.
+        schedule: the block runs on a different spec fork than its
+        parent. A plain fork has no boundary, so a chain that starts
+        inside the fork has no fork block. Neither has a transition into
+        a BPO scenario of a fork, such as
+        ``BogotaToBPOIncreaseAtTime15k``: both sides run on the same spec
+        fork, which only changes its blob schedule there.
         """
         if self.env.number == 0 or self.env.parent_timestamp is None:
             return False
@@ -438,9 +441,13 @@ class T8N(Load):
             block_number=int(self.env.number) - 1,
             timestamp=int(self.env.parent_timestamp),
         )
-        return parent_fork != self.fork_schedule.fork_at(
+        block_fork = self.fork_schedule.fork_at(
             block_number=int(self.env.number),
             timestamp=int(self.env.timestamp),
+        )
+        return (
+            parent_fork.transition_tool_name()
+            != block_fork.transition_tool_name()
         )
 
     def _run_blockchain_test(self, block_env: Any, block_output: Any) -> None:

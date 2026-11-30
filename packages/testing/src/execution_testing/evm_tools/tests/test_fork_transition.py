@@ -15,16 +15,24 @@ from execution_testing.evm_tools.t8n.cli import (
     t8n_arguments,
 )
 from execution_testing.forks import (
+    BPO_SCENARIOS,
     Amsterdam,
     AmsterdamToBogotaAtTime15k,
     Bogota,
     Fork,
     TransitionFork,
+    transition_fork_from_to,
 )
 
 pytestmark = pytest.mark.evm_tools
 
 ZERO_NONCE_STORAGE_ACCOUNTS = [Address(0x8253), Address(0x8254)]
+
+BOGOTA_BPO_INCREASE = BPO_SCENARIOS[Bogota][0]
+"""Bogota with a raised blob schedule: another fork, the same spec fork."""
+
+BOGOTA_TO_BPO_INCREASE = transition_fork_from_to(Bogota, BOGOTA_BPO_INCREASE)
+assert BOGOTA_TO_BPO_INCREASE is not None
 
 
 def transition_tool_data(
@@ -85,6 +93,14 @@ def transition_tool_data(
             id="after",
         ),
         pytest.param(Bogota, 14999, 15000, Bogota, False, id="no-schedule"),
+        pytest.param(
+            BOGOTA_TO_BPO_INCREASE,
+            14999,
+            15000,
+            BOGOTA_BPO_INCREASE,
+            False,
+            id="bpo-boundary",
+        ),
     ],
 )
 def test_fork_block_from_schedule(
@@ -97,6 +113,10 @@ def test_fork_block_from_schedule(
 ) -> None:
     """
     Apply the EIP-8253 bump only on the block that crosses the boundary.
+
+    Only a boundary between two spec forks counts: a block that crosses
+    into a BPO scenario of Bogota stays on the Bogota spec fork, so it is
+    not a fork block.
 
     External tools keep receiving the resolved per-block fork name and no
     activation flag; the EELS t8n derives activation from the schedule,

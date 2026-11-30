@@ -230,6 +230,9 @@ class ReorgTest(BlockchainTest):
                 blob_schedule=FixtureBlobSchedule.from_blob_schedule(
                     self.fork.transitions_to().blob_schedule()
                 ),
+                zero_nonce_storage_accounts=(
+                    self.zero_nonce_storage_accounts or None
+                ),
             ),
         )
         return FillResult(

@@ -31,6 +31,7 @@ from execution_testing import (
     Op,
     RecipientType,
     Transaction,
+    TransactionReceipt,
     TransitionFork,
     Withdrawal,
 )
@@ -262,6 +263,10 @@ def test_bal_bump_and_oog_before_target_access(
                         sender=sender,
                         to=caller,
                         gas_limit=intrinsic_gas + call.gas_cost(bogota) - 1,
+                        # A funded zero-value `CALL` to the code-less
+                        # target leaves the same BAL and post-state, so
+                        # only the receipt shows that the gas ran out.
+                        expected_receipt=TransactionReceipt(status=0),
                     )
                 ],
                 expected_block_access_list=BlockAccessListExpectation(
