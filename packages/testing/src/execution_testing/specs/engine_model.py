@@ -257,8 +257,9 @@ class ClientModel:
 
     def await_head(self, head: str) -> None:
         """
-        Record that the client synced ``head`` from the peer and made it its
-        head, as the ``forkchoiceUpdated`` it answered SYNCING asked.
+        Record that the client made ``head`` its head, as the
+        ``forkchoiceUpdated`` it answered SYNCING asked: once it has synced
+        the blocks it lacked from the peer, or from blocks it already holds.
         """
         for reason in (self.served_diverged, self.pending_diverged):
             if reason is not None:
@@ -266,9 +267,19 @@ class ClientModel:
                     f"{reason}; awaitHead({head!r}) depends on which "
                     "occurred: move it into each branch"
                 )
-        if self.served is None or head not in self.dag.ancestors(self.served):
+        if not self.dag.fully_valid(head):
             raise ValueError(
-                f"awaitHead({head!r}): the peer does not serve it"
+                f"awaitHead({head!r}): its chain holds an invalid block, so "
+                "the client never makes it its head"
+            )
+        serves = self.served is not None and head in self.dag.ancestors(
+            self.served
+        )
+        if not serves and not self._held(head):
+            raise ValueError(
+                f"awaitHead({head!r}): the client lacks "
+                f"{self._newest_lacking(head)!r} and the peer does not "
+                "serve it"
             )
         if self.pending is None or self.pending[0] != head:
             raise ValueError(
@@ -301,6 +312,10 @@ class ClientModel:
         A head the client may make its head at any moment, because a
         ``forkchoiceUpdated`` to it was answered SYNCING and the peer serves
         the blocks of its chain the client lacks; ``None`` if there is none.
+
+        A head whose blocks the client already holds is left out: whether
+        it completes that update without a peer is what a test asserts,
+        with ``awaitHead`` or with an unchanged ``assertHead``.
         """
         return next(
             (
@@ -310,6 +325,16 @@ class ClientModel:
             ),
             None,
         )
+
+    def _held(self, head: str) -> bool:
+        """
+        Whether the client holds every block of ``head``'s valid chain, so
+        it can make ``head`` its head without a peer: the blocks above the
+        newest one it has connected were answered SYNCING.
+        """
+        return self.dag.fully_valid(head) and self.known.get(
+            self._newest_lacking(head)
+        ) in (Validity.VALID, Validity.RECEIVED)
 
     def _newest_lacking(self, label: str) -> str:
         """
