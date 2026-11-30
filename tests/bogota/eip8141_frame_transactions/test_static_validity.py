@@ -33,32 +33,16 @@ from execution_testing import (
     Bytes,
     Fork,
     Frame,
-    FrameSignature,
     Hash,
     Op,
     StateTestFiller,
     Transaction,
     TransactionException,
     TransactionTestFiller,
-    keccak256,
 )
 from execution_testing.test_types import TransactionDefaults
 
 from .helpers import fee_budget
-from .signature_helpers import (
-    DIGEST,
-    P256_S,
-    P256_SIGNATURE,
-    P256_SIGNER,
-    SECP256K1N,
-    SECP256R1N,
-    high_s_complement,
-    p256_entry,
-    resized_signature,
-    signed_digest_entry,
-    valid_p256_entry,
-    with_tampered_components,
-)
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -103,15 +87,16 @@ TX_FIELD_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        dict(frames=[]),
+        dict(frames=[], prove_sender=False),
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
         id="no_frames",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
         dict(
+            # The sender's proof frame leads the frames.
             frames=[Frame.verify()]
-            + [Frame.default() for _ in range(Spec.MAX_FRAMES)]
+            + [Frame.default() for _ in range(Spec.MAX_FRAMES - 1)]
         ),
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
         id="frame_count_above_max",
@@ -120,7 +105,7 @@ TX_FIELD_CASES = [
     pytest.param(
         dict(
             frames=[Frame.verify()]
-            + [Frame.default() for _ in range(Spec.MAX_FRAMES - 1)]
+            + [Frame.default() for _ in range(Spec.MAX_FRAMES - 2)]
         ),
         None,
         id="frame_count_at_max",
@@ -491,7 +476,7 @@ FRAME_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        [Frame.verify(), Frame.default(flags=0x08)],
+        [Frame.verify(), Frame.default(flags=0x20)],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
         id="reserved_frame_flag",
         marks=pytest.mark.exception_test,
@@ -503,9 +488,9 @@ FRAME_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # Only the reserved bits, so the approval and atomic batch bits
-        # break no other rule.
-        [Frame.verify(), Frame.default(flags=0xF8)],
+        # Only the reserved bits, so the approval, atomic batch and
+        # proof bits break no other rule.
+        [Frame.verify(), Frame.default(flags=0xE0)],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
         id="reserved_frame_flags_only",
         marks=pytest.mark.exception_test,
@@ -780,406 +765,8 @@ def test_expiry_verifier_constraints_transaction(
     transaction_test(pre=pre, tx=tx)
 
 
-SIGNATURE_CASES = [
-    # secp256k1 entries, built from a valid signature over an
-    # explicit digest and tampered in a single component.
-    pytest.param(
-        lambda _pre, sender: [signed_digest_entry(sender.key)],
-        None,
-        id="secp256k1_digest_entry",
-    ),
-    pytest.param(
-        lambda _pre, sender: [
-            resized_signature(signed_digest_entry(sender.key), 64)
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="secp256k1_signature_too_short",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        lambda _pre, sender: [
-            resized_signature(signed_digest_entry(sender.key), 66)
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="secp256k1_signature_too_long",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        lambda _pre, sender: [
-            resized_signature(signed_digest_entry(sender.key), 0)
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="secp256k1_signature_empty",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        lambda _pre, sender: [
-            with_tampered_components(signed_digest_entry(sender.key), v=2)
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="secp256k1_v_2",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # The legacy transaction v encoding is not valid here.
-        lambda _pre, sender: [
-            with_tampered_components(signed_digest_entry(sender.key), v=27)
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="secp256k1_v_27",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        lambda _pre, sender: [
-            with_tampered_components(signed_digest_entry(sender.key), r=0)
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="secp256k1_r_zero",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        lambda _pre, sender: [
-            with_tampered_components(
-                signed_digest_entry(sender.key), r=SECP256K1N
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="secp256k1_r_at_curve_order",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        lambda _pre, sender: [
-            with_tampered_components(
-                signed_digest_entry(sender.key), r=SECP256K1N - 1
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="secp256k1_r_not_on_curve",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        lambda _pre, sender: [
-            with_tampered_components(
-                signed_digest_entry(sender.key), r=SECP256K1N - 2
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="secp256k1_r_recovers_stranger",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        lambda _pre, sender: [
-            with_tampered_components(signed_digest_entry(sender.key), s=0)
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="secp256k1_s_zero",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        lambda _pre, sender: [
-            high_s_complement(signed_digest_entry(sender.key))
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="secp256k1_high_s",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # A valid signature whose explicit signer is a different
-        # address than the signature recovers to.
-        lambda _pre, sender: [
-            signed_digest_entry(sender.key, signer=Bytes(FOREIGN_TARGET))
-        ],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="secp256k1_signer_mismatch",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # An empty signer resolves to the sender, but the entry is
-        # signed with an unrelated key.
-        lambda _pre, _sender: [signed_digest_entry(Hash(1))],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="secp256k1_wrong_key",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # Signature validation repeats the signer length check and
-        # reports an invalid signature; the expected format error
-        # assumes the static constraint is checked first.
-        lambda _pre, sender: [
-            signed_digest_entry(sender.key, signer=Bytes(b"\x01" * 19))
-        ],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="signer_too_short",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # As above, the expected format error assumes the static
-        # constraint is checked first.
-        lambda _pre, sender: [
-            signed_digest_entry(sender.key, signer=Bytes(b"\x01" * 21))
-        ],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="signer_too_long",
-        marks=pytest.mark.exception_test,
-    ),
-    # Message shape rules, checked before any scheme dispatch, so
-    # an `ARBITRARY` entry keeps each case to a single violation.
-    pytest.param(
-        [FrameSignature(scheme=Spec.SCHEME_ARBITRARY, msg=Bytes(b"\x01"))],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="msg_single_byte",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        [
-            FrameSignature(
-                scheme=Spec.SCHEME_ARBITRARY, msg=Bytes(b"\x01" * 31)
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="msg_too_short",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        [
-            FrameSignature(
-                scheme=Spec.SCHEME_ARBITRARY, msg=Bytes(b"\x01" * 33)
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="msg_too_long",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # The all-zero digest is reserved as the EVM-visible
-        # representation of the canonical-hash case.
-        [
-            FrameSignature(
-                scheme=Spec.SCHEME_ARBITRARY, msg=Bytes(b"\x00" * 32)
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="msg_all_zeros",
-        marks=pytest.mark.exception_test,
-    ),
-    # ARBITRARY entries.
-    pytest.param(
-        [
-            FrameSignature(
-                scheme=Spec.SCHEME_ARBITRARY,
-                signature=Bytes(b"\xab" * 5),
-            )
-        ],
-        None,
-        id="arbitrary_entry",
-    ),
-    pytest.param(
-        [
-            FrameSignature(
-                scheme=Spec.SCHEME_ARBITRARY,
-                signer=Bytes(FOREIGN_TARGET),
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="arbitrary_with_signer",
-        marks=pytest.mark.exception_test,
-    ),
-    # P256 entries.
-    pytest.param(
-        [FrameSignature(signer=P256_SIGNER, msg=Bytes(DIGEST))],
-        None,
-        id="p256_valid_entry",
-    ),
-    pytest.param(
-        [
-            FrameSignature(
-                scheme=Spec.SCHEME_P256,
-                msg=Bytes(DIGEST),
-                signer=Bytes(P256_SIGNER),
-                signature=Bytes(P256_SIGNATURE[:127]),
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="p256_signature_too_short",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        [
-            FrameSignature(
-                scheme=Spec.SCHEME_P256,
-                msg=Bytes(DIGEST),
-                signer=Bytes(P256_SIGNER),
-                signature=Bytes(P256_SIGNATURE + b"\x00"),
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="p256_signature_too_long",
-        marks=pytest.mark.exception_test,
-    ),
-    # Each entry below keeps the valid public key words and the signer
-    # they hash to, so only the rule on the tampered component is broken
-    # and a client checking the signer first rejects it the same way.
-    pytest.param(
-        [valid_p256_entry(r=0)],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="p256_r_zero",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        [valid_p256_entry(r=SECP256R1N)],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="p256_r_at_curve_order",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        [valid_p256_entry(s=0)],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="p256_s_zero",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # The high-`s` complement is algebraically valid but rejected
-        # by the canonical-encoding rule, as for secp256k1.
-        [valid_p256_entry(s=SECP256R1N - P256_S)],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="p256_high_s",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # The empty signer resolves to the sender, which never
-        # matches the hash of the entry's public key words.
-        [p256_entry(r=1, s=1)],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="p256_signer_mismatch",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # The signer matches the public key words, but (0, 0) is
-        # not a point on the P-256 curve.
-        [
-            p256_entry(
-                r=1,
-                s=1,
-                signer=Bytes(keccak256(b"\x00" * 64)[12:]),
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="p256_not_on_curve",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # A well-formed signature over a different digest than the
-        # entry's msg fails cryptographic verification.
-        [
-            FrameSignature(
-                scheme=Spec.SCHEME_P256,
-                msg=Bytes(b"\x02" * 32),
-                signer=Bytes(P256_SIGNER),
-                signature=Bytes(P256_SIGNATURE),
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_SIGNATURE,
-        id="p256_signature_over_different_digest",
-        marks=pytest.mark.exception_test,
-    ),
-    # Decode-time rejections: a signature scheme outside the
-    # defined set never constructs, so the transaction never
-    # decodes.
-    pytest.param(
-        [FrameSignature(scheme=3)],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="undefined_signature_scheme",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        [FrameSignature(scheme=255)],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="undefined_signature_scheme_high",
-        marks=pytest.mark.exception_test,
-    ),
-]
-"""
-Variations of a single signature entry, appended after the canonical
-entry consumed by the sender's default code, each with the exception
-it must be rejected with, or `None` where the variation is the
-nearest-valid counterpart of a rejected case.
-"""
-
-
-@pytest.mark.parametrize("entries,error", SIGNATURE_CASES)
-def test_signature_constraints(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    entries: Union[
-        List[FrameSignature],
-        Callable[[Alloc, EOA], List[FrameSignature]],
-    ],
-    error: Optional[TransactionException],
-) -> None:
-    """
-    Vary a single signature entry of a minimal frame transaction and
-    check that the protocol's structural and cryptographic entry
-    validation rejects the transaction, or accepts the nearest-valid
-    variant.
-
-    The varied entry is appended after the canonical entry consumed by
-    the sender's default code, so every case differs from a valid
-    transaction only in the appended entry.
-    """
-    sender = pre.fund_eoa()
-    case_entries = entries(pre, sender) if callable(entries) else entries
-    tx = Transaction(
-        sender=sender,
-        frames=[Frame.verify()],
-        signatures=[
-            sender,
-            *case_entries,
-        ],
-        error=error,
-    )
-
-    state_test(
-        pre=pre,
-        tx=tx,
-        # The sender's nonce only increments if the transaction is
-        # valid and executes.
-        post={sender: Account(nonce=0 if error else 1)},
-    )
-
-
-@pytest.mark.parametrize("entries,error", SIGNATURE_CASES)
-def test_signature_constraints_transaction(
-    transaction_test: TransactionTestFiller,
-    pre: Alloc,
-    entries: Union[
-        List[FrameSignature],
-        Callable[[Alloc, EOA], List[FrameSignature]],
-    ],
-    error: Optional[TransactionException],
-) -> None:
-    """
-    Assert the same signature entry rules as
-    `test_signature_constraints` on the transaction itself rather than
-    on a block containing it; see the module docstring for why every
-    static case fills both formats.
-    """
-    sender = pre.fund_eoa()
-    case_entries = entries(pre, sender) if callable(entries) else entries
-    tx = Transaction(
-        sender=sender,
-        frames=[Frame.verify()],
-        signatures=[
-            sender,
-            *case_entries,
-        ],
-        error=error,
-    )
-
-    transaction_test(pre=pre, tx=tx)
-
-
 # The gas boundary tests use a contract sender: contract senders carry
-# no signature entries, so the transaction's intrinsic cost reduces to
+# no proof frames, so the transaction's intrinsic cost reduces to
 # the base and per-frame constants plus its data tokens, keeping the
 # boundary arithmetic exact and content-independent.
 

@@ -94,6 +94,8 @@ def test_eoa_paymaster(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
             Frame.sender(
@@ -101,7 +103,6 @@ def test_eoa_paymaster(
                 code=target_code,
             ),
         ],
-        signatures=[sender, payer],
     ).resolve_frames(fork, payer=payer)
 
     state_test(

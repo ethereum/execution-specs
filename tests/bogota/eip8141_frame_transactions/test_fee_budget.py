@@ -19,7 +19,6 @@ from execution_testing import (
     Environment,
     Fork,
     Frame,
-    FrameSignature,
     Hash,
     Op,
     StateTestFiller,
@@ -32,6 +31,7 @@ from ...cancun.eip4844_blobs.spec import SpecHelpers as BlobSpecHelpers
 from .helpers import (
     BASE_FEE,
     PRIORITY_FEE,
+    as_sent,
     fee_budget,
 )
 from .spec import Spec, ref_spec_8141
@@ -278,18 +278,19 @@ def test_tip_settlement(
     }[budget]
     escrow = required_max_fee + min(full_tip, max_fee - required_max_fee)
 
-    signature = FrameSignature(signer=sender)
+    sent_frames = as_sent(sender, frames)
+    proof_gas = int(sent_frames[0].gas_limit)
     execution_gas = (
         fork.frame_transaction_intrinsic_cost_calculator()(
-            frames=frames,
-            signatures=[signature],
+            frames=sent_frames,
             return_cost_deducted_prior_execution=True,
         )
+        + proof_gas
         + verify_gas
         + target_gas
     )
     calldata_floor = fork.frame_transaction_data_floor_cost_calculator()(
-        frames=frames, signatures=[signature]
+        frames=sent_frames
     )
     assert execution_gas > calldata_floor
     gas_used = execution_gas

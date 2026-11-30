@@ -64,10 +64,9 @@ def check_frame_transaction(
     several ways reports the earliest failure.
 
     Unlike the regular flow, the sender needs no recovery — it is an
-    explicit field, authenticated by the signature entries during
-    static validation — and no balance or EOA check: payment is
-    collected from the payer during execution, when a frame `APPROVE`s
-    it.
+    explicit field, authenticated by the frames themselves during
+    execution — and no balance or EOA check: payment is collected from
+    the payer during execution, when a frame `APPROVE`s it.
 
     Parameters
     ----------
@@ -89,11 +88,8 @@ def check_frame_transaction(
     ------
     InvalidBlock :
         If the transaction is not includable.
-    InvalidSignatureError :
-        If a signature entry is cryptographically invalid.
     InvalidFrameError :
-        If the frames or signature entries violate a structural
-        constraint.
+        If the frames violate a structural constraint.
     TransactionGasLimitExceededError :
         If the derived gas limit exceeds the maximum allowed for a
         transaction.
@@ -166,7 +162,6 @@ def check_frame_transaction(
         frame_context=vm.FrameContext(
             tx=tx,
             signature_hash=validation.signature_hash,
-            resolved_signers=validation.resolved_signers,
             standard_gas_limit=validation.standard_gas_limit,
             max_cost=max_cost,
             current_frame_index=Uint(0),

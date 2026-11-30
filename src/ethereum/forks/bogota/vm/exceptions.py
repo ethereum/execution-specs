@@ -137,3 +137,11 @@ class KZGProofError(ExceptionalHalt):
     """
 
     pass
+
+
+class InvalidProof(ExceptionalHalt):
+    """
+    Raised when a proof verifier precompile rejects its input.
+    """
+
+    pass

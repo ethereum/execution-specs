@@ -180,7 +180,7 @@ def test_cross_frame_refill(
 
     observe_before = Op.SSTORE(
         SLOT_USED_BEFORE,
-        Op.FRAMEPARAM(1, Spec.FRAMEPARAM_STATE_GAS_USED),
+        Op.FRAMEPARAM(2, Spec.FRAMEPARAM_STATE_GAS_USED),
     )
     refill = Op.SSTORE(
         SLOT_CREATED,
@@ -194,7 +194,7 @@ def test_cross_frame_refill(
     # distinguishable from a slot never written.
     observe_after = Op.SSTORE(
         SLOT_USED_AFTER,
-        Op.ADD(1, Op.FRAMEPARAM(1, Spec.FRAMEPARAM_STATE_GAS_USED)),
+        Op.ADD(1, Op.FRAMEPARAM(2, Spec.FRAMEPARAM_STATE_GAS_USED)),
     )
     observe_pool = Op.SSTORE(
         SLOT_POOL, Op.TXPARAM(Spec.TXPARAM_STATE_GAS_LEFT)
@@ -327,6 +327,8 @@ def test_approve_creates_sender(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             *spend_frames,
             Frame.verify(
@@ -336,7 +338,6 @@ def test_approve_creates_sender(
                 state_gas_used=sender_creation,
             ),
         ],
-        signatures=[sender, payer],
     ).resolve_frames(fork, payer=payer)
 
     post: Dict[Address, Account] = {sender: Account(nonce=1, balance=0)}
@@ -369,6 +370,8 @@ def test_approve_sender_creation_unaffordable(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             *spend_frames,
             Frame.verify(
@@ -377,7 +380,6 @@ def test_approve_sender_creation_unaffordable(
                 state_gas_limit=fork.gas_costs().NEW_ACCOUNT - 1,
             ),
         ],
-        signatures=[sender, payer],
         error=TransactionException.TYPE_6_INVALID_FRAME_EXECUTION,
     )
 
@@ -426,7 +428,7 @@ def test_refill_after_intermediate_modification(
     )
     observe_owner = Op.SSTORE(
         SLOT_USED_AFTER,
-        Op.ADD(1, Op.FRAMEPARAM(1, Spec.FRAMEPARAM_STATE_GAS_USED)),
+        Op.ADD(1, Op.FRAMEPARAM(2, Spec.FRAMEPARAM_STATE_GAS_USED)),
     )
     worker_code = Conditional(
         condition=Op.ISZERO(Op.CALLDATALOAD(0)),
@@ -442,9 +444,9 @@ def test_refill_after_intermediate_modification(
     tx = Transaction(
         sender=sender,
         frames=[
-            # Frame 0: approve execution and payment.
+            # Frame 1: approve execution and payment, after the proof frame.
             Frame.verify(),
-            # Frame 1: create the slot (0 -> 1). The creation's
+            # Frame 2: create the slot (0 -> 1). The creation's
             # attribution is gone: the third frame's refill returned it
             # at settlement.
             Frame.default(
@@ -452,7 +454,7 @@ def test_refill_after_intermediate_modification(
                 pin_gas=False,
                 state_gas_used=0,
             ),
-            # Frame 2: modify the dirty slot (1 -> 2), which charges no
+            # Frame 3: modify the dirty slot (1 -> 2), which charges no
             # state gas.
             Frame.default(
                 target=worker,
@@ -460,8 +462,8 @@ def test_refill_after_intermediate_modification(
                 pin_gas=False,
                 state_gas_used=0,
             ),
-            # Frame 3: return the slot to its start value (2 -> 0) and
-            # record frame 1's attribution. Only the recording write is
+            # Frame 4: return the slot to its start value (2 -> 0) and
+            # record frame 2's attribution. Only the recording write is
             # charged; the refill credits the owner, not this frame.
             Frame.default(
                 target=worker,
@@ -530,15 +532,15 @@ def test_batch_unroll_restores_refilled_receipt(
     probe = pre.deploy_contract(
         code=Op.SSTORE(
             SLOT_OWNER_USED,
-            Op.FRAMEPARAM(1, Spec.FRAMEPARAM_STATE_GAS_USED),
+            Op.FRAMEPARAM(2, Spec.FRAMEPARAM_STATE_GAS_USED),
         )
         + Op.SSTORE(
             SLOT_EDITOR_USED,
-            Op.ADD(1, Op.FRAMEPARAM(3, Spec.FRAMEPARAM_STATE_GAS_USED)),
+            Op.ADD(1, Op.FRAMEPARAM(4, Spec.FRAMEPARAM_STATE_GAS_USED)),
         )
         + Op.SSTORE(
             SLOT_STATUS,
-            Op.ADD(1, Op.FRAMEPARAM(4, Spec.FRAMEPARAM_STATUS)),
+            Op.ADD(1, Op.FRAMEPARAM(5, Spec.FRAMEPARAM_STATUS)),
         )
         + Op.STOP
     )
@@ -546,24 +548,24 @@ def test_batch_unroll_restores_refilled_receipt(
     tx = Transaction(
         sender=sender,
         frames=[
-            # Frame 0: approve execution and payment.
+            # Frame 1: approve execution and payment, after the proof frame.
             Frame.verify(),
-            # Frame 1: create the slot (0 -> 1). The unroll restored
+            # Frame 2: create the slot (0 -> 1). The unroll restored
             # the refill the batch frame applied to this receipt.
             Frame.default(
                 target=worker,
                 pin_gas=False,
                 state_gas_used=fresh_write_state_cost,
             ),
-            # Frame 2: modify the dirty slot (1 -> 2).
+            # Frame 3: modify the dirty slot (1 -> 2).
             Frame.default(
                 target=worker,
                 data=(1).to_bytes(32, "big"),
                 pin_gas=False,
                 state_gas_used=0,
             ),
-            # Frame 3: open the batch and return the slot to its
-            # start value (2 -> 0), refilling frame 1's receipt.
+            # Frame 4: open the batch and return the slot to its
+            # start value (2 -> 0), refilling frame 2's receipt.
             Frame.default(
                 flags=Spec.ATOMIC_BATCH_FLAG,
                 target=worker,
@@ -571,14 +573,14 @@ def test_batch_unroll_restores_refilled_receipt(
                 outcome=FrameOutcome.UNROLLED,
                 pin_gas=False,
             ),
-            # Frame 4: terminate the batch with a revert, unrolling it.
+            # Frame 5: terminate the batch with a revert, unrolling it.
             Frame.default(
                 target=reverter,
                 outcome=FrameOutcome.REVERT,
                 pin_gas=False,
             ),
-            # Frame 5: record frame 1's and frame 3's attributions and
-            # frame 4's status after the unroll.
+            # Frame 6: record frame 2's and frame 4's attributions and
+            # frame 5's status after the unroll.
             Frame.default(
                 target=probe,
                 pin_gas=False,
@@ -638,15 +640,15 @@ def test_frame_revert_restores_refilled_receipt(
     probe = pre.deploy_contract(
         code=Op.SSTORE(
             SLOT_OWNER_USED,
-            Op.FRAMEPARAM(1, Spec.FRAMEPARAM_STATE_GAS_USED),
+            Op.FRAMEPARAM(2, Spec.FRAMEPARAM_STATE_GAS_USED),
         )
         + Op.SSTORE(
             SLOT_EDITOR_USED,
-            Op.ADD(1, Op.FRAMEPARAM(2, Spec.FRAMEPARAM_STATE_GAS_USED)),
+            Op.ADD(1, Op.FRAMEPARAM(3, Spec.FRAMEPARAM_STATE_GAS_USED)),
         )
         + Op.SSTORE(
             SLOT_STATUS,
-            Op.ADD(1, Op.FRAMEPARAM(2, Spec.FRAMEPARAM_STATUS)),
+            Op.ADD(1, Op.FRAMEPARAM(3, Spec.FRAMEPARAM_STATUS)),
         )
         + Op.STOP
     )
@@ -654,25 +656,25 @@ def test_frame_revert_restores_refilled_receipt(
     tx = Transaction(
         sender=sender,
         frames=[
-            # Frame 0: approve execution and payment.
+            # Frame 1: approve execution and payment, after the proof frame.
             Frame.verify(),
-            # Frame 1: create the slot (0 -> 1). The revert restored
+            # Frame 2: create the slot (0 -> 1). The revert restored
             # the refill the failing frame applied to this receipt.
             Frame.default(
                 target=worker,
                 pin_gas=False,
                 state_gas_used=fresh_write_state_cost,
             ),
-            # Frame 2: return the slot to its start value (1 -> 0),
-            # refilling frame 1's receipt, then revert.
+            # Frame 3: return the slot to its start value (1 -> 0),
+            # refilling frame 2's receipt, then revert.
             Frame.default(
                 target=worker,
                 data=b"\x01",
                 outcome=FrameOutcome.REVERT,
                 pin_gas=False,
             ),
-            # Frame 3: record frame 1's and frame 2's attributions and
-            # frame 2's status after the revert.
+            # Frame 4: record frame 2's and frame 3's attributions and
+            # frame 3's status after the revert.
             Frame.default(
                 target=probe,
                 pin_gas=False,
@@ -751,17 +753,17 @@ def test_call_revert_restores_refilled_receipt(
     tx = Transaction(
         sender=sender,
         frames=[
-            # Frame 0: approve execution and payment.
+            # Frame 1: approve execution and payment, after the proof frame.
             Frame.verify(),
-            # Frame 1: create the slot (0 -> 1). The call's revert
+            # Frame 2: create the slot (0 -> 1). The call's revert
             # restored the refill it applied to this receipt.
             Frame.default(
                 target=worker,
                 pin_gas=False,
                 state_gas_used=fresh_write_state_cost,
             ),
-            # Frame 2: a call returns the slot to its start value
-            # (1 -> 0), refilling frame 1's receipt, and reverts; the
+            # Frame 3: a call returns the slot to its start value
+            # (1 -> 0), refilling frame 2's receipt, and reverts; the
             # frame then creates a second slot from its own pool.
             Frame.default(
                 target=worker,
@@ -886,14 +888,14 @@ def test_reversion_restores_charge_ownership(
     tx = Transaction(
         sender=sender,
         frames=[
-            # Frame 0: approve execution and payment.
+            # Frame 1: approve execution and payment, after the proof frame.
             Frame.verify(),
-            # Frame 1: create the slot (0 -> 1). The final clear
+            # Frame 2: create the slot (0 -> 1). The final clear
             # refilled this receipt.
             worker_frame(0, state_gas_used=0),
             # The reverted clearing write.
             *reverting_frames,
-            # Clear the slot for good, refilling frame 1, and create a
+            # Clear the slot for good, refilling frame 2, and create a
             # second slot from exactly one slot creation of budget.
             worker_frame(
                 1,

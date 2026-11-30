@@ -70,6 +70,7 @@ from . import (
     TransactionEnvironment,
     copy_frame_context,
     emit_transfer_log,
+    is_pure_context,
     restore_frame_context,
 )
 from .eoa_delegation import resolve_delegated_code_address, set_delegation
@@ -82,7 +83,7 @@ from .exceptions import (
     Revert,
     StackDepthLimitError,
 )
-from .instructions import Ops, op_implementation
+from .instructions import PURE_CONTEXT_HALTING_OPS, Ops, op_implementation
 from .runtime import get_valid_jump_destinations
 
 STACK_DEPTH_LIMIT = Uint(1024)
@@ -475,6 +476,10 @@ def process_call(evm: Evm) -> Evm:
                     op = Ops(evm.code[evm.pc])
                 except ValueError as e:
                     raise InvalidOpcode(evm.code[evm.pc]) from e
+                if op in PURE_CONTEXT_HALTING_OPS and is_pure_context(
+                    evm.tx_env
+                ):
+                    raise InvalidOpcode(evm.code[evm.pc])
 
                 evm_trace(evm, OpStart(op))
                 op_implementation[op](evm)

@@ -32,11 +32,13 @@ from ..state_tracker import (
 )
 from ..transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
+    PROOF_CLAIM_LENGTH,
     Frame,
     FrameFlag,
     FrameMode,
-    FrameSignatureScheme,
     FrameStatus,
+    count_proof_frames,
+    resolve_claim,
     resolve_frame_target,
 )
 from . import (
@@ -49,7 +51,7 @@ from . import (
     copy_frame_context,
     restore_frame_context,
 )
-from .eoa_delegation import resolve_delegated_code_address
+from .eoa_delegation import is_valid_delegation, resolve_delegated_code_address
 from .exceptions import ExceptionalHalt
 from .gas import (
     GasCosts,
@@ -59,6 +61,7 @@ from .gas import (
     charge_gas_from_meter,
 )
 from .interpreter import TransactionOutput, process_call
+from .precompiled_contracts import SECP256K1_VERIFIER_ADDRESS
 from .precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
 from .runtime import get_valid_jump_destinations
 
@@ -317,6 +320,42 @@ def create_evm_from_frame(
     )
 
 
+def proves_default_code_signature(
+    tx_env: TransactionEnvironment,
+    frame: Frame,
+) -> bool:
+    """
+    Check whether a `VERIFY` frame's data names a proof frame that
+    proves its resolved target's secp256k1 signature over the canonical
+    signature hash.
+
+    The data must be exactly one byte, `proof_index`, the index of a
+    proof frame whose verifier is the secp256k1 verifier precompile,
+    whose `key` is the frame's resolved target, left-padded to 32 bytes,
+    and whose `msg` is zero. Every claim holds by the time a non-proof
+    frame runs, so only the claim's shape is checked.
+    """
+    frame_context = tx_env.frame_context
+    assert frame_context is not None
+    tx = frame_context.tx
+
+    if len(frame.data) != 1:
+        return False
+    proof_index = frame.data[0]
+    if Uint(proof_index) >= count_proof_frames(tx):
+        return False
+    proof_frame = tx.frames[proof_index]
+
+    key = proof_frame.data[0:32]
+    msg = proof_frame.data[32:PROOF_CLAIM_LENGTH]
+    resolved_target = resolve_frame_target(tx, frame)
+    return (
+        resolve_frame_target(tx, proof_frame) == SECP256K1_VERIFIER_ADDRESS
+        and key == resolved_target.rjust(32, b"\x00")
+        and msg == b"\x00" * 32
+    )
+
+
 def execute_default_verify_code(
     tx_env: TransactionEnvironment,
     frame: Frame,
@@ -333,47 +372,115 @@ def execute_default_verify_code(
     frame exceptionally.
 
     The default code approves the scope allowed by the frame's flags,
-    provided the transaction carries an authorizing secp256k1
-    signature entry over the canonical signature hash whose resolved
-    signer is the frame's resolved target: the entry at index 0 for
-    frames allowed to approve execution, or at index 1 for
-    payment-only frames. Anything else reverts the frame — which, for
-    a `VERIFY` frame, invalidates the transaction.
+    provided the frame's data names a proof frame proving the resolved
+    target's secp256k1 signature over the canonical signature hash (see
+    `proves_default_code_signature`). Anything else reverts the frame —
+    which, for a `VERIFY` frame, invalidates the transaction.
     """
-    frame_context = tx_env.frame_context
-    assert frame_context is not None
-    tx = frame_context.tx
-    resolved_target = resolve_frame_target(tx, frame)
-
     allowed_scope = frame.flags & APPROVE_SCOPE_MASK
     # The frame is not allowed to approve anything.
     if not allowed_scope:
         return FrameStatus.FAILURE
 
-    if FrameFlag.APPROVE_EXECUTION in allowed_scope:
-        signature_index = 0
-    else:
-        signature_index = 1
-
-    # There is no signature entry at the authorizing index.
-    if len(tx.signatures) <= signature_index:
-        return FrameStatus.FAILURE
-    signature = tx.signatures[signature_index]
-
-    # Only a protocol-validated secp256k1 signature authorizes.
-    if signature.scheme != FrameSignatureScheme.SECP256K1:
-        return FrameStatus.FAILURE
-    # The signature must cover the canonical signature hash.
-    if len(signature.message) != 0:
-        return FrameStatus.FAILURE
-    # The signature must come from the frame's resolved target.
-    if frame_context.resolved_signers[signature_index] != resolved_target:
+    if not proves_default_code_signature(tx_env, frame):
         return FrameStatus.FAILURE
 
     if not attempt_approval(tx_env, allowed_scope):
         return FrameStatus.FAILURE
 
     return FrameStatus.SUCCESS
+
+
+def verify_claim(
+    block_env: BlockEnvironment,
+    tx_env: TransactionEnvironment,
+    frame: Frame,
+) -> bool:
+    """
+    Call a proof frame's verifier in the pure context, returning whether
+    its claim holds: whether the call succeeds, whatever it returns.
+
+    The calldata is the frame's `key || msg || proof`, the canonical
+    signature hash standing in for a zero `msg`. The frame uses access
+    sets of its own, holding only the precompiles when it begins: its
+    entry access charge for the verifier is taken against them, so a
+    contract verifier is always charged as cold, and they are discarded
+    when the frame exits, so it warms nothing for later frames.
+
+    A verifier with no code reverts, as the default code does for a
+    proof frame: an account without code is not a verifier. A verifier
+    whose code is an EIP-7702 delegation indicator halts exceptionally,
+    since that code can change. The pure context restricts what the
+    verifier's code may execute (see `PURE_CONTEXT_HALTING_OPS`).
+    """
+    frame_context = tx_env.frame_context
+    assert frame_context is not None
+    tx = frame_context.tx
+    verifier = resolve_frame_target(tx, frame)
+
+    gas_meter = GasMeter(
+        gas_left=ExecutionGas(Uint(frame.gas_limits.execution)),
+        reservoir=None,
+    )
+    accessed_addresses: Set[Address] = set(PRE_COMPILED_CONTRACTS.keys())
+    accessed_storage_keys: Set[Tuple[Address, Bytes32]] = set()
+
+    try:
+        if verifier in accessed_addresses:
+            charge_gas_from_meter(gas_meter, GasCosts.WARM_ACCESS)
+        else:
+            charge_gas_from_meter(gas_meter, GasCosts.COLD_ACCOUNT_ACCESS)
+            accessed_addresses.add(verifier)
+    except ExceptionalHalt:
+        return False
+
+    code = get_code(
+        tx_env.state, get_account(tx_env.state, verifier).code_hash
+    )
+    if verifier not in PRE_COMPILED_CONTRACTS:
+        if len(code) == 0:
+            return False
+        if is_valid_delegation(code):
+            return False
+
+    key, msg, proof = resolve_claim(frame, frame_context.signature_hash)
+
+    evm = Evm(
+        # Context
+        block_env=block_env,
+        tx_env=tx_env,
+        parent_evm=None,
+        depth=Uint(0),
+        # Call Parameters
+        caller=FRAME_ENTRY_POINT,
+        current_target=verifier,
+        value=U256(0),
+        call_data=key + msg + proof,
+        should_transfer_value=False,
+        is_static=True,
+        disable_precompiles=False,
+        # Code
+        code_address=verifier,
+        code=code,
+        valid_jump_destinations=get_valid_jump_destinations(code),
+        # Machine State
+        gas_meter=gas_meter,
+        pc=Uint(0),
+        stack=[],
+        memory=bytearray(),
+        return_data=b"",
+        # Accrued Effects
+        logs=(),
+        accounts_to_delete=set(),
+        accessed_addresses=accessed_addresses,
+        accessed_storage_keys=accessed_storage_keys,
+        # Outcome
+        running=True,
+        output=b"",
+        error=None,
+    )
+    process_call(evm)
+    return evm.error is None
 
 
 def execute_frame(
@@ -590,10 +697,14 @@ def process_frames(
     rollback or a later frame's refill removed from a receipt counts
     as unused without further accounting.
 
+    A `PROOF` frame calls its verifier in the pure context through
+    `verify_claim`, and is charged its full execution budget.
+
     Unlike `process_top_level`, this flow can invalidate the whole
-    transaction: a `VERIFY` frame reverting, a `SENDER` frame before
-    execution approval, or no frame having approved payment by the end
-    raises `FrameTransactionExecutionError`.
+    transaction: a proof frame's claim not holding, a `VERIFY` frame
+    reverting, a `SENDER` frame before execution approval, or no frame
+    having approved payment by the end raises
+    `FrameTransactionExecutionError`.
     """
     frame_context = tx_env.frame_context
     assert frame_context is not None
@@ -662,6 +773,25 @@ def process_frames(
 
         # Seed the frame's state gas pool from its declared budget.
         frame_context.state_gas_left = StateGas(Uint(frame.gas_limits.state))
+
+        if frame.mode == FrameMode.PROOF:
+            if not verify_claim(block_env, tx_env, frame):
+                raise FrameTransactionExecutionError(
+                    "proof frame claim does not hold"
+                )
+            # A proof frame is charged its full execution budget, so its
+            # usage does not depend on the proof.
+            frame_context.frame_receipts.append(
+                FrameReceipt(
+                    status=FrameStatus.SUCCESS,
+                    gas_used=GasUsed(
+                        execution=Uint(frame.gas_limits.execution),
+                        state=Uint(0),
+                    ),
+                    logs=(),
+                )
+            )
+            continue
 
         outcome = execute_frame(block_env, tx_env, frame, journal)
         receipt = outcome.receipt

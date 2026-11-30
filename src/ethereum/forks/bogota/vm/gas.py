@@ -170,9 +170,9 @@ class GasCosts:
     """
     Base gas cost for [`FrameTransaction`][ftx]s, equal to [`TX_BASE`][tb].
 
-    Frame transactions price signature recovery per signature entry, so
-    the recovery component of the base cost instead covers payer
-    settlement, which regular transactions do not price separately.
+    Frame transactions pay for verifying their proofs in their proof
+    frames, so the recovery component of the base cost instead covers
+    payer settlement, which regular transactions do not price separately.
 
     [ftx]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameTransaction
     [tb]: ref:ethereum.forks.bogota.vm.gas.GasCosts.TX_BASE
@@ -187,36 +187,29 @@ class GasCosts:
     """  # noqa: E501
 
     # Frames
-    FRAME_SIGNATURE_SCHEME_SECP256K1: Final[ExecutionGas] = ExecutionGas(
-        Uint(2800)
+    PRECOMPILE_SECP256K1_VERIFIER: Final[ExecutionGas] = ExecutionGas(
+        Uint(3000)
     )
     """
-    Cost for verifying a [`SECP256K1`][s] signature in a
-    [`FrameTransaction`][ftx].
+    Cost of the [`secp256k1_verifier`][v] precompile on every input.
 
-    [s]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignatureScheme.SECP256K1
-    [ftx]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameTransaction
+    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.secp256k1_verifier
     """  # noqa: E501
 
-    FRAME_SIGNATURE_SCHEME_P256: Final[ExecutionGas] = ExecutionGas(Uint(6700))
+    PRECOMPILE_P256_VERIFIER: Final[ExecutionGas] = ExecutionGas(Uint(6900))
     """
-    Cost for verifying a [`P256`][s] signature in a [`FrameTransaction`][ftx].
+    Cost of the [`p256_verifier`][v] precompile on every input.
 
-    [s]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignatureScheme.P256
-    [ftx]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameTransaction
+    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.p256_verifier
     """  # noqa: E501
 
-    FRAME_SIGNATURE_SCHEME_ARBITRARY: Final[ExecutionGas] = ExecutionGas(
-        Uint(100)
+    PRECOMPILE_LEANSPHINCS_VERIFIER: Final[ExecutionGas] = ExecutionGas(
+        Uint(13200)
     )
     """
-    Cost charged for an [`ARBITRARY`][s] signature entry in a
-    [`FrameTransaction`][ftx]. The protocol does not cryptographically
-    validate these entries; the charge covers making the bytes available
-    for introspection.
+    Cost of the [`leansphincs_verifier`][v] precompile on every input.
 
-    [s]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignatureScheme.ARBITRARY
-    [ftx]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameTransaction
+    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.leansphincs_verifier
     """  # noqa: E501
 
     # Block
@@ -289,11 +282,10 @@ class GasCosts:
     OPCODE_TXPARAM: Final[ExecutionGas] = BASE
     OPCODE_FRAMEDATALOAD: Final[ExecutionGas] = VERY_LOW
     OPCODE_FRAMEPARAM: Final[ExecutionGas] = BASE
-    OPCODE_SIGPARAM: Final[ExecutionGas] = BASE
+    OPCODE_PROOFPARAM: Final[ExecutionGas] = BASE
 
     # Dynamic Opcode Components
     OPCODE_FRAMEDATACOPY_BASE: Final[ExecutionGas] = VERY_LOW
-    OPCODE_SIGDATACOPY_BASE: Final[ExecutionGas] = VERY_LOW
     OPCODE_RETURNDATACOPY_BASE: Final[ExecutionGas] = VERY_LOW
     OPCODE_RETURNDATACOPY_PER_WORD: Final[ExecutionGas] = ExecutionGas(Uint(3))
     OPCODE_CALLDATACOPY_BASE: Final[ExecutionGas] = VERY_LOW

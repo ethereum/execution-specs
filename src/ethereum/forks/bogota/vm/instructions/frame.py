@@ -18,8 +18,10 @@ from ethereum.utils.numeric import ceil32
 from ...fork_types import ExecutionGas
 from ...transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
+    PROOF_CLAIM_LENGTH,
     FrameFlag,
-    FrameSignatureScheme,
+    FrameMode,
+    count_proof_frames,
     resolve_frame_target,
 )
 from ...vm.memory import buffer_read, memory_read_bytes, memory_write
@@ -44,7 +46,7 @@ class TransactionParameter(UintEnum):
     SIG_HASH = Uint(0x08)
     FRAME_COUNT = Uint(0x09)
     CURRENT_FRAME_INDEX = Uint(0x0A)
-    SIGNATURE_COUNT = Uint(0x0B)
+    PROOF_COUNT = Uint(0x0B)
     STATE_GAS_LEFT = Uint(0x0C)
 
 
@@ -69,15 +71,14 @@ class FrameParameter(UintEnum):
 
 
 @final
-class SignatureParameter(UintEnum):
+class ProofParameter(UintEnum):
     """
-    Values of the `SIGPARAM` parameter operand.
+    Values of the `PROOFPARAM` parameter operand.
     """
 
-    RESOLVED_SIGNER = Uint(0x00)
-    SCHEME = Uint(0x01)
+    KEY = Uint(0x00)
+    VERIFIER = Uint(0x01)
     MSG = Uint(0x02)
-    SIGNATURE_LENGTH = Uint(0x03)
 
 
 def frame_transaction_context(evm: Evm) -> FrameContext:
@@ -173,8 +174,8 @@ def txparam(evm: Evm) -> None:
         value = U256(len(tx.frames))
     elif param == TransactionParameter.CURRENT_FRAME_INDEX:
         value = U256(frame_context.current_frame_index)
-    elif param == TransactionParameter.SIGNATURE_COUNT:
-        value = U256(len(tx.signatures))
+    elif param == TransactionParameter.PROOF_COUNT:
+        value = U256(count_proof_frames(tx))
     elif param == TransactionParameter.STATE_GAS_LEFT:
         # State gas remaining in the executing frame's pool.
         value = U256(frame_context.state_gas_left)
@@ -185,6 +186,33 @@ def txparam(evm: Evm) -> None:
 
     # PROGRAM COUNTER
     evm.pc += Uint(1)
+
+
+def readable_frame_data(
+    frame_context: FrameContext, frame_index: U256
+) -> Bytes:
+    """
+    Return the `data` of the chosen frame, or exceptionally halt when the
+    executing frame may not read it.
+
+    The source is the frame's encoded `data`, not its verifier's calldata:
+    a zero `msg` stays zero. A proof frame reads no frame's data, and a
+    proof frame's data is readable only by a `VERIFY` frame, and only when
+    it sets `PROOF_READ`, so an unreadable proof never reaches execution.
+    """
+    tx = frame_context.tx
+    current_frame = tx.frames[int(frame_context.current_frame_index)]
+    if current_frame.mode == FrameMode.PROOF:
+        raise InvalidParameter("frame data read in a proof frame")
+    if frame_index >= U256(len(tx.frames)):
+        raise InvalidParameter("frame index out of bounds")
+    frame = tx.frames[int(frame_index)]
+    if frame.mode == FrameMode.PROOF and not (
+        current_frame.mode == FrameMode.VERIFY
+        and FrameFlag.PROOF_READ in frame.flags
+    ):
+        raise InvalidParameter("proof frame data is not readable")
+    return frame.data
 
 
 def framedataload(evm: Evm) -> None:
@@ -202,11 +230,7 @@ def framedataload(evm: Evm) -> None:
     charge_gas(evm, GasCosts.OPCODE_FRAMEDATALOAD)
 
     # OPERATION
-    frame_context = frame_transaction_context(evm)
-    frames = frame_context.tx.frames
-    if frame_index >= U256(len(frames)):
-        raise InvalidParameter("frame index out of bounds")
-    data = frames[int(frame_index)].data
+    data = readable_frame_data(frame_transaction_context(evm), frame_index)
 
     value = buffer_read(data, offset, U256(32))
     push(evm.stack, U256.from_be_bytes(value))
@@ -243,11 +267,7 @@ def framedatacopy(evm: Evm) -> None:
     )
 
     # OPERATION
-    frame_context = frame_transaction_context(evm)
-    frames = frame_context.tx.frames
-    if frame_index >= U256(len(frames)):
-        raise InvalidParameter("frame index out of bounds")
-    data = frames[int(frame_index)].data
+    data = readable_frame_data(frame_transaction_context(evm), frame_index)
 
     evm.memory += b"\x00" * extend_memory.expand_by
     value = buffer_read(data, data_offset, length)
@@ -334,102 +354,41 @@ def frameparam(evm: Evm) -> None:
     evm.pc += Uint(1)
 
 
-def sigparam(evm: Evm) -> None:
+def proofparam(evm: Evm) -> None:
     """
-    Push signature-scoped metadata of the chosen signature entry onto
-    the stack, selected by the parameter operand.
+    Push a field of the claim of the chosen proof frame onto the stack,
+    selected by the parameter operand.
 
-    Each scheme family withholds the metadata the protocol does not
-    define for it: the resolved signer is available only for
-    protocol-validated entries, to which the protocol assigns one, and
-    the signature byte length only for `ARBITRARY` entries — the raw
-    signature bytes of protocol-validated schemes, including their
-    length, are not introspectable.
+    A transaction is valid only if every claim holds, so code reading a
+    claim can treat it as verified. The proof frames are the first
+    frames, so an index below their count names one; any other index
+    results in an exceptional halt. The `msg` reads as zero for a claim
+    over the canonical signature hash.
     """
     # STACK
-    signature_index = pop(evm.stack)
+    frame_index = pop(evm.stack)
     param = pop(evm.stack)
 
     # GAS
-    charge_gas(evm, GasCosts.OPCODE_SIGPARAM)
+    charge_gas(evm, GasCosts.OPCODE_PROOFPARAM)
 
     # OPERATION
     frame_context = frame_transaction_context(evm)
-    signatures = frame_context.tx.signatures
-    if signature_index >= U256(len(signatures)):
-        raise InvalidParameter("signature index out of bounds")
-    signature = signatures[int(signature_index)]
+    tx = frame_context.tx
+    if frame_index >= U256(count_proof_frames(tx)):
+        raise InvalidParameter("not a proof frame")
+    frame = tx.frames[int(frame_index)]
 
-    if param == SignatureParameter.RESOLVED_SIGNER:
-        resolved_signer = frame_context.resolved_signers[int(signature_index)]
-        if resolved_signer is None:
-            raise InvalidParameter("resolved signer of an ARBITRARY entry")
-        value = U256.from_be_bytes(resolved_signer)
-    elif param == SignatureParameter.SCHEME:
-        value = U256(signature.scheme)
-    elif param == SignatureParameter.MSG:
-        if len(signature.message) == 0:
-            value = U256(0)
-        else:
-            value = U256.from_be_bytes(signature.message)
-    elif param == SignatureParameter.SIGNATURE_LENGTH:
-        if signature.scheme != FrameSignatureScheme.ARBITRARY:
-            raise InvalidParameter(
-                "signature length of a protocol-validated scheme"
-            )
-        value = U256(len(signature.signature))
+    if param == ProofParameter.KEY:
+        value = U256.from_be_bytes(frame.data[0:32])
+    elif param == ProofParameter.VERIFIER:
+        value = U256.from_be_bytes(resolve_frame_target(tx, frame))
+    elif param == ProofParameter.MSG:
+        value = U256.from_be_bytes(frame.data[32:PROOF_CLAIM_LENGTH])
     else:
-        raise InvalidParameter("undefined SIGPARAM parameter")
+        raise InvalidParameter("undefined PROOFPARAM parameter")
 
     push(evm.stack, value)
-
-    # PROGRAM COUNTER
-    evm.pc += Uint(1)
-
-
-def sigdatacopy(evm: Evm) -> None:
-    """
-    Copy a portion of the chosen signature entry's raw signature bytes
-    to memory.
-
-    The copy is defined only for `ARBITRARY` entries, whose bytes the
-    protocol does not validate; the raw signature bytes of
-    protocol-validated schemes are intentionally not accessible. The
-    operation semantics and gas match `CALLDATACOPY`: bytes beyond the
-    end of the signature are copied as zeroes, and the memory is
-    expanded as needed.
-    """
-    # STACK
-    memory_offset = pop(evm.stack)
-    data_offset = pop(evm.stack)
-    length = pop(evm.stack)
-    signature_index = pop(evm.stack)
-
-    # GAS
-    words = ceil32(Uint(length)) // Uint(32)
-    copy_gas_cost = ExecutionGas(GasCosts.OPCODE_COPY_PER_WORD * words)
-    extend_memory = calculate_gas_extend_memory(
-        evm.memory, [(memory_offset, length)]
-    )
-    charge_gas(
-        evm,
-        GasCosts.OPCODE_SIGDATACOPY_BASE + copy_gas_cost + extend_memory.cost,
-    )
-
-    # OPERATION
-    frame_context = frame_transaction_context(evm)
-    signatures = frame_context.tx.signatures
-    if signature_index >= U256(len(signatures)):
-        raise InvalidParameter("signature index out of bounds")
-    signature = signatures[int(signature_index)]
-    if signature.scheme != FrameSignatureScheme.ARBITRARY:
-        raise InvalidParameter(
-            "signature bytes of a protocol-validated scheme"
-        )
-
-    evm.memory += b"\x00" * extend_memory.expand_by
-    signature_bytes = buffer_read(signature.signature, data_offset, length)
-    memory_write(evm.memory, memory_offset, signature_bytes)
 
     # PROGRAM COUNTER
     evm.pc += Uint(1)
