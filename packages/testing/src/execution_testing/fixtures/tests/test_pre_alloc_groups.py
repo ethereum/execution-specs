@@ -1,5 +1,8 @@
 """Tests for pre-allocation group building."""
 
+import json
+from pathlib import Path
+
 import ethereum.state as spec_state
 from ethereum_types.bytes import Bytes20
 from ethereum_types.numeric import U256, Uint
@@ -9,6 +12,7 @@ from execution_testing.fixtures.blockchain import FixtureHeader
 from execution_testing.fixtures.pre_alloc_groups import (
     GroupPreAlloc,
     PreAllocGroupBuilder,
+    merge_partial_group_files,
 )
 from execution_testing.forks import get_forks
 from execution_testing.test_types import (
@@ -104,3 +108,31 @@ def test_structural_copy_drops_group_caches() -> None:
     assert copied.model_dump(mode="json") != genesis_dump
     assert group.state_root() == genesis_root
     assert group.model_dump(mode="json") == genesis_dump
+
+
+def test_merged_group_test_ids_are_sorted(tmp_path: Path) -> None:
+    """
+    A merged group lists its tests in sorted order, whichever worker filled
+    them, so two fills of the same tests write the same group file.
+    """
+    fork = get_forks()[-1]
+    group_file = tmp_path / "0x01.json"
+    for worker_id, test_ids, address in [
+        ("gw0", ["tests/b.py::test_b"], 0x2000),
+        ("gw1", ["tests/c.py::test_c", "tests/a.py::test_a"], 0x1000),
+    ]:
+        PreAllocGroupBuilder(
+            test_ids=test_ids,
+            environment=Environment().set_fork_requirements(fork),
+            fork=fork,
+            group_hash=1,
+            pre=Alloc({Address(address): Account(balance=1)}),
+        ).to_partial_file(group_file, worker_id=worker_id)
+
+    merge_partial_group_files(tmp_path)
+
+    assert json.loads(group_file.read_text())["testIds"] == [
+        "tests/a.py::test_a",
+        "tests/b.py::test_b",
+        "tests/c.py::test_c",
+    ]

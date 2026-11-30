@@ -49,7 +49,7 @@ class PreAllocGroupCommon(CamelModel):
         None,
         description=(
             "Explicit isolation salt from the `pre_alloc_group` marker; "
-            "groups only pack with groups carrying the same salt."
+            "only tests carrying the same salt share a group."
         ),
     )
     group_hash: AllocGroupHash | None = None
@@ -226,6 +226,7 @@ def merge_partial_group_files(folder: Path) -> None:
 
         # Write final merged file
         if merged_builder is not None:
+            merged_builder.test_ids.sort()
             target_path.write_text(
                 merged_builder.build().model_dump_json(
                     by_alias=True, exclude_none=True, indent=2
