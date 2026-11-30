@@ -197,8 +197,8 @@ class TransactionException(ExceptionBase):
     TYPE_6_INVALID_FRAME_FORMAT = auto()
     """
     Transaction is type 6, but violates a static frame transaction
-    constraint (frame count, mode, flags, value, signature entry
-    structure, expiry verifier frame shape, blob fields, etc.).
+    constraint (frame count, mode, flags, value, proof frame shape,
+    expiry verifier frame shape, blob fields, etc.).
     """
     TYPE_6_INVALID_SIGNATURE = auto()
     """
@@ -207,9 +207,10 @@ class TransactionException(ExceptionBase):
     """
     TYPE_6_INVALID_FRAME_EXECUTION = auto()
     """
-    Transaction is type 6, but frame execution invalidated it (a SENDER
-    frame ran before execution approval, a VERIFY frame reverted or
-    halted exceptionally, or no frame approved gas payment).
+    Transaction is type 6, but frame execution invalidated it (a PROOF
+    frame's claim did not hold, a SENDER frame ran before execution
+    approval, a VERIFY frame reverted or halted exceptionally, or no
+    frame approved gas payment).
     """
     LOG_MISMATCH = auto()
     """Transaction receipt logs do not match expected logs."""

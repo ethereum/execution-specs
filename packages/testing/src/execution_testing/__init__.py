@@ -1,6 +1,9 @@
 """Framework to generate cross-client Ethereum execution layer tests."""
 
 from .base_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    SECP256K1_VERIFIER,
     AccessList,
     Address,
     Bytes,
@@ -95,8 +98,6 @@ from .test_types import (
     FrameOutcome,
     FrameReceipt,
     FrameSettlement,
-    FrameSignature,
-    FrameSignatureScheme,
     FrameStatus,
     GasFee,
     NetworkWrappedTransaction,
@@ -165,6 +166,9 @@ from .vm import (
 )
 
 __all__ = (
+    "LEANSPHINCS_VERIFIER",
+    "P256_VERIFIER",
+    "SECP256K1_VERIFIER",
     "DETERMINISTIC_FACTORY_ADDRESS",
     "AccessList",
     "Account",
@@ -222,8 +226,6 @@ __all__ = (
     "FrameOutcome",
     "FrameSettlement",
     "FrameReceipt",
-    "FrameSignature",
-    "FrameSignatureScheme",
     "FrameStatus",
     "EOA",
     "P256Signer",

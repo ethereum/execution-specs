@@ -33,6 +33,9 @@ __all__ = (
     "BLS12_MAP_FP_TO_G1_ADDRESS",
     "BLS12_MAP_FP2_TO_G2_ADDRESS",
     "P256VERIFY_ADDRESS",
+    "SECP256K1_VERIFIER_ADDRESS",
+    "P256_VERIFIER_ADDRESS",
+    "LEANSPHINCS_VERIFIER_ADDRESS",
 )
 
 ECRECOVER_ADDRESS = hex_to_address("0x01")
@@ -53,3 +56,10 @@ BLS12_PAIRING_ADDRESS = hex_to_address("0x0f")
 BLS12_MAP_FP_TO_G1_ADDRESS = hex_to_address("0x10")
 BLS12_MAP_FP2_TO_G2_ADDRESS = hex_to_address("0x11")
 P256VERIFY_ADDRESS = hex_to_address("0x100")
+
+# The verifier precompiles of EIP-8141, whose addresses the EIP leaves to be
+# assigned: placeholders within the precompile range of EIP-1352, outside
+# the range EIP-7587 reserves for RIPs.
+SECP256K1_VERIFIER_ADDRESS = hex_to_address("0x81a1")
+P256_VERIFIER_ADDRESS = hex_to_address("0x81a2")
+LEANSPHINCS_VERIFIER_ADDRESS = hex_to_address("0x81a3")

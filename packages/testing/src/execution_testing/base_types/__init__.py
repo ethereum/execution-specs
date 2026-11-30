@@ -52,7 +52,9 @@ from .serialization import (
     encoded_size,
 )
 from .signer_types import (
-    FrameSignatureScheme,
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    SECP256K1_VERIFIER,
     Signer,
 )
 from .typing_utils import unwrap_annotation
@@ -77,7 +79,9 @@ __all__ = (
     "EthereumTestBaseModel",
     "EthereumTestRootModel",
     "FixedSizeBytes",
-    "FrameSignatureScheme",
+    "LEANSPHINCS_VERIFIER",
+    "P256_VERIFIER",
+    "SECP256K1_VERIFIER",
     "ForkBlobSchedule",
     "ForkHash",
     "Hash",

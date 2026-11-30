@@ -29,10 +29,13 @@ from . import (
     BLS12_PAIRING_ADDRESS,
     ECRECOVER_ADDRESS,
     IDENTITY_ADDRESS,
+    LEANSPHINCS_VERIFIER_ADDRESS,
     MODEXP_ADDRESS,
+    P256_VERIFIER_ADDRESS,
     P256VERIFY_ADDRESS,
     POINT_EVALUATION_ADDRESS,
     RIPEMD160_ADDRESS,
+    SECP256K1_VERIFIER_ADDRESS,
     SHA256_ADDRESS,
 )
 from .alt_bn128 import alt_bn128_add, alt_bn128_mul, alt_bn128_pairing_check
@@ -53,6 +56,11 @@ from .identity import identity
 from .modexp import modexp
 from .p256verify import p256verify
 from .point_evaluation import point_evaluation
+from .proof_verifiers import (
+    leansphincs_verifier,
+    p256_verifier,
+    secp256k1_verifier,
+)
 from .ripemd160 import ripemd160
 from .sha256 import sha256
 
@@ -75,4 +83,7 @@ PRE_COMPILED_CONTRACTS: Dict[Address, Callable] = {
     BLS12_MAP_FP_TO_G1_ADDRESS: bls12_map_fp_to_g1,
     BLS12_MAP_FP2_TO_G2_ADDRESS: bls12_map_fp2_to_g2,
     P256VERIFY_ADDRESS: p256verify,
+    SECP256K1_VERIFIER_ADDRESS: secp256k1_verifier,
+    P256_VERIFIER_ADDRESS: p256_verifier,
+    LEANSPHINCS_VERIFIER_ADDRESS: leansphincs_verifier,
 }

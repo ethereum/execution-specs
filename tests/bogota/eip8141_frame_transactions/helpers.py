@@ -2,6 +2,7 @@
 
 from typing import (
     Callable,
+    List,
     NamedTuple,
     Optional,
     Sequence,
@@ -12,11 +13,10 @@ from execution_testing import (
     Address,
     Fork,
     Frame,
-    FrameSignature,
     Op,
+    Transaction,
 )
 
-from .signature_helpers import canonical_entry
 from .spec import Spec
 
 MAX_FLOOR_PADDING = 1 << 16
@@ -101,11 +101,26 @@ class FeeBudget(NamedTuple):
     """`required_max_fee` plus the tip room: what the payer escrows."""
 
 
+def as_sent(sender: EOA | Address, frames: Sequence[Frame]) -> List[Frame]:
+    """
+    Return `frames` as `sender`'s transaction carries them: with the
+    sender's leading proof frame when they hold none and the sender holds
+    a key, and every `VERIFY` frame with unset data pointing at the proof
+    proving its resolved target's signature.
+    """
+    tx = Transaction(
+        sender=sender if isinstance(sender, EOA) else EOA(sender),
+        nonce=0,
+        frames=list(frames),
+    )
+    assert tx.frames is not None
+    return tx.frames
+
+
 def fee_budget(
     fork: Fork,
     sender: EOA | Address,
     frames: Sequence[Frame],
-    signatures: Optional[Sequence[FrameSignature]] = None,
     *,
     max_priority_fee_per_gas: int = 0,
     max_fee: Optional[int] = None,
@@ -113,21 +128,15 @@ def fee_budget(
     excess_blob_gas: int = 0,
 ) -> FeeBudget:
     """
-    Return the fee budget of `sender`'s transaction with `frames` and
-    `signatures` at `BASE_FEE`, pricing unsigned entries at their signer's
-    signature length. `signatures` defaults to the sender's canonical
-    entry (none for a contract sender), `max_fee` to room for the full
-    tip. Pass resolved frames, such as `tx.frames` after
-    `resolve_frames`.
+    Return the fee budget of `sender`'s transaction with `frames` at
+    `BASE_FEE`. Frames holding no proof frame get the sender's leading
+    proof frame, as the transaction adds it (none for a contract
+    sender); `max_fee` defaults to room for the full tip. Pass resolved
+    frames, such as `tx.frames` after `resolve_frames`.
     """
-    if signatures is None:
-        signatures = (
-            [canonical_entry(sender)]
-            if isinstance(sender, EOA) and sender.key is not None
-            else []
-        )
+    frames = as_sent(sender, frames)
     max_gas = fork.frame_transaction_intrinsic_cost_calculator()(
-        frames=frames, signatures=signatures, sender=sender
+        frames=frames, sender=sender
     )
     blob_gas = blob_count * fork.blob_gas_per_blob()
     blob_base_fee = fork.blob_gas_price_calculator()(

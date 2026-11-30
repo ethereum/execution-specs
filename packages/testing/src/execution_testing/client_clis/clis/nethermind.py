@@ -487,6 +487,11 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"|expiry verifier frame must have zero flags, zero value, and"
             r" 8-byte data"
             r"|at most one expiry verifier frame is allowed"
+            r"|PROOF frames must precede every other frame"
+            r"|PROOF frames must have a zero state gas limit"
+            r"|PROOF frame data must start with a 64-byte claim"
+            r"|PROOF frame key must not be zero"
+            r"|a committed PROOF frame must name an explicit msg"
             r"|unknown signature scheme"
             r"|ARBITRARY signatures must not name a signer"
             r"|signature msg must be empty or a 32-byte digest"
@@ -527,6 +532,7 @@ class NethermindExceptionMapper(ExceptionMapper):
         # format and signature wordings above.
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"VERIFY frame reverted"
+            r"|PROOF frame claim does not hold"
             r"|validation prefix frame reverted"
             r"|SENDER frame before execution approval"
             r"|never set a payer"

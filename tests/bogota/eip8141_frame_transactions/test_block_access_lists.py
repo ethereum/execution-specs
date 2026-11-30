@@ -346,6 +346,8 @@ def test_bal_sponsored_payer_and_sender(
         sender=sender,
         max_priority_fee_per_gas=0,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
             Frame.sender(
@@ -354,7 +356,6 @@ def test_bal_sponsored_payer_and_sender(
                 gas_limit=WRITE_FRAME_GAS,
             ),
         ],
-        signatures=[sender, payer],
     ).resolve_frames(fork, payer=payer)
     payer_post_balance = (
         start_balance
@@ -415,30 +416,25 @@ def test_bal_sponsored_payer_and_sender(
     )
 
 
-def test_bal_omits_signature_validation_precompiles(
+def test_bal_omits_precompiles_the_verifiers_use(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
 ) -> None:
     """
-    Signature validation must leave no trace in the block access list.
+    Verifying a proof leaves the `ecrecover` and `P256VERIFY` precompiles
+    out of the block access list.
 
-    A frame transaction's protocol-validated signatures are checked before
-    execution, outside the EVM, so `ecrecover` and `P256VERIFY` are never
-    *called* by the transaction: "since the signature validation does not
-    happen in EVM execution, the related precompiles `ecrecover` and
-    `P256VERIFY` must not be added to the block-level access list."
+    The secp256k1 and P-256 verifier precompiles check their signatures
+    themselves: they do not call `ecrecover` or `P256VERIFY`, so neither
+    is accessed by the transaction. The distinction is invisible in state
+    -- a precompile has no storage, balance or nonce to change -- but the
+    BAL is committed to in the block header, so an implementation whose
+    verifiers dispatch through the EVM to those precompiles produces a
+    different block access list hash, and has its block rejected.
 
-    The distinction is invisible in state -- a precompile has no storage,
-    balance or nonce to change -- but the BAL is committed to in the block
-    header, so an implementation that validates signatures by dispatching
-    through its own EVM adds the precompile as a touched address, produces a
-    different block access list hash, and has its block rejected. Nothing
-    else in the transaction's result differs, which is what makes this worth
-    pinning.
-
-    The transaction carries one signature of each protocol-validated scheme
-    so both precompiles are exercised, and asserts each is absent.
+    The transaction carries one proof frame for each verifier, and asserts
+    each precompile is absent.
     """
     sender = pre.fund_eoa()
     target = pre.deploy_contract(code=Op.STOP)
@@ -446,15 +442,13 @@ def test_bal_omits_signature_validation_precompiles(
     tx = Transaction(
         sender=sender,
         frames=[
+            # Proof 0 authorizes the default code.
+            Frame.proof(sender),
+            # Carried only to exercise the P-256 verifier; no frame
+            # references it.
+            Frame.proof(P256Signer(1)),
             Frame.verify(),
             Frame.sender(target=target),
-        ],
-        signatures=[
-            # Index 0 authorizes the default code, and is validated with
-            # `ecrecover`.
-            sender,
-            # Carried only to exercise `P256VERIFY`; no frame references it.
-            P256Signer(1),
         ],
     ).resolve_frames(fork)
 
@@ -462,8 +456,7 @@ def test_bal_omits_signature_validation_precompiles(
         txs=[tx],
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
-                # `None` asserts absence: neither precompile belongs in the
-                # list, because neither was reached from EVM execution.
+                # `None` asserts absence.
                 ECRECOVER_ADDRESS: None,
                 P256VERIFY_ADDRESS: None,
             },

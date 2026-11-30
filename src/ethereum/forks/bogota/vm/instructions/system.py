@@ -35,8 +35,19 @@ from ...utils.address import (
     to_address_masked,
 )
 from ...vm.eoa_delegation import calculate_delegation_cost
-from .. import CALL_SUCCESS, Evm, emit_transfer_log, incorporate_child
-from ..exceptions import OutOfGasError, Revert, WriteInStaticContext
+from .. import (
+    CALL_SUCCESS,
+    Evm,
+    emit_transfer_log,
+    incorporate_child,
+    is_pure_context,
+)
+from ..exceptions import (
+    InvalidParameter,
+    OutOfGasError,
+    Revert,
+    WriteInStaticContext,
+)
 from ..gas import (
     GasCosts,
     GasMeter,
@@ -54,6 +65,7 @@ from ..gas import (
     withhold_create_gas,
 )
 from ..memory import memory_read_bytes, memory_write
+from ..precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
 from ..stack import pop, push
 
 
@@ -915,6 +927,10 @@ def staticcall(evm: Evm) -> None:
     memory_input_size = pop(evm.stack)
     memory_output_start_position = pop(evm.stack)
     memory_output_size = pop(evm.stack)
+
+    # A verifier in the pure context may call nothing but a precompile.
+    if to not in PRE_COMPILED_CONTRACTS and is_pure_context(evm.tx_env):
+        raise InvalidParameter("pure context call to a non-precompile")
 
     # GAS (STATE-INDEPENDENT)
     # Price what is computable without touching state, and check it is

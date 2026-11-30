@@ -3,33 +3,27 @@ Frame transactions, the transaction type introduced in [EIP-8141].
 
 A frame transaction expresses validity conditions, gas payment, and
 execution as an explicit list of [`Frame`]s, each a unit of execution
-with its own mode, target, and gas limit. Signatures are carried
-alongside the frames in a list of [`FrameSignature`] entries that the
-protocol validates before any frame executes.
+with its own mode, target, and gas limit. Signatures and other proofs
+are carried by leading [`PROOF`][p] frames, each proving a claim with a
+verifier before any other frame executes.
 
 [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
 [`Frame`]: ref:ethereum.forks.bogota.transactions.frame_transaction.Frame
-[`FrameSignature`]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignature
+[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
 """  # noqa: E501
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import STRICT
-from typing import TYPE_CHECKING, Final, Optional, Tuple, assert_never, final
+from typing import TYPE_CHECKING, Final, Tuple, final
 
-from ethereum_rlp import rlp
+from ethereum_rlp import Extended, rlp
 from ethereum_types.bytes import Bytes, Bytes0, Bytes32
 from ethereum_types.enum import UintEnum, UintFlag
 from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U64, U256, Uint, ulen
 
-from ethereum.crypto.elliptic_curve import (
-    SECP256K1N,
-    SECP256R1N,
-    secp256k1_recover,
-    secp256r1_verify,
-)
 from ethereum.crypto.hash import Hash32, keccak256
-from ethereum.exceptions import InvalidSignatureError, NonceOverflowError
+from ethereum.exceptions import NonceOverflowError
 from ethereum.state import Address
 
 from ..exceptions import (
@@ -83,6 +77,14 @@ Exact length, in bytes, of an expiry verifier frame's data: an unsigned
 big-endian expiry timestamp.
 """
 
+PROOF_CLAIM_LENGTH: Final[int] = 64
+"""
+Length, in bytes, of the claim leading a [`PROOF`][p] frame's data: the
+32-byte `key` followed by the 32-byte `msg`.
+
+[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+"""  # noqa: E501
+
 
 @final
 class FrameMode(UintEnum, boundary=STRICT):
@@ -118,18 +120,29 @@ class FrameMode(UintEnum, boundary=STRICT):
     [s]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameTransaction.sender
     """  # noqa: E501
 
+    PROOF = Uint(4)
+    """
+    Prove a claim with the verifier at the frame's target.
+
+    The frame's data holds the claim, `key || msg`, followed by the proof.
+    Its verifier executes in the pure context, and the transaction is
+    invalid unless the call succeeds. Proof frames lead the frame list.
+    """
+
 
 @final
 class FrameFlag(UintFlag, boundary=STRICT):
     """
     Frame or mode features.
 
-    Each member represents a single bit, and any combination of the bits
-    defined here is a valid set of flags. The strict boundary rejects values
+    Each member represents a single bit. The strict boundary rejects values
     with any other bit set as the flag is constructed — notably while
     decoding a transaction — so a frame carrying a reserved flag bit never
-    decodes and no separate validity check is required.
-    """
+    decodes. Which of the defined bits a frame may set depends on its mode,
+    and is checked in [`validate_frame_transaction`][vft].
+
+    [vft]: ref:ethereum.forks.bogota.transactions.frame_transaction.validate_frame_transaction
+    """  # noqa: E501
 
     APPROVE_PAYMENT = Uint(1)
     """
@@ -154,6 +167,23 @@ class FrameFlag(UintFlag, boundary=STRICT):
     [`Frame`]: ref:ethereum.forks.bogota.transactions.frame_transaction.Frame
     """  # noqa: E501
 
+    PROOF_COMMIT = Uint(8)
+    """
+    The canonical signature hash commits to the [`PROOF`][p] frame's proof
+    through its keccak256 digest.
+
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    """  # noqa: E501
+
+    PROOF_READ = Uint(16)
+    """
+    [`VERIFY`][v] frames may read the [`PROOF`][p] frame's data through
+    `FRAMEDATALOAD` and `FRAMEDATACOPY`.
+
+    [v]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.VERIFY
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    """  # noqa: E501
+
 
 APPROVE_SCOPE_MASK: Final[FrameFlag] = (
     FrameFlag.APPROVE_PAYMENT | FrameFlag.APPROVE_EXECUTION
@@ -161,6 +191,15 @@ APPROVE_SCOPE_MASK: Final[FrameFlag] = (
 """
 The flag bits holding a frame's allowed approval scope.
 """
+
+PROOF_FLAGS_MASK: Final[FrameFlag] = (
+    FrameFlag.PROOF_COMMIT | FrameFlag.PROOF_READ
+)
+"""
+The flag bits valid on a [`PROOF`][p] frame.
+
+[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+"""  # noqa: E501
 
 
 @final
@@ -268,79 +307,6 @@ class Frame:
 
 
 @final
-class FrameSignatureScheme(UintEnum, boundary=STRICT):
-    """
-    Algorithm used to authenticate [`FrameSignature`][fs]s.
-
-    The strict boundary rejects values other than the schemes defined here
-    as the enum is constructed — notably while decoding a transaction — so
-    a signature using a reserved scheme never decodes and no separate
-    validity check is required.
-
-    [fs]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignature
-    """  # noqa: E501
-
-    ARBITRARY = Uint(0)
-    """
-    Arbitrary bytes that the protocol does not cryptographically validate.
-    """
-
-    SECP256K1 = Uint(1)
-    """
-    ECDSA signature over the secp256k1 curve, as used by other transaction
-    types.
-    """
-
-    P256 = Uint(2)
-    """
-    Signature over the NIST P-256 (secp256r1) curve.
-    """
-
-
-@final
-@slotted_freezable
-@dataclass
-class FrameSignature:
-    """
-    A signature entry available to the transaction's frames.
-
-    Entries are validated before any frame executes and may be
-    referenced by [`VERIFY`][v] frames and by ordinary EVM execution,
-    through the signature introspection instructions.
-
-    [v]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.VERIFY
-    """  # noqa: E501
-
-    scheme: FrameSignatureScheme
-    """
-    Algorithm used to construct the signature.
-    """
-
-    signer: Bytes
-    """
-    Scheme-dependent signer metadata.
-
-    For [`SECP256K1`] and [`P256`], this is a 20-byte address.
-
-    [`SECP256K1`]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignatureScheme.SECP256K1
-    [`P256`]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignatureScheme.P256
-    """  # noqa: E501
-
-    message: Bytes0 | Bytes32
-    """
-    Either empty, indicating the canonical transaction signature hash, or an
-    explicit 32-byte digest.
-    """
-
-    signature: Bytes
-    """
-    Raw signature bytes, to be interpreted according to [`scheme`].
-
-    [`scheme`]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignature.scheme
-    """  # noqa: E501
-
-
-@final
 @slotted_freezable
 @dataclass
 class TransactionFees:
@@ -400,19 +366,6 @@ class FrameTransaction:
     List of frames to execute.
     """
 
-    signatures: Tuple[FrameSignature, ...]
-    """
-    Validated signatures available to the transaction.
-
-    The `signatures` list contains signatures that may be referenced by
-    [`VERIFY`][v] frames and by ordinary EVM execution. Every signature in the
-    list must validate successfully before any [`Frame`] is executed. If any
-    signature is malformed or invalid, the whole transaction is invalid.
-
-    [v]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.VERIFY
-    [`Frame`]: ref:ethereum.forks.bogota.transactions.frame_transaction.Frame
-    """  # noqa: E501
-
     fees: TransactionFees
     """
     The transaction's fee parameters.
@@ -435,135 +388,82 @@ def resolve_frame_target(tx: FrameTransaction, frame: Frame) -> Address:
     return frame.to
 
 
+def count_proof_frames(tx: FrameTransaction) -> Uint:
+    """
+    Count the transaction's [`PROOF`][p] frames, which are its first
+    frames.
+
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    """  # noqa: E501
+    count = Uint(0)
+    for frame in tx.frames:
+        if frame.mode != FrameMode.PROOF:
+            break
+        count += Uint(1)
+    return count
+
+
+def resolve_claim(
+    frame: Frame, signature_hash: Hash32
+) -> Tuple[Bytes32, Bytes32, Bytes]:
+    """
+    Split a [`PROOF`][p] frame's data into its `key`, `msg` and proof,
+    substituting the canonical signature hash for a zero `msg`.
+
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    """  # noqa: E501
+    key = Bytes32(frame.data[0:32])
+    msg = Bytes32(frame.data[32:PROOF_CLAIM_LENGTH])
+    proof = frame.data[PROOF_CLAIM_LENGTH:]
+    if msg == Bytes32(b"\x00" * 32):
+        msg = signature_hash
+    return key, msg, proof
+
+
 def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
     """
     Compute the canonical signature hash of a frame transaction.
 
-    The raw `signature` bytes of every entry with an empty `msg` are
-    replaced by their length, encoded as an unsigned integer, before
-    hashing. A signature over the canonical hash cannot commit to its
-    own bytes, but committing to their length fixes what the payer is
-    charged for them.
-    """
-    elided_signatures = []
-    for signature in tx.signatures:
-        if len(signature.message) == 0:
-            length = ulen(signature.signature).to_be_bytes()
-            elided_signatures.append(replace(signature, signature=length))
-        else:
-            elided_signatures.append(signature)
+    The proof of every [`PROOF`][p] frame is elided: the frame's `data`
+    is replaced by the list of its 64-byte claim and its proof's length,
+    an unsigned integer, followed, for a frame with
+    [`PROOF_COMMIT`][pc], by the proof's keccak256 digest. A proof over
+    the canonical hash cannot commit to its own bytes, but committing to
+    their length fixes what the payer is charged for them.
 
-    elided_tx = replace(tx, signatures=tuple(elided_signatures))
-    return keccak256(b"\x06" + rlp.encode(elided_tx))
-
-
-def validate_signature(
-    frame_signature: FrameSignature, sender: Address, sig_hash: Hash32
-) -> Optional[Address]:
-    """
-    Validate a single [`FrameSignature`] entry and return the signer
-    it resolved to.
-
-    The entry's `message` selects what the signature authorizes: empty
-    means the canonical signature hash `sig_hash` (see
-    [`compute_frame_signature_hash`][csh]), while a 32-byte value is an
-    explicit digest. The all-zero digest is invalid, reserving the zero
-    stack value as the EVM-visible representation of the canonical-hash
-    case.
-
-    An empty `signer` resolves to `sender`. For the protocol-validated
-    schemes ([`SECP256K1`][k1] and [`P256`][p256]) the raw signature
-    bytes must be canonical — one unique encoding per signature, with
-    low-`s` — and must authenticate the resolved signer. The protocol
-    does not cryptographically validate [`ARBITRARY`][arb] entries and
-    assigns them no resolved signer — `None` is returned — so their
-    `signer` must be empty.
-
-    [`FrameSignature`]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignature
-    [csh]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_signature_hash
-    [k1]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignatureScheme.SECP256K1
-    [p256]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignatureScheme.P256
-    [arb]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameSignatureScheme.ARBITRARY
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [pc]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameFlag.PROOF_COMMIT
     """  # noqa: E501
-    signature_scheme = frame_signature.scheme
-    signer = frame_signature.signer
-    signature = frame_signature.signature
-
-    if len(frame_signature.message) == 0:
-        message = sig_hash
-    elif len(frame_signature.message) == 32:
-        if frame_signature.message == b"\0" * 32:
-            raise InvalidFrameError(
-                "frame signature message cannot be all zeros"
+    frames = []
+    for frame in tx.frames:
+        data: Extended = frame.data
+        if frame.mode == FrameMode.PROOF:
+            claim = frame.data[0:PROOF_CLAIM_LENGTH]
+            proof = frame.data[PROOF_CLAIM_LENGTH:]
+            if FrameFlag.PROOF_COMMIT in frame.flags:
+                data = (claim, ulen(proof), keccak256(proof))
+            else:
+                data = (claim, ulen(proof))
+        frames.append(
+            (
+                frame.mode,
+                frame.flags,
+                frame.to,
+                frame.gas_limits,
+                frame.value,
+                data,
             )
-        message = Hash32(frame_signature.message)
-    else:
-        raise InvalidFrameError("Invalid signature message length")
+        )
 
-    if len(signer) not in [0, Address.LENGTH]:
-        raise InvalidFrameError("invalid frame signer length")
-    resolved_signer: Bytes
-    if len(signer) == 0:
-        resolved_signer = sender
-    else:
-        resolved_signer = signer
-
-    match signature_scheme:
-        case FrameSignatureScheme.SECP256K1:
-            if len(signature) != 65:
-                raise InvalidSignatureError(
-                    "SECP256K1 signature must be 65 bytes"
-                )
-
-            v = U256(signature[0])
-            r = U256.from_be_bytes(signature[1:33])
-            s = U256.from_be_bytes(signature[33:65])
-            if v not in (U256(0), U256(1)):
-                raise InvalidSignatureError("bad v in secp256k1 scheme")
-            if U256(0) >= r or r >= SECP256K1N:
-                raise InvalidSignatureError("bad r in secp256k1 scheme")
-            if U256(0) >= s or s > SECP256K1N // U256(2):
-                raise InvalidSignatureError("bad s in secp256k1 scheme")
-
-            public_key = secp256k1_recover(r, s, v, message)
-
-            if resolved_signer != keccak256(public_key)[12:]:
-                raise InvalidFrameError(
-                    "signer does not match in secp256k1 scheme"
-                )
-
-            return Address(resolved_signer)
-
-        case FrameSignatureScheme.P256:
-            if len(signature) != 128:
-                raise InvalidSignatureError("P256 signature must be 128 bytes")
-
-            r = U256.from_be_bytes(signature[0:32])
-            s = U256.from_be_bytes(signature[32:64])
-            qx = U256.from_be_bytes(signature[64:96])
-            qy = U256.from_be_bytes(signature[96:128])
-
-            if U256(0) >= r or r >= SECP256R1N:
-                raise InvalidSignatureError("bad r in p256 scheme")
-            if U256(0) >= s or s > SECP256R1N // U256(2):
-                raise InvalidSignatureError("bad s in p256 scheme")
-            if resolved_signer != keccak256(signature[64:128])[12:]:
-                raise InvalidFrameError("signer does not match in p256 scheme")
-            try:
-                secp256r1_verify(r, s, qx, qy, message)
-            except ValueError as e:
-                raise InvalidSignatureError("invalid p256 public key") from e
-
-            return Address(resolved_signer)
-
-        case FrameSignatureScheme.ARBITRARY:
-            if len(signer) != 0:
-                raise InvalidFrameError(
-                    "signer length should be zero for arbitrary schemes"
-                )
-            return None
-        case _ as unreachable:
-            assert_never(unreachable)
+    elided_tx = (
+        tx.chain_id,
+        tx.nonce,
+        tx.sender,
+        tuple(frames),
+        tx.fees,
+        tx.blob_versioned_hashes,
+    )
+    return keccak256(b"\x06" + rlp.encode(elided_tx))
 
 
 @final
@@ -571,8 +471,8 @@ def validate_signature(
 class FrameTransactionValidation:
     """
     Everything the static validation of a frame transaction
-    establishes: its intrinsic gas cost, its two gas anchors, and the
-    signature artifacts retained for execution.
+    establishes: its intrinsic gas cost, its two gas anchors, and its
+    canonical signature hash.
     """
 
     intrinsic: "IntrinsicGasCost"
@@ -597,11 +497,37 @@ class FrameTransactionValidation:
     The transaction's canonical signature hash.
     """
 
-    resolved_signers: Tuple[Optional[Address], ...]
+
+def validate_proof_frame(tx: FrameTransaction, index: int) -> None:
     """
-    The signer each signature entry resolved to; `None` for
-    `ARBITRARY` entries, to which the protocol assigns no signer.
-    """
+    Check the static constraints of the [`PROOF`][p] frame at `index`.
+
+    Proof frames lead the frame list, so every claim is verified before
+    any other frame executes. A proof frame's state gas budget is zero,
+    its data starts with a claim whose `key` is not zero, and a
+    committed proof names an explicit `msg`: a proof over the canonical
+    signature hash cannot commit to itself.
+
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    """  # noqa: E501
+    frame = tx.frames[index]
+    if index > 0 and tx.frames[index - 1].mode != FrameMode.PROOF:
+        raise InvalidFrameError("proof frames must lead the frame list")
+    if frame.flags & ~PROOF_FLAGS_MASK != FrameFlag(0):
+        raise InvalidFrameError("invalid flags for a proof frame")
+    if frame.gas_limits.state != U64(0):
+        raise InvalidFrameError("proof frame with state gas")
+    if len(frame.data) < PROOF_CLAIM_LENGTH:
+        raise InvalidFrameError("proof frame data must hold a claim")
+    if frame.data[0:32] == b"\x00" * 32:
+        raise InvalidFrameError("proof frame key cannot be zero")
+    if (
+        FrameFlag.PROOF_COMMIT in frame.flags
+        and frame.data[32:PROOF_CLAIM_LENGTH] == b"\x00" * 32
+    ):
+        raise InvalidFrameError(
+            "committed proof frame must name an explicit msg"
+        )
 
 
 def validate_frame_transaction(
@@ -611,11 +537,12 @@ def validate_frame_transaction(
     Check the statically determinable validity constraints of a frame
     transaction and derive its gas anchors.
 
-    Constraints on individual fields — frame modes and flags, signature
-    schemes, and field lengths — are mostly enforced by their types
-    while the transaction is decoded. Checked here instead are the
-    nonce and fee-cap upper bounds, which are tighter than the decoded
-    types enforce, and the constraints that span several fields.
+    Constraints on individual fields — frame modes, reserved flag bits,
+    and field lengths — are mostly enforced by their types while the
+    transaction is decoded. Checked here instead are the nonce and
+    fee-cap upper bounds, which are tighter than the decoded types
+    enforce, the flags each mode may set, and the constraints that span
+    several fields.
 
     A frame transaction has no gas limit field; its two gas anchors are
     derived instead. The per-transaction gas cap of [EIP-7825] bounds
@@ -649,12 +576,6 @@ def validate_frame_transaction(
     if frame_count < Uint(1) or frame_count > MAX_FRAMES_PER_TX:
         raise FrameCountError(actual=frame_count, maximum=MAX_FRAMES_PER_TX)
 
-    signature_hash = compute_frame_signature_hash(tx)
-    resolved_signers = tuple(
-        validate_signature(signature, tx.sender, signature_hash)
-        for signature in tx.signatures
-    )
-
     has_expiry_verifier_frame = False
     total_frame_gas = Uint(0)
     total_frame_execution_gas = Uint(0)
@@ -670,6 +591,13 @@ def validate_frame_transaction(
 
         if frame.mode != FrameMode.SENDER and frame.value != U256(0):
             raise InvalidFrameError("only sender frames can transfer value")
+
+        if frame.mode == FrameMode.PROOF:
+            validate_proof_frame(tx, index)
+        elif frame.flags & ~(
+            APPROVE_SCOPE_MASK | FrameFlag.ATOMIC_BATCH
+        ) != FrameFlag(0):
+            raise InvalidFrameError("proof flags on a non-proof frame")
 
         if FrameFlag.APPROVE_EXECUTION in frame.flags:
             if isinstance(frame.to, Address) and frame.to != tx.sender:
@@ -744,26 +672,8 @@ def validate_frame_transaction(
         intrinsic=intrinsic,
         standard_gas_limit=standard_gas_limit,
         max_gas=max_gas,
-        signature_hash=signature_hash,
-        resolved_signers=resolved_signers,
+        signature_hash=compute_frame_signature_hash(tx),
     )
-
-
-def signature_verification_gas(signature: FrameSignature) -> ExecutionGas:
-    """
-    Return the gas charged for validating a single signature entry.
-    """
-    from ..vm.gas import GasCosts
-
-    match signature.scheme:
-        case FrameSignatureScheme.SECP256K1:
-            return GasCosts.FRAME_SIGNATURE_SCHEME_SECP256K1
-        case FrameSignatureScheme.P256:
-            return GasCosts.FRAME_SIGNATURE_SCHEME_P256
-        case FrameSignatureScheme.ARBITRARY:
-            return GasCosts.FRAME_SIGNATURE_SCHEME_ARBITRARY
-        case _ as unreachable:
-            assert_never(unreachable)
 
 
 def calculate_frame_transaction_intrinsic_cost(
@@ -774,26 +684,25 @@ def calculate_frame_transaction_intrinsic_cost(
     before execution is started.
 
     The intrinsic cost is the base cost, the per-frame cost, the calldata
-    cost of the byte fields priced as calldata — the `data` of each frame
-    and the `signer`, `message`, and `signature` bytes of each signature
-    entry — the signature verification cost, and the value transfer cost
-    of each value-bearing frame with an explicit target other than the
-    sender, covering the recipient balance write and transfer log. The
-    `signature` bytes of an entry with an empty `message` are priced as
-    if all non-zero, since the canonical signature hash commits only to
-    their length.
+    cost of each frame's `data`, and the value transfer cost of each
+    value-bearing frame with an explicit target other than the sender,
+    covering the recipient balance write and transfer log. The proof in a
+    [`PROOF`][p] frame's `data` is priced as if all non-zero, since the
+    canonical signature hash commits only to its length.
     Unlike other transaction types, there is no recipient component:
     target access is paid during frame execution from each frame's own
-    execution gas budget.
+    execution gas budget, and verifying a proof is paid from its proof
+    frame's.
 
     The calldata floor of [EIP-7976] counts every charged byte uniformly
     and is anchored on the costs the transaction always pays regardless
-    of execution — the base cost, the per-frame cost, the signature
-    verification cost, and the value transfer cost — so it never
-    undercuts the transaction's own intrinsic base.
+    of execution — the base cost, the per-frame cost, and the value
+    transfer cost — so it never undercuts the transaction's own
+    intrinsic base.
 
     [EIP-7976]: https://eips.ethereum.org/EIPS/eip-7976
-    """
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    """  # noqa: E501
     from ..vm.gas import GasCosts
     from . import IntrinsicGasCost, count_tokens_in_data
 
@@ -801,7 +710,12 @@ def calculate_frame_transaction_intrinsic_cost(
     data_length = Uint(0)
     value_transfer_gas = Uint(0)
     for frame in tx.frames:
-        tokens += count_tokens_in_data(frame.data)
+        if frame.mode == FrameMode.PROOF:
+            proof_length = ulen(frame.data[PROOF_CLAIM_LENGTH:])
+            tokens += count_tokens_in_data(frame.data[:PROOF_CLAIM_LENGTH])
+            tokens += proof_length * Uint(4)
+        else:
+            tokens += count_tokens_in_data(frame.data)
         data_length += ulen(frame.data)
         if (
             frame.value > U256(0)
@@ -810,26 +724,12 @@ def calculate_frame_transaction_intrinsic_cost(
         ):
             value_transfer_gas += GasCosts.TX_VALUE_COST
 
-    signature_gas = Uint(0)
-    for signature in tx.signatures:
-        signature_gas += signature_verification_gas(signature)
-        for data in (signature.signer, signature.message):
-            tokens += count_tokens_in_data(data)
-            data_length += ulen(data)
-        signature_length = ulen(signature.signature)
-        if len(signature.message) == 0:
-            tokens += signature_length * Uint(4)
-        else:
-            tokens += count_tokens_in_data(signature.signature)
-        data_length += signature_length
-
     # EIP-7976 floor tokens: all charged bytes count uniformly.
     floor_tokens = data_length * Uint(4)
 
     base_execution_gas = (
         GasCosts.TX_FRAME_INTRINSIC
         + ulen(tx.frames) * GasCosts.TX_PER_FRAME
-        + signature_gas
         + value_transfer_gas
     )
 

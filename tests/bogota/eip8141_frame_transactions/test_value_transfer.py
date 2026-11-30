@@ -110,6 +110,8 @@ def transfer_exceeding_balance(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
             Frame.sender(
@@ -118,7 +120,6 @@ def transfer_exceeding_balance(
                 outcome=FrameOutcome.REVERT,
             ),
         ],
-        signatures=[sender, payer],
     ).resolve_frames(fork, payer=payer)
     post = {
         sender: Account(nonce=1, balance_change=0),
@@ -187,14 +188,18 @@ def test_value_transfer_exceeding_balance_to_precompile_delegate(
     """
     recipient = pre.fund_eoa(amount=1, delegation=Address(precompile))
     tx, post = transfer_exceeding_balance(pre, fork, recipient)
+    bal_accounts: Dict[Address, BalAccountExpectation | None] = {
+        recipient: BalAccountExpectation.empty(),
+    }
+    # The transaction's proof frames call the secp256k1 verifier, so only
+    # the other precompiles can show a read by their absence.
+    if Address(precompile) != Spec.SECP256K1_VERIFIER:
+        bal_accounts[Address(precompile)] = None
     state_test(
         pre=pre,
         tx=tx,
         post=post,
         expected_block_access_list=BlockAccessListExpectation(
-            account_expectations={
-                recipient: BalAccountExpectation.empty(),
-                Address(precompile): None,
-            }
+            account_expectations=bal_accounts
         ),
     )

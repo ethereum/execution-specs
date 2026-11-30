@@ -493,6 +493,8 @@ def test_default_code_entry_gas_shortfall(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             # The transaction touches the sponsor nowhere else, so
             # this frame pays the cold access.
@@ -502,7 +504,6 @@ def test_default_code_entry_gas_shortfall(
                 gas_limit_delta=0 if affordable else -1,
             ),
         ],
-        signatures=[sender, payer],
         error=(
             None
             if affordable

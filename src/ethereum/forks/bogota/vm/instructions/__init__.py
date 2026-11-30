@@ -215,8 +215,7 @@ class Ops(enum.Enum):
     FRAMEDATALOAD = 0xB1
     FRAMEDATACOPY = 0xB2
     FRAMEPARAM = 0xB3
-    SIGPARAM = 0xB4
-    SIGDATACOPY = 0xB5
+    PROOFPARAM = 0xB4
 
     # System Operations
     CREATE = 0xF0
@@ -380,8 +379,7 @@ op_implementation: Dict[Ops, Callable] = {
     Ops.FRAMEDATALOAD: frame_instructions.framedataload,
     Ops.FRAMEDATACOPY: frame_instructions.framedatacopy,
     Ops.FRAMEPARAM: frame_instructions.frameparam,
-    Ops.SIGPARAM: frame_instructions.sigparam,
-    Ops.SIGDATACOPY: frame_instructions.sigdatacopy,
+    Ops.PROOFPARAM: frame_instructions.proofparam,
     Ops.CREATE: system_instructions.create,
     Ops.RETURN: system_instructions.return_,
     Ops.CALL: system_instructions.call,
@@ -392,3 +390,55 @@ op_implementation: Dict[Ops, Callable] = {
     Ops.REVERT: system_instructions.revert,
     Ops.CREATE2: system_instructions.create2,
 }
+
+PURE_CONTEXT_HALTING_OPS = frozenset(
+    {
+        # The call's context.
+        Ops.ADDRESS,
+        Ops.BALANCE,
+        Ops.ORIGIN,
+        Ops.CALLER,
+        # Other accounts.
+        Ops.GASPRICE,
+        Ops.EXTCODESIZE,
+        Ops.EXTCODECOPY,
+        Ops.EXTCODEHASH,
+        # The chain and the block.
+        Ops.BLOCKHASH,
+        Ops.COINBASE,
+        Ops.TIMESTAMP,
+        Ops.NUMBER,
+        Ops.PREVRANDAO,
+        Ops.GASLIMIT,
+        Ops.CHAINID,
+        Ops.SELFBALANCE,
+        Ops.BASEFEE,
+        Ops.BLOBHASH,
+        Ops.BLOBBASEFEE,
+        Ops.SLOTNUM,
+        # Storage.
+        Ops.SLOAD,
+        Ops.TLOAD,
+        # The transaction.
+        Ops.APPROVE,
+        Ops.TXPARAM,
+        Ops.FRAMEDATALOAD,
+        Ops.FRAMEDATACOPY,
+        Ops.FRAMEPARAM,
+        Ops.PROOFPARAM,
+        # Calls to anything but a precompile.
+        Ops.CALL,
+        Ops.CALLCODE,
+        Ops.DELEGATECALL,
+    }
+)
+"""
+Instructions that halt exceptionally in the pure context of a [`PROOF`][p]
+frame's verifier, which computes a function of its input and its gas
+limit alone. They read the call's context, other accounts, the chain, the
+block, storage, or the transaction, or call code other than a precompile.
+`STATICCALL` remains available, but only to an active precompile; the
+restrictions of a static call apply on top.
+
+[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+"""  # noqa: E501
