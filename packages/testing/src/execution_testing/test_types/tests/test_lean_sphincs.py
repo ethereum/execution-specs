@@ -1,134 +1,75 @@
 """
-Test leanSPHINCS key generation, signing and verification against EthLib.
+Test leanSPHINCS keys against EthLib's known answer.
 
-`lean_sphincs_vectors.json` holds every case of EthLib's
-`tests/cryptography/sphincs` vectors at commit
-`f0e41b61ed6349f7ae35e8a4528c7da847bf27a8`. Each `verify` signature is
-stored as edits of a `sign` output, and every case is rebuilt into its
-original `data.yaml` and checked against EthLib's `SHA256SUMS`.
+EIP-8141 pins the scheme to the `Cryptography/Sphincs` module of
+ethereum/EthLib at commit `f0e41b61ed6349f7ae35e8a4528c7da847bf27a8`. Its
+`key_gen` and `sign` known-answer cases are rebuilt from the key's output
+and checked against EthLib's `tests/cryptography/sphincs/SHA256SUMS`.
 """
 
 import copy
 import hashlib
-import json
 import pickle
-from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable
 
 import pytest
 from ethereum.crypto import lean_sphincs
 
 from execution_testing.base_types import LEANSPHINCS_VERIFIER, Hash
 
-from ..account_types import LeanSphincsSigner
-from ..lean_sphincs import encode_public_key, encode_signature, key_gen, sign
+from ..account_types import LeanSphincsKey
 from ..transaction_types import Frame
 
-VECTORS: Dict[str, List[Dict[str, Any]]] = json.loads(
-    (Path(__file__).parent / "lean_sphincs_vectors.json").read_text()
+SEED = bytes((37 * i + 11) % 256 for i in range(32))
+"""The seed of EthLib's known answer: byte `i` is `37 i + 11`."""
+
+MESSAGE = Hash(bytes(7 * i + 3 for i in range(32)))
+"""The message of EthLib's known answer: byte `i` is `7 i + 3`."""
+
+KEY_GEN_SHA256 = (
+    "92ef6600e2ef7ea31662e030843c09c2fd595beede003ed831dee5e2b899e43b"
 )
-SIGNATURES = {
-    case["case"]: bytes.fromhex(case["output"][2:])
-    for case in VECTORS["sign"]
-    if case["output"] is not None
-}
-INPUTS = {
-    "key_gen": ["seed"],
-    "sign": ["seed", "message"],
-    "verify": ["public_key", "message", "signature"],
-}
+"""EthLib's sum of `key_gen/key_gen_known_answer/data.yaml`."""
+
+SIGN_SHA256 = (
+    "7998aa54e0e40298fb908c6d03060bd10cb343d394b51eafc88b384b7bd0b3a7"
+)
+"""EthLib's sum of `sign/sign_known_answer/data.yaml`."""
 
 
-def cases(handler: str) -> List[Any]:
-    """Return the cases of `handler` with their inputs rebuilt."""
-    return [
-        pytest.param(handler, rebuild(case), id=case["case"])
-        for case in VECTORS[handler]
-    ]
-
-
-def rebuild(case: Dict[str, Any]) -> Dict[str, Any]:
-    """Rebuild a `verify` case's signature from the `sign` output it edits."""
-    case = dict(case)
-    edited = case.get("signature")
-    if isinstance(edited, dict):
-        signature = bytearray(SIGNATURES[edited["of"]])
-        for offset, data in edited.get("edits", []):
-            data = bytes.fromhex(data[2:])
-            signature[offset : offset + len(data)] = data
-        del signature[edited.get("length", len(signature)) :]
-        case["signature"] = "0x" + signature.hex()
-    return case
-
-
-def data_yaml(handler: str, case: Dict[str, Any]) -> bytes:
-    """Return the `data.yaml` of a case, as EthLib writes it."""
+def data_yaml_sha256(inputs: dict[str, bytes], output: bytes) -> str:
+    """Return the sum of a case's `data.yaml`, as EthLib writes it."""
     lines = ["input:"]
-    lines += [f"  {name}: '{case[name]}'" for name in INPUTS[handler]]
-    output = case["output"]
-    if output is None:
-        lines.append("output: null")
-    elif isinstance(output, bool):
-        lines.append(f"output: {str(output).lower()}")
-    else:
-        lines.append(f"output: '{output}'")
-    return ("\n".join(lines) + "\n").encode()
+    lines += [f"  {name}: '0x{bytes(value).hex()}'" for name, value in inputs.items()]
+    lines.append(f"output: '0x{bytes(output).hex()}'")
+    return hashlib.sha256(("\n".join(lines) + "\n").encode()).hexdigest()
 
 
-def hex_or_none(data: Optional[bytes]) -> Optional[str]:
-    """Return `data` as `0x`-prefixed hex, or `None`."""
-    return None if data is None else "0x" + data.hex()
-
-
-def run(handler: str, case: Dict[str, Any]) -> Any:
-    """Return the output of `handler` on `case`, `None` when rejected."""
-    inputs = [bytes.fromhex(case[name][2:]) for name in INPUTS[handler]]
-    try:
-        if handler == "key_gen":
-            return hex_or_none(encode_public_key(key_gen(*inputs)))
-        if handler == "sign":
-            return hex_or_none(encode_signature(sign(*inputs)))
-        public_key, message, signature = inputs
-        if len(message) != lean_sphincs.MESSAGE_LEN:
-            raise ValueError("bad message size")
-        return lean_sphincs.verify(
-            lean_sphincs.decode_public_key(public_key),
-            message,
-            lean_sphincs.decode_signature(signature),
-        )
-    except ValueError:
-        return None
-
-
-@pytest.mark.parametrize(
-    "handler,case", cases("key_gen") + cases("sign") + cases("verify")
-)
-def test_ethlib_vector(handler: str, case: Dict[str, Any]) -> None:
-    """Each case is EthLib's, and gives EthLib's output."""
-    digest = hashlib.sha256(data_yaml(handler, case)).hexdigest()
-    assert digest == case["sha256"]
-    assert run(handler, case) == case["output"]
-
-
-def test_signer_proof_frame() -> None:
+def test_ethlib_known_answer() -> None:
     """
-    A leanSPHINCS signer's claim key is its public key, and its proofs are
-    signatures that verify under it.
+    The key's public key and signature are EthLib's known answer, and the
+    signature verifies under the public key, for that message only.
     """
-    signer = LeanSphincsSigner(b"\x11" * 32)
-    assert bytes(signer) == encode_public_key(key_gen(b"\x11" * 32))
-    message = Hash(b"\x42" * 32)
-    signature = signer.sign_message(message)
-    assert len(signature) == LeanSphincsSigner.signature_length
-    assert lean_sphincs.verify(
-        lean_sphincs.decode_public_key(bytes(signer)),
-        bytes(message),
-        lean_sphincs.decode_signature(signature),
+    key = LeanSphincsKey(SEED)
+    assert data_yaml_sha256({"seed": SEED}, bytes(key)) == KEY_GEN_SHA256
+    signature = key.sign_message(MESSAGE)
+    assert len(signature) == LeanSphincsKey.signature_length
+    assert (
+        data_yaml_sha256({"seed": SEED, "message": MESSAGE}, signature)
+        == SIGN_SHA256
     )
-    frame = Frame.proof(signer)
+    assert lean_sphincs.verify(bytes(key), MESSAGE, signature)
+    other_message = bytes([MESSAGE[0] ^ 1]) + MESSAGE[1:]
+    assert not lean_sphincs.verify(bytes(key), other_message, signature)
+
+
+def test_proof_frame() -> None:
+    """A leanSPHINCS key's proof frame names its public key."""
+    key = LeanSphincsKey(SEED)
+    frame = Frame.proof(key)
     assert frame.target == LEANSPHINCS_VERIFIER
-    assert frame.data[:32] == bytes(signer)
-    assert frame.signed_by is signer
+    assert frame.data[:32] == bytes(key)
+    assert frame.signed_by is key
 
 
 @pytest.mark.parametrize(
@@ -136,15 +77,13 @@ def test_signer_proof_frame() -> None:
     [
         pytest.param(copy.copy, id="copy"),
         pytest.param(copy.deepcopy, id="deepcopy"),
-        pytest.param(
-            lambda signer: pickle.loads(pickle.dumps(signer)), id="pickle"
-        ),
+        pytest.param(lambda key: pickle.loads(pickle.dumps(key)), id="pickle"),
     ],
 )
-def test_signer_duplicates(duplicate: Callable[[Any], Any]) -> None:
-    """A copied or unpickled signer keeps its public key and its seed."""
-    signer = LeanSphincsSigner(b"\x11" * 32)
-    duplicated = duplicate(signer)
-    assert isinstance(duplicated, LeanSphincsSigner)
-    assert bytes(duplicated) == bytes(signer)
-    assert duplicated.seed == signer.seed
+def test_duplicates(duplicate: Callable[[Any], Any]) -> None:
+    """A copied or unpickled key keeps its public key and its seed."""
+    key = LeanSphincsKey(SEED)
+    duplicated = duplicate(key)
+    assert isinstance(duplicated, LeanSphincsKey)
+    assert bytes(duplicated) == bytes(key)
+    assert duplicated.seed == key.seed

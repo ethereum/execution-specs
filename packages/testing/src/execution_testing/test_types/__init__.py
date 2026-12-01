@@ -5,7 +5,7 @@ from .account_types import (
     Account,
     Alloc,
     AllocGroupHash,
-    LeanSphincsSigner,
+    LeanSphincsKey,
     P256Signer,
 )
 from .balance_expectations import (
@@ -114,7 +114,7 @@ __all__ = (
     "EnvironmentDefaults",
     "EmptyPostStateContext",
     "EOA",
-    "LeanSphincsSigner",
+    "LeanSphincsKey",
     "P256Signer",
     "fee_increment_blocks",
     "GasFee",

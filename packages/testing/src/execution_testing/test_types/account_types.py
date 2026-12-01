@@ -23,10 +23,10 @@ from typing import (
 
 import ethereum.state as spec_state
 import ethereum.state_mpt as spec_state_mpt
+import py_lean_pq
 from cryptography.hazmat.primitives.asymmetric import ec
 from ethereum.crypto.hash import Hash32
 from ethereum.crypto.hash import keccak256 as spec_keccak256
-from ethereum.crypto.lean_sphincs import SIG_SIZE
 from ethereum_types.bytes import Bytes as SpecBytes
 from ethereum_types.bytes import Bytes20
 from ethereum_types.numeric import U256, Bytes32, Uint
@@ -62,7 +62,6 @@ from execution_testing.base_types.conversions import (
 
 from .balance_expectations import BalanceExpression, PostStateContext, Tip
 from .incremental_trie import IncrementalStateTrie
-from .lean_sphincs import encode_public_key, encode_signature, key_gen, sign
 from .p256 import p256_sign
 from .utils import keccak256
 
@@ -197,10 +196,10 @@ class P256Signer(Address, Signer):
         return Bytes(bytes(p256_sign(bytes(message), self.key)))
 
 
-class LeanSphincsSigner(Hash, Signer):
+class LeanSphincsKey(Hash, Signer):
     """
-    A leanSPHINCS secret key `SK.seed`, identified by its public key
-    `PK.seed || PK.root`, which is the `key` of its claims.
+    A leanSPHINCS key grown from a 32-byte seed, identified by its public
+    key `PK.seed || PK.root`, which is the `key` of its claims.
 
     Signs the proofs of EIP-8141 proof frames for the leanSPHINCS
     verifier. A leanSPHINCS key cannot authorize a transaction through the
@@ -208,31 +207,33 @@ class LeanSphincsSigner(Hash, Signer):
     """
 
     proof_verifier: ClassVar[Address] = LEANSPHINCS_VERIFIER
-    signature_length: ClassVar[int] = SIG_SIZE
+    signature_length: ClassVar[int] = 7740
     """Length of a leanSPHINCS signature."""
 
     seed: Hash
-    """The secret key `SK.seed`."""
+    """The seed the key is grown from, which is its secret key."""
 
-    def __new__(cls, seed: FixedSizeBytesConvertible) -> "LeanSphincsSigner":
-        """Derive the signer's public key from `seed`."""
+    def __new__(cls, seed: FixedSizeBytesConvertible) -> "LeanSphincsKey":
+        """Derive the key's public key from `seed`."""
         secret = Hash(seed)
-        instance = super(LeanSphincsSigner, cls).__new__(
-            cls, encode_public_key(key_gen(bytes(secret)))
-        )
+        public_key = py_lean_pq.SphincsSecretKey.from_seed(
+            bytes(secret)
+        ).public_key
+        instance = super(LeanSphincsKey, cls).__new__(cls, public_key)
         instance.seed = secret
         return instance
 
     def __getnewargs__(self) -> Tuple[Hash]:
         """
-        Rebuild the signer from its seed when copied or pickled, since its
-        bytes are the derived public key, not the seed `__new__` expects.
+        Rebuild the key from its seed when copied or pickled, since its
+        bytes are the public key, not the seed `__new__` expects.
         """
         return (self.seed,)
 
     def sign_message(self, message: Hash) -> Bytes:
-        """Sign `message` deterministically with leanSPHINCS."""
-        return Bytes(encode_signature(sign(bytes(self.seed), bytes(message))))
+        """Sign `message`; leanSPHINCS signing is deterministic."""
+        secret_key = py_lean_pq.SphincsSecretKey.from_seed(bytes(self.seed))
+        return Bytes(secret_key.sign(bytes(message)))
 
 
 def _p256_public_key(key: Hash) -> Bytes:
