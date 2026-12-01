@@ -371,3 +371,15 @@ def transactions(spec: Hardfork) -> ModuleType:
 def blocks(spec: Hardfork) -> ModuleType:
     """Return the blocks module of the fork under test."""
     return spec.module("blocks")
+
+
+@pytest.fixture(scope="session")
+def tracker(spec: Hardfork) -> ModuleType:
+    """Return the state tracker module of the fork under test."""
+    return spec.module("state_tracker")
+
+
+@pytest.fixture(scope="session")
+def bal(spec: Hardfork) -> ModuleType:
+    """Return the block access list module of the fork under test."""
+    return spec.module("block_access_lists")

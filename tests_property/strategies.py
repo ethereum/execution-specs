@@ -101,6 +101,11 @@ def u256s() -> st.SearchStrategy[U256]:
     return ints(MAX_U256).map(U256)
 
 
+def u64s() -> st.SearchStrategy[U64]:
+    """Return 64-bit unsigned integers, weighted toward boundaries."""
+    return ints(MAX_U64).map(U64)
+
+
 def uints(max_value: int = MAX_U64) -> st.SearchStrategy[Uint]:
     """Return `Uint`s up to `max_value`, weighted toward boundaries."""
     return ints(max_value).map(Uint)

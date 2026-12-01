@@ -9,7 +9,7 @@ The suite runs as plain pytest and produces no fixtures, so `fill` never collect
 ```console
 just test-spec-properties
 just test-spec-properties --hypothesis-profile=long
-just test-spec-properties tests_property/test_gas.py
+just test-spec-properties tests_property/test_block_access_list.py
 ```
 
 | Profile     | Examples per property | Randomized |
@@ -64,6 +64,7 @@ A property's expected result must come from outside the code under test. In orde
 - the framework's calculator for the same fork, such as `fork.memory_expansion_gas_calculator()`, `fork.transaction_intrinsic_cost_calculator()` or an opcode's `gas_cost(fork)`, compared with the spec function on random inputs; the framework's fork definitions and opcode pricing are maintained apart from `src/` and import nothing from its fork packages, though the framework does hash with `ethereum.crypto`;
 - the framework's own model of an object, such as a `Transaction` whose `rlp()`, signing hash and sender the spec must reproduce;
 - a protocol value from a `fork.*()` accessor; a value no accessor provides is a literal with its EIP or the Yellow Paper named beside it;
+- a small reference model written from the EIP, such as the block access list model in `test_block_access_list.py`;
 - a relation between two runs, such as the same result for inputs in any order, or a refund undoing a charge.
 
 Copying the spec's formula into the test only proves the spec agrees with itself, so such tests do not belong here.
@@ -74,7 +75,7 @@ A rule about a limit is checked on both sides: the last input that passes and th
 
 ## Forks
 
-Every test that uses the `fork` fixture runs once per fork of the testing framework (`execution_testing.forks`) that has a spec package, so a new fork is tested without edits. The spec module fixtures (`gas`, `transactions`, `blocks`) depend on `fork` and load that fork's package. Test ids carry the fork name, so `-k Osaka` runs one fork. The forks left out are blob-parameter-only forks not yet scheduled, whose framework schedule is for testing only, the blob schedule scenario forks, which reuse their parent's spec package, and Constantinople, which the spec folds into its fix; `test_forks.py` fails if any other spec package goes untested.
+Every test that uses the `fork` fixture runs once per fork of the testing framework (`execution_testing.forks`) that has a spec package, so a new fork is tested without edits. The spec module fixtures (`gas`, `transactions`, `blocks`, `tracker`, `bal`, ...) depend on `fork` and load that fork's package. Test ids carry the fork name, so `-k Osaka` runs one fork. The forks left out are blob-parameter-only forks not yet scheduled, whose framework schedule is for testing only, the blob schedule scenario forks, which reuse their parent's spec package, and Constantinople, which the spec folds into its fix; `test_forks.py` fails if any other spec package goes untested.
 
 `targets`, from `tests_property/forks.py`, also sets where a test runs: on the forks that define every function it names. The marker also goes on a parameter that calls a function of its own:
 
