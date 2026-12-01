@@ -65,6 +65,21 @@ def test_report_lines_reject_unknown_values(line: str) -> None:
         model.model_validate_json(line)
 
 
+def test_report_lines_accept_page_values() -> None:
+    """Every `path` and `sequentialResult` value the page lists validates."""
+    common = {"block": 12, "hash": BLOCK_HASH}
+    for path in ("parallel", "sequential"):
+        BalExecution.model_validate(
+            common | {"event": "balExecution", "path": path, "reason": ""}
+        )
+    for result in ("valid", "invalid"):
+        BalFallback.model_validate(
+            common
+            | {"event": "balFallback", "parallelError": "x"}
+            | {"sequentialResult": result, "sequentialError": ""}
+        )
+
+
 def test_schemas_use_wire_names() -> None:
     """The generated schemas name fields as runners print them."""
     result_schema = RunnerResults.model_json_schema(by_alias=True)
