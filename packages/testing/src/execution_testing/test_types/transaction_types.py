@@ -1317,7 +1317,8 @@ class Transaction(
         Resolve the frames against `fork`: deduce their warmth, resolve the
         budgets they declare as deltas on their cost, and expect the
         receipt their outcomes follow from. A frame whose `warm` is unset
-        is warm when its resolved target is the sender or a precompile.
+        is warm when its resolved target is the sender or a precompile; a
+        proof frame's own access sets hold only the precompiles.
 
         Encoding the transaction, a frame's receipt and the transaction's
         gas settlement all require the frames to be resolved first.
@@ -1338,7 +1339,8 @@ class Transaction(
         # and they stay warm: a frame's revert only restores the warmth the
         # frame started with. Other warm targets, such as the coinbase or
         # an address an earlier frame touched, are set explicitly.
-        initially_warm = {Address(a) for a in fork.precompiles()}
+        precompiles = {Address(a) for a in fork.precompiles()}
+        initially_warm = set(precompiles)
         if self.sender is not None:
             initially_warm.add(Address(self.sender))
         for frame in self.frames:
@@ -1347,9 +1349,14 @@ class Transaction(
             resolved_target = (
                 frame.target if frame.target is not None else self.sender
             )
+            warm_set = (
+                precompiles
+                if int(frame.mode) == FrameMode.PROOF
+                else initially_warm
+            )
             if (
                 resolved_target is not None
-                and Address(resolved_target) in initially_warm
+                and Address(resolved_target) in warm_set
             ):
                 frame.warm = True
         for frame in self.frames:
