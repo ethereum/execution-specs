@@ -69,6 +69,8 @@ A property's expected result must come from outside the code under test. In orde
 
 Copying the spec's formula into the test only proves the spec agrees with itself, so such tests do not belong here.
 
+A test that checks one of the spec's own data structures against a Python model, such as the gas meter in `test_gas_meter.py` or the state tracker in `test_state_machine.py`, is a unit test of the spec rather than a property of the protocol. It follows the structure's fields and functions, so a refactor of the structure updates the test with it.
+
 ### Both Sides of a Limit
 
 A rule about a limit is checked on both sides: the last input that passes and the first that fails. A random draw rarely lands on a limit in 50 examples, and which ones it reaches changes with the test's id, so each side is a parameter or an `@example(...)` of its own. A space small enough to list, such as the transaction type bytes, is looped over and not drawn from.
