@@ -112,6 +112,17 @@ class CodeChangeInDelegatedContext(ExceptionalHalt):
     own code (regular code, EIP-7702 delegate code, or its own initcode).
     """
 
+    pass
+
+
+class CodeAdoptionWithReturnData(ExceptionalHalt):
+    """
+    Raised when contract creation finishes with both a pending `SETCODEFROM`
+    code hash and non-empty initcode return data (EIP-8298).
+    """
+
+    pass
+
 
 class OutOfBoundsRead(ExceptionalHalt):
     """

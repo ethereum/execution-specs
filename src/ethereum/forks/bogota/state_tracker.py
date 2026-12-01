@@ -99,6 +99,7 @@ class TransactionState:
     code_writes: Dict[Hash32, Bytes] = field(default_factory=dict)
     created_accounts: Set[Address] = field(default_factory=set)
     accounts_with_adopted_code: Set[Address] = field(default_factory=set)
+    # Deferred EIP-8298 SETCODEFROM hashes pending top-level/create commit.
     pending_code_hashes: Dict[Address, Hash32] = field(default_factory=dict)
     storage_clears: Set[Address] = field(default_factory=set)
     transient_storage: Dict[Tuple[Address, Bytes32], U256] = field(

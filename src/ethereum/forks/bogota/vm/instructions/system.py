@@ -17,7 +17,7 @@ from typing import Optional, final
 from ethereum_types.bytes import Bytes
 from ethereum_types.numeric import U256, Uint
 
-from ethereum.crypto.hash import Hash32, keccak256
+from ethereum.crypto.hash import Hash32
 from ethereum.state import EMPTY_CODE_HASH, Address
 from ethereum.utils.numeric import ceil32
 
@@ -171,6 +171,7 @@ def generic_create(
         disable_precompiles=False,
         # Code
         code_address=None,
+        code_hash=None,
         code=init_code,
         valid_jump_destinations=get_valid_jump_destinations(init_code),
         # Machine State
@@ -375,6 +376,7 @@ class GenericCall:
     caller: Address
     to: Address
     code_address: Address
+    code_hash: Hash32
     should_transfer_value: bool
     is_staticcall: bool
     memory_input_start_position: U256
@@ -455,6 +457,7 @@ def generic_call(evm: Evm, params: GenericCall) -> None:
         disable_precompiles=params.disable_precompiles,
         # Code
         code_address=params.code_address,
+        code_hash=params.code_hash,
         code=params.code,
         valid_jump_destinations=get_valid_jump_destinations(params.code),
         # Machine State
@@ -609,6 +612,7 @@ def call(evm: Evm) -> None:
             caller=evm.current_target,
             to=to,
             code_address=code_address,
+            code_hash=code_hash,
             should_transfer_value=True,
             is_staticcall=False,
             memory_input_start_position=memory_input_start_position,
@@ -721,6 +725,7 @@ def callcode(evm: Evm) -> None:
             caller=evm.current_target,
             to=to,
             code_address=code_address,
+            code_hash=code_hash,
             should_transfer_value=True,
             is_staticcall=False,
             memory_input_start_position=memory_input_start_position,
@@ -814,16 +819,17 @@ def selfdestruct(evm: Evm) -> None:
 
 def setcodefrom(evm: Evm) -> None:
     """
-    Replace the code of the current account with the code of another account.
+    Record a deferred code hash adoption for the current account from `source`.
 
-    The current account adopts the code hash of `source`, which must exist,
-    hold code that does not start with `0xEF`, and not have been created in
-    the current transaction. Otherwise nothing changes. `1` is pushed onto the
-    stack when `source` is valid and `0` when it is not.
+    Halts exceptionally before charging `SETCODEFROM_SOURCE_GAS` in a static
+    context, on a system contract, or when the executing frame's code does not
+    match the current account's own code (regular code, EIP-7702 delegate
+    code, or the account's own creation initcode).
 
-    The running frame keeps executing the code it loaded, while later calls to
-    the current account run the adopted code. The code of a system contract
-    can never be replaced.
+    If `source` exists, holds non-empty regular code not starting with `0xEF`,
+    and was not created in the current transaction, records `source.code_hash`
+    as pending and pushes `1`; otherwise pushes `0`. Pending hashes are
+    written when the top-level frame (or contract creation) ends successfully.
 
     See [EIP-8298].
 
@@ -849,7 +855,7 @@ def setcodefrom(evm: Evm) -> None:
             ).code_hash
         else:
             expected_code_hash = current_account.code_hash
-        if keccak256(evm.code) != expected_code_hash:
+        if evm.code_hash != expected_code_hash:
             raise CodeChangeInDelegatedContext
 
     # STACK
@@ -987,6 +993,7 @@ def delegatecall(evm: Evm) -> None:
             caller=evm.caller,
             to=evm.current_target,
             code_address=code_address,
+            code_hash=code_hash,
             should_transfer_value=False,
             is_staticcall=False,
             memory_input_start_position=memory_input_start_position,
@@ -1087,6 +1094,7 @@ def staticcall(evm: Evm) -> None:
             caller=evm.current_target,
             to=to,
             code_address=code_address,
+            code_hash=code_hash,
             should_transfer_value=True,
             is_staticcall=True,
             memory_input_start_position=memory_input_start_position,

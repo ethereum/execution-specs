@@ -300,7 +300,7 @@ def test_initcode_self_inspection(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
-    """Verify EXTCODE* see adopted code and CODE* see the initcode."""
+    """Verify EXTCODE* stay empty during initcode and CODE* see initcode."""
     template = pre.deploy_contract(SSTORE_MARKER_A)
     initcode, storage = self_inspection(template)
     tx = Transaction(sender=pre.fund_eoa(), to=None, data=initcode)
@@ -320,8 +320,8 @@ def test_initcode_self_inspection_create_opcodes(
     create_opcode: Op,
 ) -> None:
     """
-    Verify EXTCODE* see adopted code and CODE* see the initcode in
-    CREATE/CREATE2 initcode.
+    Verify EXTCODE* stay empty during CREATE/CREATE2 initcode and CODE*
+    see the initcode.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     initcode, storage = self_inspection(template)
@@ -353,7 +353,10 @@ def test_initcode_return_data_ignored(
     fork: Fork,
     payload: str,
 ) -> None:
-    """Verify return data is ignored once initcode has adopted code."""
+    """
+    Verify creation fails with an exceptional halt when initcode both
+    adopts code and returns non-empty data.
+    """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     adopt = Op.SSTORE(0, Op.SETCODEFROM(template))
     initcode: Bytecode
@@ -370,12 +373,13 @@ def test_initcode_return_data_ignored(
     tx = Transaction(sender=pre.fund_eoa(), to=None, data=initcode)
     state_test(
         pre=pre,
-        post={
-            tx.created_contract: Account(
-                code=SSTORE_MARKER_A, storage={0: 1}, nonce=1
-            )
-        },
+        post={tx.created_contract: Account.NONEXISTENT},
         tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                template: BalAccountExpectation.empty(),
+            }
+        ),
     )
 
 
@@ -388,14 +392,11 @@ def test_initcode_return_data_not_in_caller_buffer(
     probe: str,
 ) -> None:
     """
-    Verify a creation whose initcode adopted and then returned data leaves
-    the creator's return data buffer empty.
+    Verify a creation whose initcode adopted and returned empty data
+    succeeds and leaves the creator's return data buffer empty (EIP-211).
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    initcode = Initcode(
-        initcode_prefix=Op.POP(Op.SETCODEFROM(template)),
-        deploy_code=SSTORE_MARKER_B,
-    )
+    initcode = Op.POP(Op.SETCODEFROM(template)) + Op.RETURN(0, 0)
     if probe == "returndatasize":
         probe_code = Op.SSTORE(1, Op.RETURNDATASIZE)
         halts = False
@@ -608,8 +609,8 @@ def test_adopt_code_owner(
     context: str,
 ) -> None:
     """
-    Verify the current account adopts the account whose code it runs, as
-    its own code hash differs from the source's.
+    Verify EIP-7702 delegated code adopts its own delegate contract while
+    DELEGATECALL into different code halts exceptionally.
     """
     shell = pre.deploy_contract(
         ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}

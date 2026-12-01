@@ -276,10 +276,8 @@ def create_evm_from_frame(
         tx_env.state, gas_meter, accessed_addresses, resolved_target
     )
 
-    code = get_code(
-        tx_env.state,
-        get_account(tx_env.state, code_address).code_hash,
-    )
+    code_hash = get_account(tx_env.state, code_address).code_hash
+    code = get_code(tx_env.state, code_hash)
 
     ## Build the frame
     return Evm(
@@ -298,6 +296,7 @@ def create_evm_from_frame(
         disable_precompiles=disable_precompiles,
         # Code
         code_address=code_address,
+        code_hash=code_hash,
         code=code,
         valid_jump_destinations=get_valid_jump_destinations(code),
         # Machine State

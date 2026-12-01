@@ -361,15 +361,15 @@ def test_initcode_adoption_gas(
     value: int,
 ) -> None:
     """
-    Verify an adopting creation pays account creation and the `RETURN`
-    memory expansion but no deposit, and fails one gas short.
+    Verify an adopting creation with empty return data pays account creation
+    and `SETCODEFROM` gas but no code deposit, and fails one gas short.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     initcode = Op.POP(
         Op.SETCODEFROM(
             template, address_warm=False, source_valid=True, code_changed=True
         )
-    ) + Op.RETURN(0, 32, new_memory_size=32)
+    ) + Op.RETURN(0, 0)
     sends_value = value > 0
     gas_used = (
         fork.transaction_intrinsic_cost_calculator()(
