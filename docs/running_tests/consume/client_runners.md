@@ -122,5 +122,6 @@ Genesis and blocks rejected before execution print nothing. Clients MAY add keys
 | Nimbus | `test_runner blocktest` | `test_runner enginetest` | always | `1` |
 
 - Besu's `engine-test` checks a rejected payload's error against the fixture's expected exception by default, with or without `--json-array`, and `--outcome-only` turns that check off. Nethermind's `enginetest` is the other way around: it checks the reason only under `--match-exceptions`.
+- Besu's `--outcome-only` and `--bal-*` flags land with [besu-eth/besu#11842](https://github.com/besu-eth/besu/pull/11842).
 - Reth's block import has only a sequential executor, so its `blocktest` reports `sequential` with reason `block-import`.
 - Erigon's `--bal-withhold` delivers the list and sets the same switch as its `IGNORE_BAL` environment variable, so execution ignores the list.
