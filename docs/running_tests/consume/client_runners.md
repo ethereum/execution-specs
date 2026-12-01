@@ -54,7 +54,7 @@ stdout MUST carry only the results: a JSON array with one object per fixture. Ev
 
 Clients MAY add keys to a result, such as `fork`, and consumers ignore keys they do not know.
 
-A runner MUST NOT map errors to exception names or compare them with the fixture's expected exception. The consumer checks reasons through the client's [exception mapper](exceptions.md). An engine runner MAY compare a JSON-RPC error's code with the payload's `errorCode`, since that code belongs to the Engine API, not to the client.
+A runner MUST NOT map errors to exception names or compare them with the fixture's expected exception. The consumer checks reasons through the client's [exception mapper](exceptions.md). An engine runner MUST fail a fixture whose payload has an `errorCode` unless the handler returns a JSON-RPC error with that code, since that code belongs to the Engine API, not to the client.
 
 ## Block tests deliver the access list
 
