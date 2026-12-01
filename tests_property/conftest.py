@@ -26,6 +26,7 @@ from typing import (
 import pytest
 from execution_testing.forks import Fork
 from hypothesis import HealthCheck, seed, settings
+from hypothesis.stateful import run_state_machine_as_test
 
 from ethereum_spec_tools.forks import Hardfork
 
@@ -286,6 +287,22 @@ def seed_of(item: pytest.Item) -> Optional[int]:
     return int.from_bytes(sha256(seeded_by).digest()[:8], "big")
 
 
+@pytest.fixture
+def run_machine(request: pytest.FixtureRequest) -> Callable[..., None]:
+    """Return a function that runs a state machine on the test's seed."""
+
+    def run(machine: type, **attributes: Any) -> None:
+        bound = type(machine.__name__, (machine,), attributes)
+        seed_value = seed_of(request.node)
+        if seed_value is not None:
+            seed(seed_value)(bound)
+        run_state_machine_as_test(
+            bound, settings=settings(stateful_step_count=40)
+        )
+
+    return run
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item: pytest.Item) -> Generator[None, None, None]:
     """
@@ -299,7 +316,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, None, None]:
     fork = fork_of(item)
     if fork is None:
         return (yield)
-    # A random run may not reach every function a test names, so
+    # A random run may not reach every function a model test names, so
     # only the profile that draws the same inputs every time is held to it.
     named = targets_of(item) if seed_value is not None else []
     called: Set[str] = set()
