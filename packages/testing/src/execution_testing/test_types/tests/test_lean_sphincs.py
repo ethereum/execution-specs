@@ -40,7 +40,9 @@ SIGN_SHA256 = (
 def data_yaml_sha256(inputs: dict[str, bytes], output: bytes) -> str:
     """Return the sum of a case's `data.yaml`, as EthLib writes it."""
     lines = ["input:"]
-    lines += [f"  {name}: '0x{bytes(value).hex()}'" for name, value in inputs.items()]
+    lines += [
+        f"  {name}: '0x{bytes(value).hex()}'" for name, value in inputs.items()
+    ]
     lines.append(f"output: '0x{bytes(output).hex()}'")
     return hashlib.sha256(("\n".join(lines) + "\n").encode()).hexdigest()
 
