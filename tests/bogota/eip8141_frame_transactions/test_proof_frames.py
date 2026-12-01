@@ -784,6 +784,74 @@ def test_proof_frame_warms_nothing_for_later_frames(
 
 
 @pytest.mark.parametrize(
+    "gas_delta",
+    [
+        pytest.param(-1, id="one_short", marks=pytest.mark.exception_test),
+        pytest.param(0, id="exact"),
+    ],
+)
+def test_sender_as_verifier(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_delta: int,
+) -> None:
+    """
+    Resolve a proof frame with an empty target to the sender, whose code
+    is then the verifier: it runs in the pure context, its entry access
+    is charged as cold although the sender is warm in every other frame,
+    and `PROOFPARAM` reports the sender as the claim's verifier.
+    """
+    verifier_path = (
+        Op.JUMPI(Op.ADD(Op.PC, 0), Op.CALLDATASIZE) + Op.JUMPDEST + Op.STOP
+    )
+    code = Conditional(
+        condition=Op.CALLDATASIZE,
+        if_true=Op.STOP,
+        if_false=Conditional(
+            condition=Op.EQ(
+                Op.PROOFPARAM(0, Spec.PROOFPARAM_VERIFIER), Op.ADDRESS
+            ),
+            if_true=APPROVE_ALL,
+            if_false=Op.REVERT(0, 0),
+        ),
+    )
+    sender = pre.deploy_contract(code=code, balance=10**18)
+    target = body_target(pre)
+    valid = gas_delta >= 0
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[
+            Frame.proof(
+                key=Hash(1),
+                msg=DIGEST,
+                proof=b"",
+                code=verifier_path,
+                gas_limit_delta=gas_delta,
+            ),
+            Frame.verify(pin_gas=False),
+            body(target),
+        ],
+        error=None if valid else INVALID_EXECUTION,
+    ).resolve_frames(fork, pin_total_gas=False)
+    assert tx.frames is not None
+    assert int(tx.frames[0].gas_limit) == (
+        fork.gas_costs().COLD_ACCOUNT_ACCESS
+        + verifier_path.execution_cost(fork)
+        + gas_delta
+    )
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=2 if valid else 1),
+            target: Account(storage={SLOT_EXECUTED: 1} if valid else {}),
+        },
+    )
+
+
+@pytest.mark.parametrize(
     "verifier_kind",
     [
         pytest.param("empty_account", id="empty_account"),
@@ -1605,6 +1673,57 @@ def test_verify_frame_reads_proof(
     )
     post = {target: Account(storage={SLOT_EXECUTED: 1 if read_flag else 0})}
     tx = tx.resolve_frames(fork, pin_total_gas=False)
+    state_test(pre=pre, tx=tx, post=post)
+
+
+@pytest.mark.parametrize(
+    "read_flag",
+    [
+        pytest.param(True, id="read_flag"),
+        pytest.param(
+            False, id="no_read_flag", marks=pytest.mark.exception_test
+        ),
+    ],
+)
+def test_verify_frame_reads_proof_in_nested_call(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    read_flag: bool,
+) -> None:
+    """
+    Let a contract that a `VERIFY` frame calls read a readable proof: the
+    rule follows the executing transaction frame, not the call depth.
+    Without `PROOF_READ_FLAG` the nested read halts, the call fails and
+    the account refuses to approve.
+    """
+    proof_word = 0x5A
+    reader = pre.deploy_contract(
+        code=Op.MSTORE(0, Op.FRAMEDATALOAD(offset=64, frame_index=0))
+        + Op.RETURN(0, 32)
+    )
+    code = Op.POP(Op.STATICCALL(Op.GAS, reader, 0, 0, 0, 32)) + Conditional(
+        condition=Op.EQ(Op.MLOAD(0), proof_word << 248),
+        if_true=APPROVE_ALL,
+        if_false=Op.REVERT(0, 0),
+    )
+    sender = pre.deploy_contract(code=code, balance=10**18)
+    target = body_target(pre)
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[
+            contract_proof(
+                accepting_verifier(pre),
+                proof=bytes([proof_word]),
+                msg=None,
+                read=read_flag,
+            ),
+            Frame.verify(),
+            Frame.sender(target=target),
+        ],
+        error=None if read_flag else INVALID_EXECUTION,
+    )
+    post = {target: Account(storage={SLOT_EXECUTED: 1} if read_flag else {})}
     state_test(pre=pre, tx=tx, post=post)
 
 
