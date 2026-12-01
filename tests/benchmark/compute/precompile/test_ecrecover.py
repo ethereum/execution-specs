@@ -1,8 +1,12 @@
 """Benchmark ECRECOVER precompile."""
 
+from typing import Callable
+
 import pytest
 from execution_testing import (
+    EOA,
     Address,
+    Alloc,
     BenchmarkTestFiller,
     Fork,
     JumpLoopGenerator,
@@ -10,6 +14,10 @@ from execution_testing import (
 )
 
 from tests.benchmark.helper.precompile import Precompile
+from tests.bogota.eip8151_account_code_restricted_ecrecover.helpers import (
+    CONTRACT_CODE,
+    signed_input,
+)
 from tests.frontier.precompiles.spec import EcrecoverInput
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
 
@@ -69,5 +77,51 @@ def test_ecrecover(
             setup=Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE),
             attack_block=attack_block,
             tx_kwargs={"data": calldata},
+        ),
+    )
+
+
+@pytest.mark.valid_from("Bogota")
+@pytest.mark.parametrize(
+    "fund_signer",
+    [
+        pytest.param(
+            lambda pre: pre.fund_eoa(delegation=pre.deploy_contract(Op.STOP)),
+            id="delegated",
+        ),
+        pytest.param(
+            lambda pre: pre.fund_eoa(code=CONTRACT_CODE),
+            id="contract",
+            marks=pytest.mark.pre_alloc_mutable,
+        ),
+    ],
+)
+def test_ecrecover_existing_signer(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fund_signer: Callable[[Alloc], EOA],
+) -> None:
+    """
+    Benchmark ECRECOVER of a signer whose code it reads: a delegated signer
+    is returned, a signer with other code is withheld.
+    """
+    signer = fund_signer(pre)
+
+    attack_block = Op.POP(
+        Op.STATICCALL(
+            gas=Op.GAS,
+            address=EcrecoverSpec.ECRECOVER,
+            args_size=Op.CALLDATASIZE,
+            ret_offset=0x80,
+            ret_size=0x20,
+        ),
+    )
+
+    benchmark_test(
+        target_opcode=Precompile.ECRECOVER,
+        code_generator=JumpLoopGenerator(
+            setup=Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE),
+            attack_block=attack_block,
+            tx_kwargs={"data": signed_input(signer)},
         ),
     )

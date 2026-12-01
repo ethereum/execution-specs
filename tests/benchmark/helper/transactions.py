@@ -13,6 +13,8 @@ from execution_testing import (
     TransactionWithCost,
 )
 
+from tests.bogota.eip8141_frame_transactions.helpers import FrameTransaction
+
 from .enums import CacheStrategy
 
 
@@ -144,3 +146,33 @@ def pack_transactions_into_blocks(
         blocks.append(Block(txs=current_txs))
 
     return blocks
+
+
+def attack_frame_transactions(
+    fork: Fork,
+    gas_benchmark_value: int,
+    build_transaction: Callable[[int, int], FrameTransaction],
+) -> list[FrameTransaction]:
+    """
+    Return the frame transactions that together spend
+    `gas_benchmark_value`.
+
+    `build_transaction(nonce, attack_gas)` returns a transaction whose
+    attack frame forfeits its `attack_gas` budget and whose other frames
+    are budgeted exactly what they spend, so the execution gas cap of a
+    transaction bounds the attack budget it can carry.
+    """
+    gas_limit_cap = fork.transaction_gas_limit_cap()
+    assert gas_limit_cap is not None
+    probe = build_transaction(0, 0)
+    overhead = probe.payer_gas_used()
+    attack_gas_cap = gas_limit_cap - probe.execution_gas
+
+    transactions: list[FrameTransaction] = []
+    remaining = gas_benchmark_value
+    while remaining > overhead:
+        attack_gas = min(attack_gas_cap, remaining - overhead)
+        transaction = build_transaction(len(transactions), attack_gas)
+        transactions.append(transaction)
+        remaining -= transaction.payer_gas_used()
+    return transactions

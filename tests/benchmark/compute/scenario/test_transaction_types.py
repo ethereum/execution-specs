@@ -4,7 +4,7 @@ import bisect
 import math
 import random
 from dataclasses import dataclass
-from typing import Generator, List, Tuple
+from typing import Dict, Generator, List, Tuple
 
 import pytest
 from execution_testing import (
@@ -22,6 +22,14 @@ from execution_testing import (
     Transaction,
     compute_create_address,
 )
+
+from tests.bogota.eip8141_frame_transactions.helpers import verify_frame
+from tests.bogota.eip8250_keyed_nonces.helpers import (
+    nonce_manager_with_slots,
+    used_key_slots,
+    verify_only_tx_gas_used,
+)
+from tests.bogota.eip8250_keyed_nonces.spec import Spec as KeyedNoncesSpec
 
 
 def test_empty_block(
@@ -745,4 +753,49 @@ def test_contract_creation(
         post=post,
         blocks=[Block(txs=txs)],
         expected_benchmark_gas_used=iteration_count * tx_cost,
+    )
+
+
+@pytest.mark.valid_from("Bogota")
+@pytest.mark.pre_alloc_mutable
+def test_keyed_nonce_transactions(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+) -> None:
+    """
+    Benchmark frame transactions that each consume the maximum number of
+    nonce keys, every key already in use so its slot changes rather than
+    being created.
+    """
+    sender = pre.fund_eoa()
+    verify_gas = fork.frame_entry_gas_calculator()(target_warm=True)
+    transactions: List[Transaction] = []
+    used_keys: Dict[int, int] = {}
+    gas_used = 0
+    while True:
+        nonce_keys = [
+            len(used_keys) + offset
+            for offset in range(KeyedNoncesSpec.MAX_NONCE_KEYS)
+        ]
+        tx = Transaction(
+            sender=sender,
+            frames=[verify_frame(gas_limit=verify_gas)],
+            nonce_keys=nonce_keys,
+            nonce=1,
+        )
+        tx_gas = verify_only_tx_gas_used(fork, tx, first_uses=0)
+        if gas_used + tx_gas > gas_benchmark_value:
+            break
+        transactions.append(tx)
+        gas_used += tx_gas
+        for key in nonce_keys:
+            used_keys[key] = 1
+
+    nonce_manager_with_slots(pre, used_key_slots(sender, used_keys))
+    benchmark_test(
+        pre=pre,
+        blocks=[Block(txs=transactions)],
+        expected_benchmark_gas_used=gas_used,
     )

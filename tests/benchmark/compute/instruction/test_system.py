@@ -11,6 +11,8 @@ Supported Opcodes:
 - DELEGATECALL
 - STATICCALL
 - SELFDESTRUCT
+- SENDALL
+- SETCODEFROM
 """
 
 import math
@@ -1185,4 +1187,83 @@ def test_selfdestruct_initcode(
             Block(txs=exec_txs),
         ],
         expected_benchmark_gas_used=total_gas_cost,
+    )
+
+
+@pytest.mark.valid_from("Bogota")
+@pytest.mark.parametrize(
+    "beneficiary_warm",
+    [
+        pytest.param(True, id="warm_beneficiary"),
+        pytest.param(False, id="cold_absent_beneficiary"),
+    ],
+)
+def test_sendall(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    beneficiary_warm: bool,
+) -> None:
+    """
+    Benchmark calling a contract whose code runs SENDALL.
+
+    SENDALL never deletes the contract, so one contract serves every call.
+    The warm beneficiary is the caller; the cold one is a different absent
+    account on each call.
+    """
+    if beneficiary_warm:
+        sendall_contract = pre.deploy_contract(
+            code=Op.SELFDESTRUCT(Op.CALLER)
+        )
+        setup = Bytecode()
+        attack_block = Op.POP(Op.CALL(address=sendall_contract))
+    else:
+        sendall_contract = pre.deploy_contract(
+            code=Op.SELFDESTRUCT(Op.CALLDATALOAD(0))
+        )
+        setup = Op.MSTORE(0, 2**80)
+        attack_block = Op.MSTORE(0, Op.ADD(Op.MLOAD(0), 1)) + Op.POP(
+            Op.CALL(address=sendall_contract, args_size=32)
+        )
+
+    benchmark_test(
+        target_opcode=Op.SELFDESTRUCT,
+        code_generator=JumpLoopGenerator(
+            setup=setup,
+            attack_block=attack_block,
+        ),
+    )
+
+
+@pytest.mark.valid_from("Bogota")
+@pytest.mark.parametrize(
+    "code_changed",
+    [
+        pytest.param(True, id="alternating_sources"),
+        pytest.param(False, id="same_source"),
+    ],
+)
+def test_setcodefrom(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    code_changed: bool,
+) -> None:
+    """
+    Benchmark SETCODEFROM adopting the code of a warm, valid source.
+
+    Alternating between two sources with different code writes the code
+    hash on every call; repeating one source writes it only once.
+    """
+    source = pre.deploy_contract(code=Op.STOP)
+    if code_changed:
+        other_source = pre.deploy_contract(code=Op.STOP + Op.STOP)
+    else:
+        other_source = source
+
+    benchmark_test(
+        target_opcode=Op.SETCODEFROM,
+        code_generator=JumpLoopGenerator(
+            setup=Op.PUSH20(other_source) + Op.PUSH20(source),
+            attack_block=Op.POP(Op.SETCODEFROM(Op.DUP1))
+            + Op.POP(Op.SETCODEFROM(Op.DUP2)),
+        ),
     )
