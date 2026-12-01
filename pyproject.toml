@@ -29,7 +29,7 @@ dependencies = [
     "cryptography>=45.0.1,<46",
     "platformdirs>=4.2,<5",
     "libcst>=1.8,<2",
-    "py-lean-pq>=0.11.1,<0.12",
+    "py-lean-pq>=0.19.2,<0.20",
 ]
 
 [tool.setuptools.package-dir]
@@ -213,7 +213,7 @@ test = [
     "requests",
     "requests-cache>=1.2.1,<2",
     "libcst>=1.8,<2",
-    "py-lean-pq>=0.11.1,<0.12",
+    "py-lean-pq>=0.19.2,<0.20",
     "ethereum-execution-testing",
 ]
 lint = [
