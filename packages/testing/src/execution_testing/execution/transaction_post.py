@@ -265,11 +265,12 @@ class TransactionPost(BaseExecute):
                 )
 
     def verify_block_access_list(
-        self, eth_rpc: EthRPC, tx_groups: List[List[Transaction]]
+        self, fork: Fork, eth_rpc: EthRPC, tx_groups: List[List[Transaction]]
     ) -> None:
         """Verify the block access list of the landed transaction's block."""
         expectation = self.expected_block_access_list
-        if expectation is None:
+        # Blocks carry no access list before the fork that adds them.
+        if expectation is None or not fork.header_bal_hash_required():
             return
         txs = [tx for tx_group in tx_groups for tx in tx_group]
         assert len(txs) == 1, (
@@ -303,9 +304,9 @@ class TransactionPost(BaseExecute):
         assert block_access_list is not None, (
             f"Node served no block access list for block {block_hash}"
         )
-        expectation.with_remapped_indices(live_index).verify_against(
-            BlockAccessList.from_rpc(block_access_list)
-        )
+        actual = BlockAccessList.from_rpc(block_access_list)
+        actual.validate_structure()
+        expectation.with_remapped_indices(live_index).verify_against(actual)
 
     def verify_blob_txs_wrapped(self) -> None:
         """Assert every blob transaction arrived together with its blobs."""
@@ -444,7 +445,6 @@ class TransactionPost(BaseExecute):
         request: FixtureRequest,
     ) -> ExecuteResult:
         """Execute the format."""
-        del fork
         del engine_rpc
 
         self.verify_blob_txs_wrapped()
@@ -458,7 +458,7 @@ class TransactionPost(BaseExecute):
             landed_tx_groups.append(self.landed_transactions(signed_txs))
 
         self.verify_receipts(eth_rpc, landed_tx_groups)
-        self.verify_block_access_list(eth_rpc, landed_tx_groups)
+        self.verify_block_access_list(fork, eth_rpc, landed_tx_groups)
 
         benchmark_gas_used: int | None = None
         if self.benchmark_mode:

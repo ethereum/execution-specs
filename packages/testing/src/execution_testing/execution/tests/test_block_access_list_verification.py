@@ -5,6 +5,8 @@ from typing import Any, Dict, List
 import pytest
 
 from execution_testing.base_types import Address, Hash
+from execution_testing.forks import Amsterdam, Prague
+from execution_testing.specs import StateTest
 from execution_testing.test_types import (
     EOA,
     Alloc,
@@ -85,18 +87,19 @@ def expecting(index: int, post_nonce: int) -> BlockAccessListExpectation:
 def transaction_post(
     expectation: BlockAccessListExpectation | None,
 ) -> tuple[TransactionPost, Transaction]:
-    """Return the format of a single transaction expecting `expectation`."""
+    """Return the format a state test expecting `expectation` runs as."""
     tx = Transaction(
         sender=SENDER, nonce=0, gas_limit=21_000
     ).with_signature_and_sender()
-    return (
-        TransactionPost(
-            blocks=[[tx]],
-            post=Alloc(),
-            expected_block_access_list=expectation,
-        ),
-        tx,
-    )
+    test = StateTest(
+        fork=Amsterdam,
+        pre=Alloc(),
+        tx=tx,
+        post=Alloc(),
+        expected_block_access_list=expectation,
+    ).execute(execute_format=TransactionPost)
+    assert isinstance(test, TransactionPost)
+    return test, test.blocks[0][0]
 
 
 def test_expected_index_follows_the_transaction() -> None:
@@ -106,7 +109,7 @@ def test_expected_index_follows_the_transaction() -> None:
         transaction_index=7, block_access_list=nonce_change_at(8, 5)
     )
 
-    test.verify_block_access_list(rpc, [[tx]])  # type: ignore[arg-type]
+    test.verify_block_access_list(Amsterdam, rpc, [[tx]])  # type: ignore[arg-type]
 
     assert rpc.receipt_requests == [tx.hash]
     assert rpc.block_access_list_requests == [BLOCK_HASH]
@@ -120,7 +123,7 @@ def test_index_left_where_the_test_pinned_it_fails() -> None:
     )
 
     with pytest.raises(BlockAccessListValidationError):
-        test.verify_block_access_list(rpc, [[tx]])  # type: ignore[arg-type]
+        test.verify_block_access_list(Amsterdam, rpc, [[tx]])  # type: ignore[arg-type]
 
 
 def test_system_operations_keep_their_index() -> None:
@@ -130,7 +133,7 @@ def test_system_operations_keep_their_index() -> None:
         transaction_index=7, block_access_list=nonce_change_at(0, 5)
     )
 
-    test.verify_block_access_list(rpc, [[tx]])  # type: ignore[arg-type]
+    test.verify_block_access_list(Amsterdam, rpc, [[tx]])  # type: ignore[arg-type]
 
 
 def test_index_past_the_transaction_is_not_supported() -> None:
@@ -141,7 +144,7 @@ def test_index_past_the_transaction_is_not_supported() -> None:
     )
 
     with pytest.raises(NotImplementedError, match="cannot be located"):
-        test.verify_block_access_list(rpc, [[tx]])  # type: ignore[arg-type]
+        test.verify_block_access_list(Amsterdam, rpc, [[tx]])  # type: ignore[arg-type]
 
 
 def test_without_an_expectation_nothing_is_requested() -> None:
@@ -151,7 +154,31 @@ def test_without_an_expectation_nothing_is_requested() -> None:
         transaction_index=7, block_access_list=nonce_change_at(8, 5)
     )
 
-    test.verify_block_access_list(rpc, [[tx]])  # type: ignore[arg-type]
+    test.verify_block_access_list(Amsterdam, rpc, [[tx]])  # type: ignore[arg-type]
 
     assert rpc.receipt_requests == []
     assert rpc.block_access_list_requests == []
+
+
+def test_before_the_fork_nothing_is_requested() -> None:
+    """Test that a fork without access lists asks the node for none."""
+    test, tx = transaction_post(expecting(1, 5))
+    rpc = FakeEthRPC(
+        transaction_index=7, block_access_list=nonce_change_at(8, 5)
+    )
+
+    test.verify_block_access_list(Prague, rpc, [[tx]])  # type: ignore[arg-type]
+
+    assert rpc.receipt_requests == []
+    assert rpc.block_access_list_requests == []
+
+
+def test_account_served_twice_fails() -> None:
+    """Test that a node serving one account twice is caught."""
+    test, tx = transaction_post(expecting(1, 5))
+    rpc = FakeEthRPC(
+        transaction_index=7, block_access_list=nonce_change_at(8, 5) * 2
+    )
+
+    with pytest.raises(BlockAccessListValidationError, match="order"):
+        test.verify_block_access_list(Amsterdam, rpc, [[tx]])  # type: ignore[arg-type]
