@@ -38,8 +38,9 @@ EIP-8252 at the client's own state retention. Finality stalls at a1 while the
 head advances, so every reorg forks between the last finalized block and the
 head and must be processed from local data: a `SYNCING` answer is followed by
 `awaitHead` with no peer to sync from. One ledger block above the fork point
-changes every kind of state a rollback must undo; the other blocks are empty.
-Filled for Osaka only.
+changes every kind of state a rollback must undo, one slot changes again 64
+blocks below the head and at the head, and the other blocks are empty. Filled
+for Osaka only.
 
 | Test | Source relationship and limitations | Related upstream tests |
 |---|---|---|

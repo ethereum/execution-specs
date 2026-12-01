@@ -328,13 +328,14 @@ class ClientModel:
 
     def _held(self, head: str) -> bool:
         """
-        Whether the client holds every block of ``head``'s valid chain, so
-        it can make ``head`` its head without a peer: the blocks above the
-        newest one it has connected were answered SYNCING.
+        Whether the client holds every block of ``head``'s chain, so it can
+        make ``head`` its head without a peer: the blocks above the newest
+        one it has connected were answered SYNCING.
         """
-        return self.dag.fully_valid(head) and self.known.get(
-            self._newest_lacking(head)
-        ) in (Validity.VALID, Validity.RECEIVED)
+        return self.known.get(self._newest_lacking(head)) in (
+            Validity.VALID,
+            Validity.RECEIVED,
+        )
 
     def _newest_lacking(self, label: str) -> str:
         """

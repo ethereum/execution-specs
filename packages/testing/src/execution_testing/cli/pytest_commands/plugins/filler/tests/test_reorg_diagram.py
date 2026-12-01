@@ -718,5 +718,6 @@ def test_blocks_synced_from_the_peer() -> None:
 
     html = scenario.html()
     assert "a devp2p peer serves the chain from genesis to" in html
+    assert "the client syncs until latest is" in html
     assert "rg-b--peer" in html
     assert "synced from the devp2p peer" in render_section([("x", scenario)])
