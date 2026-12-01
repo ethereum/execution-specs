@@ -22,6 +22,9 @@ from ...transactions.frame_transaction import (
     FrameFlag,
     FrameMode,
     count_proof_frames,
+    frame_bytes,
+    frame_claim,
+    frame_data_length,
     resolve_frame_target,
 )
 from ...vm.memory import buffer_read, memory_read_bytes, memory_write
@@ -212,7 +215,7 @@ def readable_frame_data(
         and FrameFlag.PROOF_READ in frame.flags
     ):
         raise InvalidParameter("proof frame data is not readable")
-    return frame.data
+    return frame_bytes(frame)
 
 
 def framedataload(evm: Evm) -> None:
@@ -312,7 +315,7 @@ def frameparam(evm: Evm) -> None:
     elif param == FrameParameter.FLAGS:
         value = U256(frame.flags)
     elif param == FrameParameter.DATA_LENGTH:
-        value = U256(len(frame.data))
+        value = U256(frame_data_length(frame))
     elif param == FrameParameter.STATUS:
         if frame_index >= U256(frame_context.current_frame_index):
             raise InvalidParameter(
@@ -379,12 +382,13 @@ def proofparam(evm: Evm) -> None:
         raise InvalidParameter("not a proof frame")
     frame = tx.frames[int(frame_index)]
 
+    claim = frame_claim(frame)
     if param == ProofParameter.KEY:
-        value = U256.from_be_bytes(frame.data[0:32])
+        value = U256.from_be_bytes(claim[0:32])
     elif param == ProofParameter.VERIFIER:
         value = U256.from_be_bytes(resolve_frame_target(tx, frame))
     elif param == ProofParameter.MSG:
-        value = U256.from_be_bytes(frame.data[32:PROOF_CLAIM_LENGTH])
+        value = U256.from_be_bytes(claim[32:PROOF_CLAIM_LENGTH])
     else:
         raise InvalidParameter("undefined PROOFPARAM parameter")
 

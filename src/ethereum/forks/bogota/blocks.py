@@ -274,6 +274,25 @@ class Header:
     [EIP-7843]: https://eips.ethereum.org/EIPS/eip-7843
     """
 
+    dependency_proof_hash: Hash32
+    """
+    [`keccak256`] of the block's dependency proof, which travels in the
+    execution payload rather than the block. Introduced in [EIP-8288].
+
+    [`keccak256`]: ref:ethereum.crypto.hash.keccak256
+    [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
+    """
+
+    block_deps_hash: Hash32
+    """
+    Digest of the claims of the block's stripped proof frames, the public
+    statement of the dependency proof (see [`get_deps_hash`][gdh]).
+    Introduced in [EIP-8288].
+
+    [gdh]: ref:ethereum.forks.bogota.dependency_proof.get_deps_hash
+    [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
+    """
+
 
 @final
 @slotted_freezable

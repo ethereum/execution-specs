@@ -564,6 +564,7 @@ class Result(CamelModel):
     prev_randao: Hash | None = None
     slot_number: HexNumber | None = None
     block_hash: Hash | None = None
+    block_deps_hash: Hash | None = None
     block_exception: Annotated[
         BlockExceptionWithMessage | UndefinedException | None,
         ExceptionMapperValidator,

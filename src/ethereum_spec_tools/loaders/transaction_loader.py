@@ -140,6 +140,21 @@ class TransactionLoad:
             ),
         )
 
+    def json_to_frame_data(self, frame_data: Any) -> Any:
+        """
+        Get the data of a frame: bytes, or the claim and declared proof
+        length of a proof stripped under EIP-8288.
+        """
+        data = hex_to_bytes(frame_data.get("data", "0x"))
+        if "strippedProofLength" not in frame_data:
+            return data
+        return self.fork.StrippedProof(
+            claim=data,
+            proof_length=parse_hex_or_int(
+                frame_data["strippedProofLength"], Uint
+            ),
+        )
+
     def json_to_frames(self) -> Any:
         """Get the frames of a frame transaction."""
         frames = []
@@ -167,7 +182,7 @@ class TransactionLoad:
                         ),
                     ),
                     value=parse_hex_or_int(frame_data.get("value", 0), U256),
-                    data=hex_to_bytes(frame_data.get("data", "0x")),
+                    data=self.json_to_frame_data(frame_data),
                 )
             except (ValueError, OverflowError) as e:
                 # A field value the transaction types reject as they

@@ -15,6 +15,7 @@ from typing import (
     Optional,
     Self,
     Sequence,
+    Tuple,
 )
 
 import ethereum_rlp as eth_rlp
@@ -25,6 +26,7 @@ from pydantic import (
     Field,
     InstanceOf,
     PrivateAttr,
+    SerializationInfo,
     computed_field,
     field_validator,
     model_serializer,
@@ -334,6 +336,11 @@ class FrameGeneric(CamelModel, Generic[NumberBoundTypeVar], RLPSerializable):
     )
     value: NumberBoundTypeVar = Field(0)  # type: ignore
     data: Bytes = Field(Bytes(b""))
+    stripped_proof_length: NumberBoundTypeVar | None = None
+    """
+    The proof length a proof frame stripped under EIP-8288 declares, its
+    `data` then holding only the claim; `None` for any other frame.
+    """
 
     rlp_fields: ClassVar[List[str]] = [
         "mode",
@@ -341,8 +348,18 @@ class FrameGeneric(CamelModel, Generic[NumberBoundTypeVar], RLPSerializable):
         "target",
         "gas_limits",
         "value",
-        "data",
+        "rlp_data",
     ]
+
+    @property
+    def rlp_data(self) -> Any:
+        """
+        Return the frame's `data` as encoded: a byte string, or for a
+        stripped proof frame the list of its claim and proof length.
+        """
+        if self.stripped_proof_length is not None:
+            return [self.data, self.stripped_proof_length]
+        return self.data
 
     @property
     def gas_limits(self) -> List[NumberBoundTypeVar]:
@@ -448,7 +465,48 @@ class Frame(FrameGeneric[HexNumber]):
     a proof frame's proof when its transaction is signed.
     """
 
+    strip: bool = Field(False, exclude=True)
+    """
+    Whether a block carries the proof frame stripped under EIP-8288: its
+    `data` elided to its claim and proof length, the proof it keeps here
+    covered by the block's dependency proof.
+    """
+
     _resolved: bool = PrivateAttr(False)
+
+    @model_serializer(mode="wrap")
+    def serialize_stripped(
+        self, serializer: Any, info: SerializationInfo
+    ) -> Any:
+        """
+        Serialize a frame to strip as its block carries it: its claim and
+        the length of its proof.
+        """
+        data = serializer(self)
+        if not self.strip or data is None:
+            return data
+        claim = Bytes(self.proof_claim)
+        length = HexNumber(len(self.proof_bytes))
+        key = (
+            "strippedProofLength" if info.by_alias else "stripped_proof_length"
+        )
+        if info.mode == "json":
+            data["data"] = claim.hex()
+            data[key] = hex(length)
+        else:
+            data["data"] = claim
+            data[key] = length
+        return data
+
+    @property
+    def rlp_data(self) -> Any:
+        """
+        Return the frame's `data` as its block encodes it, stripped when
+        `strip` is set.
+        """
+        if self.strip:
+            return [self.proof_claim, len(self.proof_bytes)]
+        return super().rlp_data
 
     @property
     def requires_resolution(self) -> bool:
@@ -504,6 +562,7 @@ class Frame(FrameGeneric[HexNumber]):
         proof: Optional[BytesConvertible] = None,
         commit: bool = False,
         read: bool = False,
+        strip: bool = False,
         **overrides: Any,
     ) -> Self:
         """
@@ -516,7 +575,8 @@ class Frame(FrameGeneric[HexNumber]):
         when the transaction is signed; until then the proof is a
         placeholder of the signature's length, which prices the same.
         An explicit `msg`, which must not be zero, is signed right away.
-        `commit` and `read` set `PROOF_COMMIT` and `PROOF_READ`. The
+        `commit` and `read` set `PROOF_COMMIT` and `PROOF_READ`, and
+        `strip` strips the proof from the block under EIP-8288. The
         execution budget defaults to exactly what a verifier precompile
         charges.
         """
@@ -566,6 +626,8 @@ class Frame(FrameGeneric[HexNumber]):
         overrides["data"] = Bytes(claim_key + claim_msg + Bytes(proof))
         if sign_later:
             overrides["signed_by"] = signer
+        if strip:
+            overrides["strip"] = True
         return cls(**overrides)
 
     @property
@@ -588,7 +650,9 @@ class Frame(FrameGeneric[HexNumber]):
             return self
         proof = self.proof_bytes
         elided: List[Any] = [self.proof_claim, len(proof)]
-        if int(self.flags) & FrameFlag.PROOF_COMMIT:
+        if self.stripped_proof_length is not None:
+            elided = [self.data, int(self.stripped_proof_length)]
+        elif int(self.flags) & FrameFlag.PROOF_COMMIT:
             elided.append(bytes(keccak256(proof)))
         return [
             int(self.mode),
@@ -1236,6 +1300,42 @@ class Transaction(
         """
         assert self.frames is not None
         return [frame.signing_form() for frame in self.frames]
+
+    def stripped_dependencies(self) -> List[Tuple[bytes, bytes]]:
+        """
+        Return the `(msg, key)` of each proof frame the block carries
+        stripped, its zero `msg` resolved to the canonical signature hash,
+        whether or not the frame is valid.
+        """
+        dependencies: List[Tuple[bytes, bytes]] = []
+        for frame in self.frames or []:
+            if not frame.strip and frame.stripped_proof_length is None:
+                continue
+            if int(frame.mode) != FrameMode.PROOF:
+                continue
+            claim = bytes(frame.proof_claim)
+            msg = claim[32:]
+            if msg == bytes(32):
+                msg = bytes(self.rlp_signing_bytes().keccak256())
+            dependencies.append((msg, claim[:32]))
+        return dependencies
+
+    def stripped_witnesses(self) -> List[Tuple[bytes, bytes, bytes]]:
+        """
+        Return the `(key, msg, proof)` of each proof frame the block
+        carries stripped, its zero `msg` resolved to the canonical
+        signature hash, for the block's EIP-8288 dependency proof.
+        """
+        witnesses: List[Tuple[bytes, bytes, bytes]] = []
+        for frame in self.frames or []:
+            if not frame.strip:
+                continue
+            key = bytes(frame.proof_claim[:32])
+            msg = bytes(frame.proof_claim[32:])
+            if msg == bytes(32):
+                msg = bytes(self.rlp_signing_bytes().keccak256())
+            witnesses.append((key, msg, bytes(frame.proof_bytes)))
+        return witnesses
 
     def _prove_sender(self) -> None:
         """

@@ -38,6 +38,9 @@ from ..transactions.frame_transaction import (
     FrameMode,
     FrameStatus,
     count_proof_frames,
+    frame_bytes,
+    frame_claim,
+    is_stripped,
     resolve_claim,
     resolve_frame_target,
 )
@@ -294,7 +297,7 @@ def create_evm_from_frame(
         caller=tx_env.origin,
         current_target=resolved_target,
         value=frame.value,
-        call_data=frame.data,
+        call_data=frame_bytes(frame),
         should_transfer_value=True,
         is_static=frame.mode == FrameMode.VERIFY,
         disable_precompiles=disable_precompiles,
@@ -339,15 +342,17 @@ def proves_default_code_signature(
     assert frame_context is not None
     tx = frame_context.tx
 
-    if len(frame.data) != 1:
+    data = frame_bytes(frame)
+    if len(data) != 1:
         return False
-    proof_index = frame.data[0]
+    proof_index = data[0]
     if Uint(proof_index) >= count_proof_frames(tx):
         return False
     proof_frame = tx.frames[proof_index]
 
-    key = proof_frame.data[0:32]
-    msg = proof_frame.data[32:PROOF_CLAIM_LENGTH]
+    claim = frame_claim(proof_frame)
+    key = claim[0:32]
+    msg = claim[32:PROOF_CLAIM_LENGTH]
     resolved_target = resolve_frame_target(tx, frame)
     return (
         resolve_frame_target(tx, proof_frame) == SECP256K1_VERIFIER_ADDRESS
@@ -698,7 +703,9 @@ def process_frames(
     as unused without further accounting.
 
     A `PROOF` frame calls its verifier in the pure context through
-    `verify_claim`, and is charged its full execution budget.
+    `verify_claim`, and is charged its full execution budget. A proof
+    frame stripped under [EIP-8288] calls nothing: the block's dependency
+    proof establishes its claim.
 
     Unlike `process_top_level`, this flow can invalidate the whole
     transaction: a proof frame's claim not holding, a `VERIFY` frame
@@ -775,7 +782,9 @@ def process_frames(
         frame_context.state_gas_left = StateGas(Uint(frame.gas_limits.state))
 
         if frame.mode == FrameMode.PROOF:
-            if not verify_claim(block_env, tx_env, frame):
+            if not is_stripped(frame) and not verify_claim(
+                block_env, tx_env, frame
+            ):
                 raise FrameTransactionExecutionError(
                     "proof frame claim does not hold"
                 )

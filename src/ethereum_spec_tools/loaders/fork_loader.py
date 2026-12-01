@@ -247,6 +247,25 @@ class ForkLoad:
         return self._module("blocks").Header
 
     @property
+    def has_dependency_proof(self) -> bool:
+        """Check if the fork carries a dependency proof (EIP-8288)."""
+        try:
+            self._module("dependency_proof")
+        except ModuleNotFoundError:
+            return False
+        return True
+
+    @property
+    def block_dependencies(self) -> Any:
+        """block_dependencies function of the fork."""
+        return self._module("dependency_proof").block_dependencies
+
+    @property
+    def get_deps_hash(self) -> Any:
+        """get_deps_hash function of the fork."""
+        return self._module("dependency_proof").get_deps_hash
+
+    @property
     def Account(self) -> Any:
         """Account class of the fork."""
         return self._module("fork_types").Account
@@ -295,6 +314,11 @@ class ForkLoad:
     def Frame(self) -> Any:
         """Frame class of the fork."""
         return self._module("transactions.frame_transaction").Frame
+
+    @property
+    def StrippedProof(self) -> Any:
+        """Stripped proof frame data class of the fork (EIP-8288)."""
+        return self._module("transactions.frame_transaction").StrippedProof
 
     @property
     def GasLimits(self) -> Any:

@@ -751,6 +751,15 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         """Return true if the header must contain slot number (EIP-7843)."""
         pass
 
+    @classmethod
+    @abstractmethod
+    def header_dependency_proof_required(cls) -> bool:
+        """
+        Return true if the header must commit to a dependency proof
+        (EIP-8288).
+        """
+        pass
+
     # Gas related abstract methods
 
     @classmethod
