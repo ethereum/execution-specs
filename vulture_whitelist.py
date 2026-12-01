@@ -8,7 +8,6 @@ imports. Each bare expression tells Vulture to ignore that specific symbol.
 
 from ethereum.cancun.blocks import Withdrawal
 
-from ethereum.crypto.lean_sphincs import AdrsType
 from ethereum.ethash import *
 from ethereum.fork_criteria import Unscheduled
 from ethereum.forks.bogota.transactions.frame_transaction import (
@@ -49,11 +48,6 @@ Unscheduled
 # src/ethereum/forks/bogota/transactions/frame_transaction.py -
 # constructed while decoding transactions, never compared explicitly
 FrameMode.DEFAULT
-
-# src/ethereum/crypto/lean_sphincs.py - the address types of the secret
-# values, which only signing derives
-AdrsType.WOTS_PRF
-AdrsType.FORS_PRF
 
 # src/ethereum/ethash.py
 ethash.generate_dataset

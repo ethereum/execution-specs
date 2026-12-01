@@ -1,10 +1,15 @@
 """Proof frame helpers for EIP-8141 frame transaction tests."""
 
-import json
-from pathlib import Path
 from typing import Any, Optional
 
-from execution_testing import EOA, Bytes, Frame, Hash, P256Signer
+from execution_testing import (
+    EOA,
+    Bytes,
+    Frame,
+    Hash,
+    LeanSphincsKey,
+    P256Signer,
+)
 
 from .spec import Spec
 
@@ -32,22 +37,15 @@ P256_R, P256_S, P256_QX, P256_QY = (
 )
 """The words of `P256_SIGNATURE`."""
 
-_LEANSPHINCS = json.loads(
-    (Path(__file__).parent / "leansphincs_vector.json").read_text()
-)
-LEANSPHINCS_PUBLIC_KEY = Bytes(_LEANSPHINCS["public_key"])
-"""A leanSPHINCS public key, `PK.seed || PK.root`."""
+LEANSPHINCS_KEY = LeanSphincsKey(b"\x11" * 32)
+"""The leanSPHINCS key grown from the seed `0x11` repeated 32 times."""
 
-LEANSPHINCS_MSG = Hash(_LEANSPHINCS["msg"])
-"""The message `LEANSPHINCS_SIGNATURE` signs: `DIGEST`."""
+LEANSPHINCS_PUBLIC_KEY = Bytes(LEANSPHINCS_KEY)
+"""`LEANSPHINCS_KEY`'s public key, `PK.seed || PK.root`."""
 
-LEANSPHINCS_SIGNATURE = Bytes(_LEANSPHINCS["signature"])
-"""
-A valid leanSPHINCS signature of `LEANSPHINCS_MSG` under
-`LEANSPHINCS_PUBLIC_KEY`, made with leanVM's reference implementation.
-"""
+LEANSPHINCS_SIGNATURE = LEANSPHINCS_KEY.sign_message(DIGEST)
+"""A valid leanSPHINCS signature of `DIGEST` under `LEANSPHINCS_KEY`."""
 
-assert LEANSPHINCS_MSG == DIGEST
 assert len(LEANSPHINCS_SIGNATURE) == Spec.LEANSPHINCS_SIGNATURE_LENGTH
 
 
