@@ -13,5 +13,5 @@ class ReferenceSpec:
 
 ref_spec_7805 = ReferenceSpec(
     git_path="EIPS/eip-7805.md",
-    version="c87e1e4010e71134ef42e886910a257b3870411c",
+    version="ee9dda193f9078b60305ee3eeec22916019602a0",
 )

@@ -50,6 +50,12 @@ INCLUSION_LIST_COMMITTEE_SIZE = 16
 MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST = 8192
 """Maximum total envelope bytes in one inclusion list."""
 
+TX_FRAMING_BYTES = 4
+"""Per-transaction allowance for RLP framing and SSZ offsets."""
+
+INCLUSION_LIST_SIZE_MARGIN = 2**12
+"""Reserve for the header, withdrawals and payload envelope framing."""
+
 MAX_OMISSION_CLAIMS = 2**12
 """Maximum number of claims in the revealed ordered list."""
 
@@ -263,11 +269,31 @@ def admitted_frame_candidates(
     return admitted
 
 
+def payload_size(
+    transactions: Tuple[LegacyTransaction | Bytes, ...],
+    block_output: vm.BlockOutput,
+) -> int:
+    """Measure the complete payload, including post-execution outputs."""
+    return (
+        sum(
+            len(transaction_envelope(tx)) + TX_FRAMING_BYTES
+            for tx in transactions
+        )
+        + len(rlp.encode(block_output.block_access_list))
+        + sum(
+            len(request)
+            for request in block_output.requests
+            if len(request) > 1
+        )
+    )
+
+
 def check_inclusion_list(
     block_env: vm.BlockEnvironment,
     transactions: Tuple[LegacyTransaction | Bytes, ...],
     inputs: InclusionListInputs,
     snapshots: Dict[Uint, InclusionListSnapshot],
+    block_output: vm.BlockOutput,
 ) -> bool:
     """
     Evaluate this input context after validating the payload and its BAL.
@@ -275,19 +301,26 @@ def check_inclusion_list(
     Replays use isolated overlays and do not change execution validity,
     the payload state, its access list, or one another. Missing snapshot
     or state data propagates to the caller; it never excuses omission.
+    Fill budgets before checking size, so included and size-excused
+    candidates still consume their per-list verification allowance.
+    Size uses the finalized BAL and requests, regardless of replay index.
     """
-    from .fork import check_transaction
+    from .fork import MAX_RLP_BLOCK_SIZE, check_transaction
 
     validate_inclusion_list_inputs(inputs)
     included = set(map(transaction_envelope, transactions))
     end = ulen(transactions)
     claims = evaluation_indices(inputs, end)
     admitted = inputs.admitted_candidates
+    complete_size = payload_size(transactions, block_output)
+    size_limit = MAX_RLP_BLOCK_SIZE - INCLUSION_LIST_SIZE_MARGIN
 
     for envelope in dict.fromkeys(
         map(transaction_envelope, inputs.all_transactions)
     ):
         if envelope in included:
+            continue
+        if complete_size + len(envelope) + TX_FRAMING_BYTES > size_limit:
             continue
         try:
             tx = decode_inclusion_transaction(envelope)

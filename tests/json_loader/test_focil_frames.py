@@ -22,12 +22,18 @@ from ethereum.crypto.hash import keccak256
 from ethereum.exceptions import InvalidBlock
 from ethereum.forks.bogota import fork, inclusion_list_frames
 from ethereum.forks.bogota.block_access_lists import (
+    AccountChanges,
+    BalanceChange,
     BlockAccessListBuilder,
     hash_block_access_list,
 )
-from ethereum.forks.bogota.blocks import Block, Header
+from ethereum.forks.bogota.blocks import Block, Header, Withdrawal
 from ethereum.forks.bogota.bloom import logs_bloom
-from ethereum.forks.bogota.fork_types import ExecutionGas, StateGas
+from ethereum.forks.bogota.fork_types import (
+    BlockAccessIndex,
+    ExecutionGas,
+    StateGas,
+)
 from ethereum.forks.bogota.inclusion_list_frames import (
     MAX_REPLAY_CODE_BODIES,
     MAX_REPLAY_CODE_BYTES,
@@ -36,7 +42,9 @@ from ethereum.forks.bogota.inclusion_list_frames import (
     verify_candidate_signatures,
 )
 from ethereum.forks.bogota.inclusion_lists import (
+    INCLUSION_LIST_SIZE_MARGIN,
     MAX_VERIFY_GAS_PER_IL,
+    TX_FRAMING_BYTES,
     InclusionListInputs,
     OmissionClaim,
     admitted_frame_candidates,
@@ -44,10 +52,12 @@ from ethereum.forks.bogota.inclusion_lists import (
     check_inclusion_list,
     decode_inclusion_transaction,
     evaluation_indices,
+    payload_size,
     snapshot_indices,
     validate_inclusion_list_inputs,
 )
 from ethereum.forks.bogota.state_tracker import BlockState, extract_block_diff
+from ethereum.forks.bogota.transactions import encode_transaction
 from ethereum.forks.bogota.transactions.frame_transaction import (
     FrameTransaction,
 )
@@ -190,7 +200,9 @@ def test_shared_lists_verify_and_replay_once(
         )
     }
     assert snapshot_indices(inputs, Uint(0)) == {Uint(0)}
-    assert check_inclusion_list(replay_environment, (), inputs, snapshots)
+    assert check_inclusion_list(
+        replay_environment, (), inputs, snapshots, BlockOutput()
+    )
     assert counts == {"signatures": 1, "replays": 1}
 
 
@@ -372,8 +384,8 @@ def test_replay_isolation(replay_environment: BlockEnvironment) -> None:
     inputs = inclusion_inputs((frame_envelope(),))
     output = BlockOutput()
     snapshots = {Uint(0): capture_inclusion_list_state(env, output)}
-    assert not check_inclusion_list(env, (), inputs, snapshots)
-    assert not check_inclusion_list(env, (), inputs, snapshots)
+    assert not check_inclusion_list(env, (), inputs, snapshots, BlockOutput())
+    assert not check_inclusion_list(env, (), inputs, snapshots, BlockOutput())
     assert env.state.account_writes == {}
     assert env.state.account_reads == set()
     assert env.state.storage_writes == {}
@@ -407,7 +419,9 @@ def test_full_transaction_reservations_at_index(
         ),
     )
     snapshots = {Uint(0): capture_inclusion_list_state(env, output)}
-    assert check_inclusion_list(env, (), inputs, snapshots) == (not fits)
+    assert check_inclusion_list(env, (), inputs, snapshots, BlockOutput()) == (
+        not fits
+    )
 
 
 def test_included_items_still_consume_fill_budget(
@@ -425,7 +439,9 @@ def test_included_items_still_consume_fill_budget(
     included = ordered[:4]
     # No snapshot is needed: every admitted item is included, the last is
     # over budget and must not cause an EVM replay or a state lookup.
-    assert check_inclusion_list(replay_environment, included, inputs, {})
+    assert check_inclusion_list(
+        replay_environment, included, inputs, {}, BlockOutput()
+    )
 
 
 def test_malformed_transaction_is_skipped_not_container_error(
@@ -434,7 +450,9 @@ def test_malformed_transaction_is_skipped_not_container_error(
     """A nonempty but undecodable envelope imposes no inclusion obligation."""
     inputs = inclusion_inputs((Bytes(b"\x06\xff"),))
     validate_inclusion_list_inputs(inputs)
-    assert check_inclusion_list(replay_environment, (), inputs, {})
+    assert check_inclusion_list(
+        replay_environment, (), inputs, {}, BlockOutput()
+    )
 
 
 @pytest.mark.parametrize(
@@ -522,7 +540,10 @@ def test_recent_root_exception_is_canonical_and_top_level(
     ).with_signature_and_sender()
     inputs = inclusion_inputs((Bytes(tx.rlp()),))
     snapshots = {Uint(0): capture_inclusion_list_state(env, BlockOutput())}
-    assert check_inclusion_list(env, (), inputs, snapshots) == satisfied
+    assert (
+        check_inclusion_list(env, (), inputs, snapshots, BlockOutput())
+        == satisfied
+    )
 
 
 @pytest.mark.parametrize("dimension", ["bodies", "bytes"])
@@ -580,7 +601,9 @@ def test_replay_code_limits_are_enforced(
         )
     inputs = inclusion_inputs((frame_envelope(execution=200_000),))
     snapshots = {Uint(0): capture_inclusion_list_state(env, BlockOutput())}
-    assert check_inclusion_list(env, (), inputs, snapshots) == (not fits)
+    assert check_inclusion_list(env, (), inputs, snapshots, BlockOutput()) == (
+        not fits
+    )
 
 
 def test_loop_to_offset_zero_hashes_its_body_once(
@@ -611,7 +634,7 @@ def test_loop_to_offset_zero_hashes_its_body_once(
     inputs = inclusion_inputs((frame_envelope(execution=200_000),))
     snapshots = {Uint(0): capture_inclusion_list_state(env, BlockOutput())}
     # The loop runs out of gas, so the omission is excused.
-    assert check_inclusion_list(env, (), inputs, snapshots)
+    assert check_inclusion_list(env, (), inputs, snapshots, BlockOutput())
     assert len(hashed) == 1
 
 
@@ -626,7 +649,7 @@ def test_missing_code_is_not_an_omission_excuse(
     inputs = inclusion_inputs((frame_envelope(),))
     snapshots = {Uint(0): capture_inclusion_list_state(env, BlockOutput())}
     with pytest.raises(KeyError):
-        check_inclusion_list(env, (), inputs, snapshots)
+        check_inclusion_list(env, (), inputs, snapshots, BlockOutput())
 
 
 def valid_empty_block(
@@ -816,7 +839,10 @@ def test_deploy_prefix_must_install_sender_code(
     ).with_signature_and_sender()
     inputs = inclusion_inputs((Bytes(tx.rlp()),))
     snapshots = {Uint(0): capture_inclusion_list_state(env, BlockOutput())}
-    assert check_inclusion_list(env, (), inputs, snapshots) == preexisting
+    assert (
+        check_inclusion_list(env, (), inputs, snapshots, BlockOutput())
+        == preexisting
+    )
     assert state.get_account_optional(Address(sender)) == sender_account
     assert env.state.account_writes == {}
     assert env.state.storage_writes == {}
@@ -882,3 +908,197 @@ def test_recent_root_sender_self_target(explicit: bool) -> None:
     assert candidate is not None
     assert candidate.recent_root_index is None
     assert candidate.prefix_length == 1
+
+
+@pytest.mark.parametrize("tx_type", [0, 2, 6])
+@pytest.mark.parametrize("excess", [0, 1])
+@pytest.mark.parametrize("claimed_index", [0, 2])
+def test_payload_size_boundary(
+    replay_environment: BlockEnvironment,
+    tx_type: int,
+    excess: int,
+    claimed_index: int,
+) -> None:
+    """Use complete payload bytes for both profiles at the exact size limit."""
+    env = replay_environment
+    if tx_type == 6:
+        envelope = frame_envelope()
+    else:
+        tx = Transaction(
+            ty=tx_type, gas_limit=100_000
+        ).with_signature_and_sender()
+        assert tx.sender is not None
+        state = env.state.pre_state
+        assert isinstance(state, State)
+        set_account(
+            state,
+            Address(tx.sender),
+            Account(
+                nonce=Uint(0), balance=U256(10**18), code_hash=EMPTY_CODE_HASH
+            ),
+        )
+        envelope = Bytes(tx.rlp())
+    inputs = inclusion_inputs(
+        (envelope,),
+        claims=(OmissionClaim(keccak256(envelope), U64(claimed_index)),),
+    )
+    # Include both envelope forms; legacy transaction objects must count
+    # their complete RLP, and typed envelopes must not be RLP-wrapped again.
+    legacy = Transaction(
+        ty=0, gas_limit=100_000, nonce=99
+    ).with_signature_and_sender()
+    typed = frame_envelope(nonce=99)
+    included = (
+        encode_transaction(decode_inclusion_transaction(Bytes(legacy.rlp()))),
+        typed,
+    )
+    output = BlockOutput(
+        block_access_list=[
+            AccountChanges(
+                address=Address(bytes(20)),
+                storage_changes=(),
+                storage_reads=(),
+                balance_changes=(
+                    BalanceChange(BlockAccessIndex(Uint(3)), U256(1)),
+                ),
+                nonce_changes=(),
+                code_changes=(),
+            )
+        ],
+        requests=[Bytes(b""), Bytes(b"\x00")],
+    )
+    limit = fork.MAX_RLP_BLOCK_SIZE - INCLUSION_LIST_SIZE_MARGIN
+    assert limit == 8_384_512
+    # Empty request data is excluded. The finalized BAL and nonempty
+    # requests, including their type bytes, consume capacity at every index.
+    fixed_size = (
+        len(legacy.rlp())
+        + 4
+        + len(typed)
+        + 4
+        + len(rlp.encode(output.block_access_list))
+    )
+    request_length = limit - fixed_size - len(envelope) - 4 + excess
+    output.requests.append(Bytes(b"\x01" + bytes(request_length - 1)))
+    assert payload_size(included, output) == fixed_size + request_length
+    snapshot = capture_inclusion_list_state(env, BlockOutput())
+    assert check_inclusion_list(
+        env, included, inputs, {Uint(0): snapshot, Uint(2): snapshot}, output
+    ) == bool(excess)
+
+
+@pytest.mark.parametrize("independent_list", [False, True])
+@pytest.mark.parametrize("include_filler", [False, True])
+def test_size_exempt_candidates_still_consume_budget(
+    replay_environment: BlockEnvironment,
+    monkeypatch: pytest.MonkeyPatch,
+    independent_list: bool,
+    include_filler: bool,
+) -> None:
+    """Charge larger size-exempt candidates before a smaller omitted one."""
+    env = replay_environment
+    cost = int(MAX_VERIFY_GAS_PER_IL) // 4
+    candidate = frame_envelope(execution=cost)
+    fillers = tuple(
+        envelope
+        for nonce in range(2, 100)
+        if keccak256(
+            envelope := frame_envelope(
+                nonce=nonce,
+                execution=cost,
+                suffix=[
+                    Frame(
+                        mode=2,
+                        gas_limit=1000,
+                        state_gas_limit=0,
+                        data=bytes(100),
+                    )
+                ],
+            )
+        )
+        < keccak256(candidate)
+    )[:4]
+    assert len(fillers) == 4
+    assert all(len(filler) > len(candidate) for filler in fillers)
+    included = fillers[:1] if include_filler else ()
+    output = BlockOutput()
+    monkeypatch.setattr(
+        fork,
+        "MAX_RLP_BLOCK_SIZE",
+        payload_size(included, output)
+        + len(candidate)
+        + TX_FRAMING_BYTES
+        + INCLUSION_LIST_SIZE_MARGIN,
+    )
+    inputs = InclusionListInputs(
+        inclusion_lists=(
+            (candidate, *fillers),
+            (candidate,) if independent_list else (),
+        )
+        + ((),) * 14,
+    )
+    snapshots = {
+        Uint(len(included)): capture_inclusion_list_state(env, output)
+    }
+    assert check_inclusion_list(env, included, inputs, snapshots, output) == (
+        not independent_list
+    )
+
+
+@pytest.mark.parametrize("excess", [0, 1])
+@pytest.mark.parametrize("post_execution_source", ["withdrawal", "request"])
+def test_size_check_uses_finalized_block_outputs(
+    replay_environment: BlockEnvironment,
+    monkeypatch: pytest.MonkeyPatch,
+    excess: int,
+    post_execution_source: str,
+) -> None:
+    """Pass post-execution BAL entries and requests into inclusion checking."""
+    env = replay_environment
+    valid_empty_block(env)  # Install the chain's real system contracts.
+    env.block_hashes = [Bytes32(bytes(32))]
+    if post_execution_source == "request":
+        original = fork.process_general_purpose_requests
+
+        def process_requests(
+            block_env: BlockEnvironment, block_output: BlockOutput
+        ) -> None:
+            original(block_env, block_output)
+            block_output.requests.append(Bytes(b"\x01" + bytes(76)))
+
+        monkeypatch.setattr(
+            fork, "process_general_purpose_requests", process_requests
+        )
+    withdrawals = (
+        (Withdrawal(U64(0), U64(0), Address(bytes(20)), U64(1)),)
+        if post_execution_source == "withdrawal"
+        else ()
+    )
+
+    def fresh_env() -> BlockEnvironment:
+        return replace(
+            env,
+            state=BlockState(pre_state=env.state.pre_state),
+            block_access_list_builder=BlockAccessListBuilder(),
+        )
+
+    output = fork.apply_body(fresh_env(), (), withdrawals)
+    envelope = frame_envelope()
+    complete_size = payload_size((), output)
+    assert complete_size > len(rlp.encode([]))
+    monkeypatch.setattr(
+        fork,
+        "MAX_RLP_BLOCK_SIZE",
+        complete_size
+        + len(envelope)
+        + TX_FRAMING_BYTES
+        + INCLUSION_LIST_SIZE_MARGIN
+        - excess,
+    )
+    checked = fork.apply_body(
+        fresh_env(),
+        (),
+        withdrawals,
+        inclusion_list_inputs=inclusion_inputs((envelope,)),
+    )
+    assert checked.inclusion_list_satisfied == bool(excess)

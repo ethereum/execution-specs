@@ -613,6 +613,7 @@ class T8N(Load):
                     tuple(Bytes(tx.rlp()) for tx in self.txs),
                     self.inclusion_list_inputs,
                     self.inclusion_list_snapshots,
+                    block_output,
                 )
 
     def run_blockchain_test(self) -> None:

@@ -409,6 +409,7 @@ def execute_block_with_inclusion_list(
         block.transactions,
         inputs,
         block_output.inclusion_list_snapshots,
+        block_output,
     )
     return block_diff, satisfied
 
@@ -983,6 +984,7 @@ def apply_body(
             transactions,
             inputs,
             block_output.inclusion_list_snapshots,
+            block_output,
         )
 
     return block_output
@@ -1303,6 +1305,10 @@ def check_inclusion_list_transactions(
     inclusion list check.
 
     The inclusion list compliance does not affect any other block outputs.
+    The caller must supply the state and gas counters immediately after
+    transactions, together with the finalized block access list and requests
+    in `block_output`. Post-execution outputs count toward payload size,
+    but post-execution state changes do not affect transaction validation.
 
     Parameters
     ----------
@@ -1330,4 +1336,5 @@ def check_inclusion_list_transactions(
                 block_env, block_output
             )
         },
+        block_output,
     )
