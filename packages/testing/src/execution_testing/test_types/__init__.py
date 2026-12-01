@@ -1,6 +1,13 @@
 """Common definitions and types."""
 
-from .account_types import EOA, Account, Alloc, AllocGroupHash, P256Signer
+from .account_types import (
+    EOA,
+    Account,
+    Alloc,
+    AllocGroupHash,
+    LeanSphincsSigner,
+    P256Signer,
+)
 from .balance_expectations import (
     BalanceExpression,
     BlobFee,
@@ -107,6 +114,7 @@ __all__ = (
     "EnvironmentDefaults",
     "EmptyPostStateContext",
     "EOA",
+    "LeanSphincsSigner",
     "P256Signer",
     "fee_increment_blocks",
     "GasFee",

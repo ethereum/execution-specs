@@ -175,9 +175,15 @@ def leansphincs_verifier(evm: Evm) -> None:
     charge_gas(evm, GasCosts.PRECOMPILE_LEANSPHINCS_VERIFIER)
 
     # OPERATION
-    if len(data) != 64 + lean_sphincs.SIGNATURE_LENGTH:
+    if len(data) != (
+        lean_sphincs.PUB_KEY_SIZE
+        + lean_sphincs.MESSAGE_LEN
+        + lean_sphincs.SIG_SIZE
+    ):
         raise InvalidProof("malformed leanSPHINCS verifier input")
-    if not lean_sphincs.verify(data[0:32], data[32:64], data[64:]):
+    public_key = lean_sphincs.decode_public_key(data[0:32])
+    signature = lean_sphincs.decode_signature(data[64:])
+    if not lean_sphincs.verify(public_key, data[32:64], signature):
         raise InvalidProof("invalid leanSPHINCS signature")
 
     succeed(evm)
