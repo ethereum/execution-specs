@@ -78,6 +78,7 @@ from .exceptions import (
     AddressCollision,
     ExceptionalHalt,
     InvalidContractPrefix,
+    InvalidInPureContext,
     InvalidOpcode,
     OutOfGasError,
     Revert,
@@ -476,12 +477,12 @@ def process_call(evm: Evm) -> Evm:
                     op = Ops(evm.code[evm.pc])
                 except ValueError as e:
                     raise InvalidOpcode(evm.code[evm.pc]) from e
+
+                evm_trace(evm, OpStart(op))
                 if op in PURE_CONTEXT_HALTING_OPS and is_pure_context(
                     evm.tx_env
                 ):
-                    raise InvalidOpcode(evm.code[evm.pc])
-
-                evm_trace(evm, OpStart(op))
+                    raise InvalidInPureContext(op)
                 op_implementation[op](evm)
                 evm_trace(evm, OpEnd())
 
