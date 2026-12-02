@@ -70,7 +70,6 @@ def test_refund_tx_to_suicide(
         to=target,
         gas_limit=gas_limit,
         value=TX_VALUE,
-        protected=fork.supports_protected_txs(),
     )
 
     # The self-destruct refund (zero from EIP-3529 on) and the cap both

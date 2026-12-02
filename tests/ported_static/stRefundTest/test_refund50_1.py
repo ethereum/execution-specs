@@ -60,12 +60,7 @@ def test_refund50_1(
         storage={1: 1, 2: 1, 3: 1, 4: 1, 5: 1},
     )
 
-    tx = Transaction(
-        sender=sender,
-        to=target,
-        gas_limit=100000,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=sender, to=target, gas_limit=100000)
 
     gas_before_refund = (
         fork.transaction_intrinsic_cost_calculator()() + code.gas_cost(fork)

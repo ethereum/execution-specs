@@ -56,13 +56,7 @@ def test_refund_get_ether_back(
     )
     target = pre.deploy_contract(code=code, storage={1: 1})
 
-    tx = Transaction(
-        sender=sender,
-        to=target,
-        gas_limit=228500,
-        value=10,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=sender, to=target, gas_limit=228500, value=10)
 
     gas_before_refund = fork.transaction_intrinsic_cost_calculator()(
         sends_value=True

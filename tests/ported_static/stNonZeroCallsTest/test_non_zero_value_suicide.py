@@ -92,12 +92,7 @@ def test_non_zero_value_suicide(
         if state_gas_reservoir is None
         else {"state_gas_reservoir": state_gas_reservoir}
     )
-    tx = Transaction(
-        sender=sender,
-        to=target,
-        protected=fork.supports_protected_txs(),
-        **reservoir_kwargs,
-    )
+    tx = Transaction(sender=sender, to=target, **reservoir_kwargs)
 
     # Before EIP-6780, SELFDESTRUCT deletes the account; since then, only
     # its balance moves unless it was created in the same transaction.

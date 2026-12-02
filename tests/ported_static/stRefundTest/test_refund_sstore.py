@@ -53,11 +53,7 @@ def test_refund_sstore(
     )
     target = pre.deploy_contract(code=code, storage={0: STORED_VALUE})
 
-    tx = Transaction(
-        sender=sender,
-        to=target,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=sender, to=target)
 
     gas_before_refund = fork.transaction_intrinsic_cost_calculator()(
         return_cost_deducted_prior_execution=True

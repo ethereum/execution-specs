@@ -53,13 +53,7 @@ def test_refund_change_non_zero_storage(
         storage={1: 1},
     )
 
-    tx = Transaction(
-        sender=sender,
-        to=target,
-        gas_limit=228500,
-        value=10,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=sender, to=target, gas_limit=228500, value=10)
 
     gas_used = fork.transaction_intrinsic_cost_calculator()(
         sends_value=True

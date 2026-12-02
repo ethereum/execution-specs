@@ -83,12 +83,7 @@ def test_non_zero_value_call(
         balance=caller_balance,
     )
 
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=caller,
-        state_gas_reservoir=0,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=caller, state_gas_reservoir=0)
 
     # Succeeding or not, the callee runs no code and the stipend returns.
     measured = store_code.gas_cost(fork) - fork.call_value_stipend()

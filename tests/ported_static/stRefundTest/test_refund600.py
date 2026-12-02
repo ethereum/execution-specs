@@ -95,7 +95,6 @@ def test_refund600(
         sender=sender,
         to=target,
         expected_receipt=TransactionReceipt(cumulative_gas_used=gas_used),
-        protected=fork.supports_protected_txs(),
     )
 
     post = {target: Account(storage={0xA: 0, 0xB: CONTRACT_BALANCE})}

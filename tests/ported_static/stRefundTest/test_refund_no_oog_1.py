@@ -61,12 +61,7 @@ def test_refund_no_oog_1(
     gas_before_refund = fork.transaction_intrinsic_cost_calculator()() + (
         code.gas_cost(fork)
     )
-    tx = Transaction(
-        sender=sender,
-        to=target,
-        gas_limit=gas_before_refund,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=sender, to=target, gas_limit=gas_before_refund)
 
     refund = min(
         code.refund(fork), gas_before_refund // fork.max_refund_quotient()

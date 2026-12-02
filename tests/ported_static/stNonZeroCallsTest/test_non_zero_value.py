@@ -154,12 +154,7 @@ def test_non_zero_value(
         balance=CONTRACT_BALANCE,
     )
 
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        state_gas_reservoir=0,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract, state_gas_reservoir=0)
 
     # A value-bearing call whose callee consumes nothing returns the stipend.
     measured = store_code.gas_cost(fork)

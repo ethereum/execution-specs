@@ -96,7 +96,6 @@ def test_refund_call_to_suicide(
         data=Hash(call_gas),
         gas_limit=10_000_000,
         value=10,
-        protected=fork.supports_protected_txs(),
     )
 
     callee_succeeds = callee_code.gas_cost(fork) <= call_gas

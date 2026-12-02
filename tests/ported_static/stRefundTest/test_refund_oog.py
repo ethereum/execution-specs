@@ -65,7 +65,6 @@ def test_refund_oog(
         + code.gas_cost(fork)
         - 1,
         value=10,
-        protected=fork.supports_protected_txs(),
     )
 
     # The whole gas limit is consumed and nothing is refunded.

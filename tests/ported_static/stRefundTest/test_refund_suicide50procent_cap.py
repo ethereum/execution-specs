@@ -142,13 +142,7 @@ def test_refund_suicide50procent_cap(
     gas_limit = executed + 5_000
 
     sender = pre.fund_eoa()
-    tx = Transaction(
-        sender=sender,
-        to=target,
-        data=data,
-        gas_limit=gas_limit,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=sender, to=target, data=data, gas_limit=gas_limit)
 
     # The refund is capped at a fork-defined fraction of the executed
     # gas.

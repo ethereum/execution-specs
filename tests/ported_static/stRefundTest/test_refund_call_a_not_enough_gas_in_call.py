@@ -69,13 +69,7 @@ def test_refund_call_a_not_enough_gas_in_call(
         storage={1: 1},
     )
 
-    tx = Transaction(
-        sender=sender,
-        to=caller,
-        gas_limit=85000,
-        value=10,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=sender, to=caller, gas_limit=85000, value=10)
 
     # The callee runs out of gas, consuming the whole grant, and its
     # reverted clear earns no refund.

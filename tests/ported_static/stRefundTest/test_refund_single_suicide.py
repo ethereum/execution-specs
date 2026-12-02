@@ -167,7 +167,6 @@ def test_refund_single_suicide(
         to=target,
         data=Bytes(RUN_SELECTOR.to_bytes(4, "big")),
         gas_limit=300000,
-        protected=fork.supports_protected_txs(),
     )
 
     # run() dispatches, calls destroy() and returns true.

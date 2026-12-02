@@ -113,7 +113,6 @@ def test_non_zero_value_transaction_call(
         to=to,
         data=data,
         value=TX_VALUE,
-        protected=fork.supports_protected_txs(),
         **reservoir_kwargs,
     )
 

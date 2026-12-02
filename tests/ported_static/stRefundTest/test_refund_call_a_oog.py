@@ -84,7 +84,6 @@ def test_refund_call_a_oog(
         to=caller,
         gas_limit=tx_gas_limit,
         value=10,
-        protected=fork.supports_protected_txs(),
     )
 
     # The whole transaction reverts and consumes its entire gas limit, so
