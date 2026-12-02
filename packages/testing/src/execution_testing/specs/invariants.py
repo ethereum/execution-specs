@@ -287,17 +287,24 @@ def check_bal_against_state_diff(
     if block_access_list is None:
         return
     entries = {entry.address: entry for entry in block_access_list.root}
-    # Sorted so the same block always fails on the same violation: a set
-    # of addresses iterates in a per-process hash order.
-    # Accounts are frozen and `apply_diff` replaces the ones a block
-    # changes, sharing the rest, so an account that is the same object
-    # before and after, with no entry, has nothing to check.
+
+    # Accounts are frozen and `apply_diff` writes a new object.
+    # The same account object in both pre, post  therefore
+    # untouched account ad is therefore skipped.
+    # ...
+    # The assumption is conservative:
+    # Say if pre, post comes outside of EELS (maybe a json), then
+    # untouched accounts could be parsed as different objects
+    # and we'll include them anyway. so a wrong assumption costs
+    # speed and not coverage.
     pre_root, post_root = pre_alloc.root, post_alloc.root
     changed = {
         address
         for address in pre_root.keys() | post_root.keys()
         if pre_root.get(address) is not post_root.get(address)
     }
+
+    # Sorted so the same block always fails on the same violation
     addresses = sorted(changed | entries.keys())
     for address in addresses:
         pre = pre_alloc.root.get(address) or Account()

@@ -393,6 +393,48 @@ def test_bal_slots_between_witness_bounds(
         assert violation.message.partition(" (")[0] == expected
 
 
+@pytest.mark.parametrize(
+    "pre,post",
+    [
+        pytest.param({}, {ACCOUNT: Account(balance=1)}, id="created"),
+        pytest.param({ACCOUNT: Account(balance=1)}, {}, id="deleted"),
+        pytest.param(
+            {ACCOUNT: Account(balance=5)},
+            {ACCOUNT: Account(balance=7)},
+            id="modified",
+        ),
+    ],
+)
+def test_bal_state_diff_catches_a_change_with_no_entry(
+    pre: Dict[Address, Account | None], post: Dict[Address, Account | None]
+) -> None:
+    """An account the block changed but the BAL leaves out is a violation."""
+    violation = violated(
+        lambda: check_bal_against_state_diff(
+            Alloc(pre), Alloc(post), BlockAccessList([])
+        )
+    )
+    assert name_of(violation) == "bal_state_diff"
+
+
+def test_bal_state_diff_catches_a_phantom_change_on_an_untouched_account() -> (
+    None
+):
+    """
+    A change the BAL records for an account the block left as it was, the
+    same object before and after, is a violation.
+    """
+    untouched = Account(balance=5)
+    violation = violated(
+        lambda: check_bal_against_state_diff(
+            Alloc({ACCOUNT: untouched}),
+            Alloc({ACCOUNT: untouched}),
+            bal(balance_changes=balances(7)),
+        )
+    )
+    assert name_of(violation) == "bal_state_diff"
+
+
 def test_bal_state_diff_names_the_lowest_address_first() -> None:
     """Two accounts break the diff, and the lower address is reported."""
     low, high = Address(0x1), Address(0x2)
