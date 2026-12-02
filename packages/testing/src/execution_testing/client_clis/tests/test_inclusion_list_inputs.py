@@ -56,7 +56,7 @@ def test_inclusion_list_input_serialization(tmp_path: Path) -> None:
 
 
 def test_legacy_input_does_not_invent_separate_lists() -> None:
-    """An old Profile-1-only request remains distinct from replay input."""
+    """Keep legacy flat-list requests distinct from indexed replay input."""
     data = TransitionTool.TransitionToolData(
         alloc=Alloc(),
         txs=[],

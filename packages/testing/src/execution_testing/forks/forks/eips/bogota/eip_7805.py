@@ -1,9 +1,7 @@
 """
 EIP-7805: Fork-choice enforced Inclusion Lists (FOCIL).
 
-Adds an ``inclusionListTransactions`` parameter to ``engine_newPayloadV6`` and
-bumps ``engine_forkchoiceUpdated`` to V5 so the CL can pass per-committee ILs
-to the EL on the forkchoice-update path.
+Pass separate inclusion lists and omission claims through the Engine API.
 
 https://eips.ethereum.org/EIPS/eip-7805
 """
@@ -14,9 +12,8 @@ from ....base_fork import BaseFork
 class EIP7805(
     BaseFork,
     # Engine API method version bumps
-    # New `inclusionListTransactions` parameter on newPayload, and
-    # `engine_getInclusionListV1` introduced on the GET side.
     engine_new_payload_version_bump=True,
+    engine_get_payload_version_bump=True,
     engine_forkchoice_updated_version_bump=True,
     engine_get_inclusion_list_version_bump=True,
 ):
@@ -24,7 +21,12 @@ class EIP7805(
 
     @classmethod
     def engine_new_payload_inclusion_list_transactions(cls) -> bool:
-        """Payload attributes include the inclusion list transactions."""
+        """Require inclusion lists in payload submission and building."""
+        return True
+
+    @classmethod
+    def engine_new_payload_omission_claims(cls) -> bool:
+        """Require separate lists and claims in engine_newPayloadV6."""
         return True
 
     @classmethod

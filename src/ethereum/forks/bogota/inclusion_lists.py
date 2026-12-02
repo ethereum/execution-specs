@@ -1,14 +1,13 @@
 """
 Evaluate inclusion obligations independently of payload execution validity.
 
-Profile 1 checks ordinary transactions at the end of payload execution.
-Profile 2 fills each committee position's verification budget separately
-and replays an omitted frame transaction at its builder-claimed index.
+[EIP-7805] checks non-frame transactions at the end of payload execution.
+For frame transactions, it fills each committee position's verification
+budget separately and replays omissions at their builder-claimed indices.
 Snapshots come from successful payload execution, including its separate
 execution and state gas counters, and exclude post-execution operations.
 
 [EIP-7805]: https://eips.ethereum.org/EIPS/eip-7805
-[EIP-8369]: https://eips.ethereum.org/EIPS/eip-8369
 """
 
 from collections import Counter
@@ -78,7 +77,7 @@ class InclusionListInputs:
     """
     Carry separate selected ILs and the authenticated omission claims.
 
-    The legacy flat transaction field supports Profile-1-only test tools.
+    The legacy flat transaction field supports non-frame test tools.
     Consensus callers supply exactly one list per committee position.
     """
 
@@ -149,7 +148,9 @@ def validate_inclusion_list_inputs(inputs: InclusionListInputs) -> None:
             raise ValueError("Invalid omission claim")
     if inputs.inclusion_lists is None:
         if inputs.claims:
-            raise ValueError("Profile 2 requires separate inclusion lists")
+            raise ValueError(
+                "Omission claims require separate inclusion lists"
+            )
         return
     if inputs.transactions:
         raise ValueError("Cannot combine flat and separate inclusion lists")

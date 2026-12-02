@@ -909,9 +909,9 @@ def apply_body(
     withdrawals :
         Withdrawals to be processed in the current block.
     inclusion_list_transactions :
-        Legacy inclusion-list envelopes without Profile 2 metadata.
+        Legacy inclusion-list envelopes without omission claims.
     inclusion_list_inputs :
-        Envelopes, committee membership, claims and replay configuration.
+        Separate inclusion lists and authenticated omission claims.
     defer_inclusion_check :
         Leave the verdict to the caller after validating header roots.
 

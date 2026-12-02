@@ -24,14 +24,14 @@ from execution_testing import (
     Macros as Om,
 )
 
-from .spec import ref_spec_8369
+from .spec import ref_spec_7805
 
 # EIP-7805's replay code limits, as EELS defines them.
 MAX_REPLAY_CODE_BODIES = 16
 MAX_REPLAY_CODE_BYTES = 2**17
 
-REFERENCE_SPEC_GIT_PATH = ref_spec_8369.git_path
-REFERENCE_SPEC_VERSION = ref_spec_8369.version
+REFERENCE_SPEC_GIT_PATH = ref_spec_7805.git_path
+REFERENCE_SPEC_VERSION = ref_spec_7805.version
 
 pytestmark = [
     pytest.mark.valid_from("Bogota"),
