@@ -2,8 +2,10 @@
 
 import json
 from pathlib import Path
+from typing import Dict
 
 import ethereum.state as spec_state
+import pytest
 from ethereum_types.bytes import Bytes20
 from ethereum_types.numeric import U256, Uint
 
@@ -136,3 +138,94 @@ def test_merged_group_test_ids_are_sorted(tmp_path: Path) -> None:
         "tests/b.py::test_b",
         "tests/c.py::test_c",
     ]
+
+
+def _builder(pre: Alloc) -> PreAllocGroupBuilder:
+    """Return a group builder seeded with `pre` as its first test's pre."""
+    fork = get_forks()[-1]
+    return PreAllocGroupBuilder(
+        test_ids=["tests/a.py::test_a"],
+        environment=Environment().set_fork_requirements(fork),
+        fork=fork,
+        pre=pre,
+    )
+
+
+def _add(
+    builder: PreAllocGroupBuilder,
+    test_id: str,
+    accounts: Dict[Address, Account | None],
+) -> None:
+    """Add a test whose pre holds `accounts`, as the fill would."""
+    pre = Alloc(accounts)
+    pre.migrate_state_commitment(builder.pre.state_commitment())
+    builder.add_test_alloc(test_id, pre)
+
+
+def test_group_merge_adds_the_new_tests_accounts() -> None:
+    """Adding a test keeps the group's accounts and adds the test's own."""
+    builder = _builder(Alloc({Address(0x1000): Account(balance=1)}))
+
+    _add(builder, "tests/b.py::test_b", {Address(0x2000): Account(balance=2)})
+
+    assert builder.pre.root == {
+        Address(0x1000): Account(balance=1),
+        Address(0x2000): Account(balance=2),
+    }
+    assert builder.test_ids == ["tests/a.py::test_a", "tests/b.py::test_b"]
+
+
+def test_group_merge_accepts_an_identical_account() -> None:
+    """Two tests may share an address when they give it the same account."""
+    builder = _builder(Alloc({Address(0x1000): Account(balance=1)}))
+
+    _add(builder, "tests/b.py::test_b", {Address(0x1000): Account(balance=1)})
+
+    assert builder.pre.root == {Address(0x1000): Account(balance=1)}
+
+
+def test_group_merge_rejects_a_different_account_and_changes_nothing() -> None:
+    """
+    A different account at an address the group holds raises, and leaves
+    the group as it was, accounts added by the same test included.
+    """
+    builder = _builder(Alloc({Address(0x1000): Account(balance=1)}))
+
+    with pytest.raises(Alloc.CollisionError):
+        _add(
+            builder,
+            "tests/b.py::test_b",
+            {
+                Address(0x0500): Account(balance=5),
+                Address(0x1000): Account(balance=2),
+            },
+        )
+
+    assert builder.pre.root == {Address(0x1000): Account(balance=1)}
+    assert builder.test_ids == ["tests/a.py::test_a"]
+
+
+def test_group_merge_drops_an_empty_account_two_tests_share() -> None:
+    """
+    An empty account two tests both declare leaves the group, while one
+    only the first test declares stays.
+
+    Pins current behavior: `Account.merge` of two empty accounts is empty,
+    and the merge drops empty results.
+    """
+    builder = _builder(
+        Alloc({Address(0x1000): Account(), Address(0x3000): Account()})
+    )
+
+    _add(builder, "tests/b.py::test_b", {Address(0x1000): Account()})
+
+    assert builder.pre.root == {Address(0x3000): Account()}
+
+
+def test_group_merge_skips_a_new_empty_account() -> None:
+    """An empty account the group lacks is not added."""
+    builder = _builder(Alloc({Address(0x1000): Account(balance=1)}))
+
+    _add(builder, "tests/b.py::test_b", {Address(0x2000): Account()})
+
+    assert builder.pre.root == {Address(0x1000): Account(balance=1)}
