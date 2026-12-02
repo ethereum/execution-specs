@@ -89,9 +89,7 @@ def test_eoa_sends_before_migration(
 ) -> None:
     """Verify an EOA can send a tx placed before its migration in a block."""
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    shell = pre.deploy_contract(
-        ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
-    )
+    shell = pre.deploy_contract(ADOPT_FROM_CALLDATA)
     eoa = pre.fund_eoa()
     relayer = pre.fund_eoa()
     send = Transaction(sender=eoa, to=relayer, value=1)
@@ -121,9 +119,7 @@ def test_migrated_eoa_cannot_send(
 ) -> None:
     """Verify an EOA that adopted code is rejected as a tx sender."""
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    shell = pre.deploy_contract(
-        ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
-    )
+    shell = pre.deploy_contract(ADOPT_FROM_CALLDATA)
     eoa = pre.fund_eoa()
     relayer = pre.fund_eoa()
     migration, nonce = migrate(
@@ -166,9 +162,7 @@ def test_migrated_eoa_redelegation_skipped(
 ) -> None:
     """Verify a later authorization from a migrated EOA is skipped."""
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    shell = pre.deploy_contract(
-        ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
-    )
+    shell = pre.deploy_contract(ADOPT_FROM_CALLDATA)
     eoa = pre.fund_eoa()
     relayer = pre.fund_eoa()
     other_impl = pre.deploy_contract(Op.STOP)
@@ -213,9 +207,7 @@ def test_migrated_eoa_runs_adopted_code(
 ) -> None:
     """Verify a call to a migrated EOA runs its adopted code."""
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    shell = pre.deploy_contract(
-        ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
-    )
+    shell = pre.deploy_contract(ADOPT_FROM_CALLDATA)
     eoa = pre.fund_eoa(amount=1)
     relayer = pre.fund_eoa()
     migration, nonce = migrate(eoa, 0, relayer, shell, template, False)
@@ -246,9 +238,7 @@ def test_migrated_eoa_withheld_from_ecrecover(
     EIP-8151 is enabled.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    shell = pre.deploy_contract(
-        ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
-    )
+    shell = pre.deploy_contract(ADOPT_FROM_CALLDATA)
     eoa = pre.fund_eoa(delegation=shell)
     assert eoa.key is not None
     digest = Bytes(b"migrated eoa ecrecover").keccak256()
@@ -263,19 +253,22 @@ def test_migrated_eoa_withheld_from_ecrecover(
     def recover_into(slot: int) -> Bytecode:
         """
         Recover the signature in the calldata, leaving `SENTINEL` in
-        `slot` when the output is empty.
+        `slot` when the output is empty, and storing the `STATICCALL`
+        success flag in `slot + 10` and `RETURNDATASIZE` in `slot + 20`.
         """
         return (
             Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
             + Op.MSTORE(128, SENTINEL)
-            + Op.POP(
+            + Op.SSTORE(
+                slot + 10,
                 Op.STATICCALL(
                     address=PrecompileSpec.ECRECOVER,
                     args_size=128,
                     ret_offset=128,
                     ret_size=32,
-                )
+                ),
             )
+            + Op.SSTORE(slot + 20, Op.RETURNDATASIZE)
             + Op.SSTORE(slot, Op.MLOAD(128))
         )
 
@@ -289,7 +282,15 @@ def test_migrated_eoa_withheld_from_ecrecover(
                 + Op.STOP
             ),
             if_false=recover_into(2) + Op.STOP,
-        )
+        ),
+        storage={
+            10: SENTINEL,
+            11: SENTINEL,
+            12: SENTINEL,
+            20: SENTINEL,
+            21: SENTINEL,
+            22: SENTINEL,
+        },
     )
     sender = pre.fund_eoa()
     tx1 = Transaction(
@@ -298,6 +299,7 @@ def test_migrated_eoa_withheld_from_ecrecover(
     tx2 = Transaction(
         sender=sender, to=driver, data=bytes(recover_input), nonce=1
     )
+    withheld = fork.is_eip_enabled(8151)
     blockchain_test(
         pre=pre,
         blocks=[Block(txs=[tx1, tx2])],
@@ -306,7 +308,13 @@ def test_migrated_eoa_withheld_from_ecrecover(
                 storage={
                     0: eoa,
                     1: eoa,
-                    2: SENTINEL if fork.is_eip_enabled(8151) else eoa,
+                    2: SENTINEL if withheld else eoa,
+                    10: 1,
+                    11: 1,
+                    12: 1,
+                    20: 32,
+                    21: 32,
+                    22: 0 if withheld else 32,
                 }
             ),
             eoa: Account(code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1}),

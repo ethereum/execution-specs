@@ -398,7 +398,6 @@ def test_initcode_adoption_gas(
         value=value,
         data=initcode,
         gas_limit=gas_limit,
-        state_gas_reservoir=0,
         # Running out of gas consumes the whole limit.
         expected_receipt=TransactionReceipt(
             cumulative_gas_used=gas_used if created else gas_limit
@@ -428,21 +427,42 @@ def test_precompile_source(
     delta: int,
 ) -> None:
     """Verify a precompile is an always-warm, invalid source."""
-    code = adopt_code(
-        address_warm=True, source_valid=False, code_changed=False
+    setcode = Op.SETCODEFROM(
+        Op.CALLDATALOAD(0),
+        address_warm=True,
+        source_valid=False,
+        code_changed=False,
     )
+    code = Op.MSTORE(
+        0, setcode, old_memory_size=0, new_memory_size=32
+    ) + Op.RETURN(0, 32, old_memory_size=32, new_memory_size=32)
     adopter = pre.deploy_contract(code)
-    caller = deploy_caller(
-        pre,
-        adopter=adopter,
-        source=precompile,
-        gas=code.gas_cost(fork) + delta,
+    # At delta == -1, stop one gas short of SETCODEFROM itself so it OOGs
+    # before touching the precompile (and BAL excludes it); at delta == 0,
+    # grant the exact gas for SETCODEFROM plus returning its result word.
+    gas = setcode.gas_cost(fork) - 1 if delta < 0 else code.gas_cost(fork)
+    caller = pre.deploy_contract(
+        Op.MSTORE(32, SENTINEL)
+        + Op.SSTORE(
+            RESULT_SLOT,
+            call_with(
+                adopter, precompile, gas=gas, ret_offset=32, ret_size=32
+            ),
+        )
+        + Op.SSTORE(1, Op.MLOAD(32))
+        + Op.STOP,
+        storage={RESULT_SLOT: SENTINEL, 1: SENTINEL},
     )
 
     state_test(
         pre=pre,
         post={
-            caller: Account(storage={RESULT_SLOT: int(delta == 0)}),
+            caller: Account(
+                storage={
+                    RESULT_SLOT: int(delta == 0),
+                    1: 0 if delta == 0 else SENTINEL,
+                }
+            ),
             adopter: Account(code=code),
         },
         tx=Transaction(
@@ -534,6 +554,5 @@ def test_account_write_on_written_account(
             value=1,
             data=calldata,
             gas_limit=gas_limit,
-            state_gas_reservoir=0,
         ),
     )

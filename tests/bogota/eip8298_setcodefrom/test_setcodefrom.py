@@ -519,7 +519,7 @@ def test_pending_hash_not_adopted_from_source(
     pre-adoption code hash.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    first_adopter = pre.deploy_contract(ADOPT_FROM_CALLDATA)
+    first_adopter = pre.deploy_contract(SSTORE_MARKER_C_THEN_ADOPT)
     second_adopter = pre.deploy_contract(
         ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
     )
@@ -530,12 +530,29 @@ def test_pending_hash_not_adopted_from_source(
     )
     tx = Transaction(sender=pre.fund_eoa(), to=driver)
     post = {
-        first_adopter: Account(code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1}),
+        first_adopter: Account(
+            code=SSTORE_MARKER_A,
+            storage={MARKER_SLOT: MARKER_C, RESULT_SLOT: 1},
+        ),
         second_adopter: Account(
-            code=ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: 1}
+            code=SSTORE_MARKER_C_THEN_ADOPT, storage={RESULT_SLOT: 1}
         ),
     }
-    state_test(pre=pre, post=post, tx=tx)
+    state_test(
+        pre=pre,
+        post=post,
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                first_adopter: BalAccountExpectation(
+                    code_changes=adoption(1, SSTORE_MARKER_A)
+                ),
+                second_adopter: BalAccountExpectation(
+                    code_changes=adoption(1, SSTORE_MARKER_C_THEN_ADOPT)
+                ),
+            }
+        ),
+    )
 
 
 def test_transitive_adopt_across_txs(
@@ -723,21 +740,23 @@ def test_adopted_account_as_delegation_target(
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     shell = pre.deploy_contract(
-        ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
+        Op.SSTORE(1, 1) + ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
     )
     delegating_eoa = pre.fund_eoa(delegation=shell)
     driver = pre.deploy_contract(
         Op.POP(call_with(shell, template))
-        + Op.POP(call_with(delegating_eoa))
-        + Op.STOP
+        + Op.SSTORE(0, call_with(delegating_eoa))
+        + Op.STOP,
+        storage={0: SENTINEL},
     )
     sender = pre.fund_eoa()
     tx1 = Transaction(sender=sender, to=driver, nonce=0)
     tx2 = Transaction(sender=sender, to=delegating_eoa, nonce=1)
     post = {
-        shell: Account(code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1}),
+        driver: Account(storage={0: 1}),
+        shell: Account(code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1, 1: 1}),
         delegating_eoa: Account(
-            storage={RESULT_SLOT: 0, MARKER_SLOT: MARKER_A}
+            storage={RESULT_SLOT: 0, 1: 1, MARKER_SLOT: MARKER_A}
         ),
     }
     blockchain_test(pre=pre, blocks=[Block(txs=[tx1, tx2])], post=post)
@@ -966,7 +985,10 @@ def test_revert_after_adopt(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
-    """Verify a revert discards an adoption the frame observed."""
+    """
+    Verify a revert discards a pending adoption while the frame continues to
+    observe its pre-adoption code hash before reverting.
+    """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     adopter_code = Op.POP(Op.SETCODEFROM(template)) + REVERT_WITH_CODE_HASH
     adopter = pre.deploy_contract(adopter_code)
@@ -1082,7 +1104,10 @@ def test_revert_restores_same_tx_delegation(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
-    """Verify a reverted adoption restores a delegation set in the same tx."""
+    """
+    Verify a reverted adoption discards the pending code hash and keeps the
+    delegation set in the same tx (including its two-element BAL entry).
+    """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     impl = pre.deploy_contract(
         Op.POP(Op.SETCODEFROM(template)) + REVERT_WITH_CODE_HASH

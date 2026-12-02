@@ -68,7 +68,10 @@ def test_call_opcodes(
     pre: Alloc,
     call_opcode: Op,
 ) -> None:
-    """Verify the current account, not the code owner, adopts the source."""
+    """
+    Verify `CALL` lets the callee adopt from its own code, while `CALLCODE`
+    and `DELEGATECALL` into different code halt before accessing `source`.
+    """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     callee_code = adopt_code()
     callee = pre.deploy_contract(callee_code)
@@ -219,10 +222,9 @@ def test_static_halts(
     source_kind: str,
 ) -> None:
     """Verify `SETCODEFROM` halts in a static context before reading source."""
-    template = pre.deploy_contract(SSTORE_MARKER_A)
     adopter_code = adopt_code()
     if source_kind == "valid":
-        source = template
+        source = pre.deploy_contract(SSTORE_MARKER_A)
     elif source_kind == "same_hash":
         source = pre.deploy_contract(adopter_code)
     elif source_kind == "nonexistent":
@@ -231,17 +233,18 @@ def test_static_halts(
         raise ValueError(f"unexpected source kind: {source_kind}")
     adopter = pre.deploy_contract(adopter_code)
     driver = pre.deploy_contract(
-        Op.SSTORE(
-            RESULT_SLOT,
-            call_with(adopter, source, call_opcode=Op.STATICCALL),
-        )
+        Op.TSTORE(0, Op.GAS)
+        + Op.TSTORE(1, call_with(adopter, source, call_opcode=Op.STATICCALL))
+        + Op.TSTORE(2, Op.GAS)
+        + Op.SSTORE(RESULT_SLOT, Op.TLOAD(1))
+        + Op.SSTORE(1, Op.LT(Op.TLOAD(2), Op.DIV(Op.TLOAD(0), 32)))
         + Op.STOP,
-        storage={RESULT_SLOT: SENTINEL},
+        storage={RESULT_SLOT: SENTINEL, 1: SENTINEL},
     )
     state_test(
         pre=pre,
         post={
-            driver: Account(storage={RESULT_SLOT: 0}),
+            driver: Account(storage={RESULT_SLOT: 0, 1: 1}),
             adopter: Account(code=adopter_code),
         },
         tx=Transaction(sender=pre.fund_eoa(), to=driver),
@@ -264,32 +267,47 @@ def test_static_propagates_through_delegatecall(
     pre: Alloc,
     call_opcode: Op,
 ) -> None:
-    """Verify DELEGATECALL or CALLCODE under STATICCALL still cannot adopt."""
+    """
+    Verify DELEGATECALL or CALLCODE into identical code under STATICCALL
+    still halts due to propagated static mode (passing the own-code check)
+    and forfeits forwarded gas before reading `source`.
+    """
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    lib = pre.deploy_contract(adopt_code())
-    middle_code = (
-        Op.CALLDATACOPY(0, 0, 32)
-        + Op.MSTORE(0, call_opcode(address=lib, args_size=32))
-        + Op.RETURN(0, 32)
+    middle_code = Conditional(
+        condition=Op.EQ(Op.CALLDATALOAD(32), 1),
+        if_true=Op.POP(Op.SETCODEFROM(Op.CALLDATALOAD(0))) + Op.STOP,
+        if_false=(
+            Op.CALLDATACOPY(0, 0, 32)
+            + Op.MSTORE(32, 1)
+            + Op.MSTORE(64, Op.GAS)
+            + Op.MSTORE(0, call_opcode(address=Op.ADDRESS, args_size=64))
+            + Op.MSTORE(32, Op.LT(Op.GAS, Op.DIV(Op.MLOAD(64), 32)))
+            + Op.RETURN(0, 64)
+        ),
     )
     middle = pre.deploy_contract(middle_code)
-    # Slot 1 holds the inner DELEGATECALL/CALLCODE result that `middle`
-    # returns.
+    # Slot 1 holds the inner DELEGATECALL/CALLCODE result and slot 2 holds
+    # whether the inner frame forfeited its forwarded gas (halted vs reverted).
     driver = pre.deploy_contract(
         Op.SSTORE(
             RESULT_SLOT,
             call_with(
-                middle, template, call_opcode=Op.STATICCALL, ret_size=32
+                middle,
+                template,
+                call_opcode=Op.STATICCALL,
+                ret_offset=0,
+                ret_size=64,
             ),
         )
         + Op.SSTORE(1, Op.MLOAD(0))
+        + Op.SSTORE(2, Op.MLOAD(32))
         + Op.STOP,
-        storage={RESULT_SLOT: SENTINEL, 1: SENTINEL},
+        storage={RESULT_SLOT: SENTINEL, 1: SENTINEL, 2: SENTINEL},
     )
     state_test(
         pre=pre,
         post={
-            driver: Account(storage={RESULT_SLOT: 1, 1: 0}),
+            driver: Account(storage={RESULT_SLOT: 1, 1: 0, 2: 1}),
             middle: Account(code=middle_code),
         },
         tx=Transaction(sender=pre.fund_eoa(), to=driver),
@@ -362,6 +380,17 @@ def test_initcode_create_opcodes(
             created: Account(code=SSTORE_MARKER_A, storage={0: 1}, nonce=1),
         },
         tx=Transaction(sender=pre.fund_eoa(), to=factory, data=initcode),
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                created: BalAccountExpectation(
+                    nonce_changes=[
+                        BalNonceChange(block_access_index=1, post_nonce=1)
+                    ],
+                    code_changes=adoption(1, SSTORE_MARKER_A),
+                ),
+                template: BalAccountExpectation.empty(),
+            }
+        ),
     )
 
 
@@ -504,7 +533,6 @@ def test_initcode_return_data_halts(
             to=None,
             data=initcode,
             gas_limit=gas_limit,
-            state_gas_reservoir=0,
             expected_receipt=TransactionReceipt(cumulative_gas_used=gas_limit),
         )
         post: dict[Address, Account | None] = {
@@ -659,8 +687,13 @@ def test_initcode_return_data_not_in_caller_buffer(
         probe_code = Op.SSTORE(1, Op.RETURNDATASIZE)
         halts = False
     elif probe == "returndatacopy":
-        # Copying one byte out of an empty buffer halts the whole tx.
-        probe_code = Op.RETURNDATACOPY(0, 0, 1) + Op.SSTORE(1, 1)
+        # Only probe after a successful creation; copying one byte out of an
+        # empty buffer halts the whole tx.
+        probe_code = Conditional(
+            condition=Op.SLOAD(0),
+            if_true=Op.RETURNDATACOPY(0, 0, 1) + Op.SSTORE(1, 1),
+            if_false=Op.STOP,
+        )
         halts = True
     else:
         raise ValueError(f"unexpected probe: {probe}")
@@ -693,6 +726,11 @@ def test_initcode_return_data_not_in_caller_buffer(
         pre=pre,
         post=post,
         tx=Transaction(sender=pre.fund_eoa(), to=factory, data=initcode),
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                template: BalAccountExpectation.empty(),
+            }
+        ),
     )
 
 
@@ -700,7 +738,10 @@ def test_initcode_self_as_source(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
-    """Verify an account created in the tx is not a valid source to itself."""
+    """
+    Verify during initcode `SETCODEFROM(ADDRESS)` after adopting `template`
+    returns 0 and preserves the pending adoption.
+    """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     initcode = (
         Op.SSTORE(0, Op.SETCODEFROM(template))
@@ -716,6 +757,51 @@ def test_initcode_self_as_source(
             )
         },
         tx=tx,
+    )
+
+
+@pytest.mark.with_all_create_opcodes
+def test_same_tx_created_self_as_source(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    create_opcode: Op,
+) -> None:
+    """
+    Verify a contract created earlier in the same tx cannot adopt from itself
+    even after creation finishes (`code_hash != EMPTY_CODE_HASH`), isolating
+    the `source not in created_accounts` check on self.
+    """
+    deployed_code = (
+        Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(Op.ADDRESS)) + Op.STOP
+    )
+    initcode = Initcode(
+        initcode_prefix=Op.SSTORE(RESULT_SLOT, SENTINEL),
+        deploy_code=deployed_code,
+    )
+    factory = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.MSTORE(0, create_opcode(offset=0, size=Op.CALLDATASIZE))
+        + Op.SSTORE(0, Op.MLOAD(0))
+        + Op.SSTORE(1, Op.CALL(address=Op.MLOAD(0)))
+        + Op.STOP,
+        storage={0: SENTINEL, 1: SENTINEL},
+    )
+    created = compute_create_address(
+        address=factory,
+        nonce=1,
+        salt=0,
+        initcode=initcode,
+        opcode=create_opcode,
+    )
+    state_test(
+        pre=pre,
+        post={
+            factory: Account(storage={0: created, 1: 1}, nonce=2),
+            created: Account(
+                code=deployed_code, storage={RESULT_SLOT: 0}, nonce=1
+            ),
+        },
+        tx=Transaction(sender=pre.fund_eoa(), to=factory, data=initcode),
     )
 
 
@@ -775,18 +861,22 @@ def test_initcode_revert_after_adopt(
     account.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    adopt = Op.POP(Op.SETCODEFROM(template))
     if ending == "revert":
-        initcode = adopt + REVERT_WITH_CODE_HASH
+        ending_code = REVERT_WITH_CODE_HASH
         returned = Bytecode().keccak256()
     elif ending == "invalid":
-        initcode = adopt + Op.INVALID
+        ending_code = Op.INVALID
         returned = Hash(0)
     elif ending == "out_of_gas":
-        initcode = adopt + GasConsumer.out_of_gas(fork)
+        ending_code = GasConsumer.out_of_gas(fork)
         returned = Hash(0)
     else:
         raise ValueError(f"unexpected ending: {ending}")
+    initcode = Conditional(
+        condition=Op.SETCODEFROM(template),
+        if_true=ending_code,
+        if_false=Op.STOP,
+    )
     # The return data is copied past the initcode, which fills memory first.
     factory = pre.deploy_contract(
         Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
@@ -813,6 +903,11 @@ def test_initcode_revert_after_adopt(
             created: Account.NONEXISTENT,
         },
         tx=Transaction(sender=pre.fund_eoa(), to=factory, data=initcode),
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                template: BalAccountExpectation.empty(),
+            }
+        ),
     )
 
 
@@ -943,8 +1038,8 @@ def test_system_call_cannot_adopt(
 ) -> None:
     """Verify `SETCODEFROM` halts when run by a block's system call."""
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    override = Op.POP(Op.SETCODEFROM(template)) + Op.STOP
-    pre.update_account(system_contract, code=override)
+    override = Op.POP(Op.SETCODEFROM(template)) + Op.SSTORE(0, 1) + Op.STOP
+    pre.update_account(system_contract, code=override, storage={})
     if system_contract in request_predeploys(fork):
         block = Block(
             txs=[], exception=BlockException.SYSTEM_CONTRACT_CALL_FAILED
@@ -960,7 +1055,7 @@ def test_system_call_cannot_adopt(
                 }
             ),
         )
-        post = {system_contract: Account(code=override)}
+        post = {system_contract: Account(code=override, storage={})}
     blockchain_test(pre=pre, blocks=[block], post=post, sync_block=False)
 
 
@@ -1057,9 +1152,7 @@ def test_adoption_across_system_calls(
     "context",
     [
         "call",
-        "delegatecall_in",
         "delegatecall_out",
-        "callcode_in",
         "callcode_out",
     ],
 )
@@ -1071,30 +1164,32 @@ def test_system_contract_as_current_account(
     system_contract: int,
 ) -> None:
     """
-    Verify `SETCODEFROM` halts when a system contract the block calls is the
-    current account, whoever called it.
+    Verify `SETCODEFROM` halts before reading `source` when a protocol-called
+    system contract is the current account (via `CALL` or self-targeted
+    `DELEGATECALL`/`CALLCODE` with identical bytecode so the own-code check
+    passes), while non-protocol-called system contracts (EIP-6110 deposit
+    contract) succeed and adopt `template`.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     address = Address(system_contract)
     adopt = Op.POP(Op.SETCODEFROM(template))
     storage: dict[int, int]
     if context == "call":
-        call_opcode = Op.CALL
-        if_false = Op.SSTORE(0, 1) + adopt + Op.STOP
-        storage = {}
-    elif context in ("delegatecall_in", "callcode_in"):
-        call_opcode = (
-            Op.DELEGATECALL if context == "delegatecall_in" else Op.CALLCODE
-        )
         if_false = Op.SSTORE(0, 1) + adopt + Op.STOP
         storage = {}
     elif context in ("delegatecall_out", "callcode_out"):
-        call_opcode = Op.CALL
         out_opcode = (
             Op.DELEGATECALL if context == "delegatecall_out" else Op.CALLCODE
         )
-        lib = pre.deploy_contract(adopt + Op.STOP)
-        if_false = Op.SSTORE(0, out_opcode(address=lib)) + Op.STOP
+        if_false = Conditional(
+            condition=Op.CALLDATASIZE,
+            if_true=Op.SSTORE(1, 1) + adopt + Op.STOP,
+            if_false=(
+                Op.MSTORE(0, 1)
+                + Op.SSTORE(0, out_opcode(address=Op.ADDRESS, args_size=32))
+                + Op.STOP
+            ),
+        )
         storage = {0: SENTINEL}
     else:
         raise ValueError(f"unexpected context: {context}")
@@ -1105,46 +1200,38 @@ def test_system_contract_as_current_account(
         if_false=if_false,
     )
     pre.update_account(address, code=override, storage=storage)
-    # Slot 1, as under DELEGATECALL/CALLCODE the override also writes slot 0
-    # here.
     driver = pre.deploy_contract(
-        Op.SSTORE(1, call_with(address, call_opcode=call_opcode)) + Op.STOP,
-        storage={1: SENTINEL},
+        Op.SSTORE(RESULT_SLOT, call_with(address)) + Op.STOP,
+        storage={RESULT_SLOT: SENTINEL},
     )
-    # Under the own-code rule, DELEGATECALL or CALLCODE into different code
-    # always halts before reading source; direct CALL halts only when the
-    # target is a protocol-called system contract.
-    halting = (
-        context != "call"
-        or fork.system_contract_call_phases()[address] != SystemCallPhase.NONE
+    is_protocol_called = (
+        fork.system_contract_call_phases()[address] != SystemCallPhase.NONE
     )
     adopter: Address | None
-    if halting and context == "call":
+    if is_protocol_called and context == "call":
         adopter = None
         post = {
-            driver: Account(storage={1: 0}),
+            driver: Account(storage={RESULT_SLOT: 0}),
             address: Account(code=override, storage={}),
         }
-    elif context in ("delegatecall_out", "callcode_out"):
+    elif is_protocol_called:
         adopter = None
         post = {
-            driver: Account(storage={1: 1}),
+            driver: Account(storage={RESULT_SLOT: 1}),
             address: Account(code=override, storage={0: 0}),
-        }
-    elif context in ("delegatecall_in", "callcode_in"):
-        adopter = None
-        post = {
-            driver: Account(storage={1: 0}),
-            address: Account(code=override, storage={}),
         }
     elif context == "call":
         adopter = address
         post = {
-            driver: Account(storage={1: 1}),
+            driver: Account(storage={RESULT_SLOT: 1}),
             address: Account(code=SSTORE_MARKER_A, storage={0: 1}),
         }
     else:
-        raise ValueError(f"unexpected context: {context}")
+        adopter = address
+        post = {
+            driver: Account(storage={RESULT_SLOT: 1}),
+            address: Account(code=SSTORE_MARKER_A, storage={0: 1, 1: 1}),
+        }
     bal: dict[Address, BalAccountExpectation | None]
     if adopter is None:
         bal = {template: None}
@@ -1166,4 +1253,74 @@ def test_system_contract_as_current_account(
             )
         ],
         post=post,
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@pytest.mark.with_all_system_contracts
+@pytest.mark.parametrize(
+    "call_opcode",
+    [
+        pytest.param(Op.DELEGATECALL, id="DELEGATECALL"),
+        pytest.param(Op.CALLCODE, id="CALLCODE"),
+    ],
+)
+def test_system_contract_as_code_owner_same_code_adopts(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    call_opcode: Op,
+    system_contract: int,
+) -> None:
+    """
+    Verify `SETCODEFROM` checks the current target account, not the code
+    owner: when a regular contract `driver` holds identical bytecode to a
+    system contract and `DELEGATECALL`/`CALLCODE`s into it, the own-code
+    check passes and `driver` adopts `template` for every system contract.
+    """
+    template = pre.deploy_contract(SSTORE_MARKER_A)
+    address = Address(system_contract)
+    override = Conditional(
+        condition=Op.EQ(Op.CALLER, BeaconSpec.SYSTEM_ADDRESS),
+        if_true=Op.STOP,
+        if_false=Conditional(
+            condition=Op.CALLDATASIZE,
+            if_true=(
+                Op.SSTORE(1, call_opcode(address=Op.CALLDATALOAD(0))) + Op.STOP
+            ),
+            if_false=(
+                Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template)) + Op.STOP
+            ),
+        ),
+    )
+    pre.update_account(address, code=override, storage={})
+    driver = pre.deploy_contract(
+        override,
+        storage={RESULT_SLOT: SENTINEL, 1: SENTINEL},
+    )
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=pre.fund_eoa(), to=driver, data=word(address)
+                    )
+                ],
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        driver: BalAccountExpectation(
+                            code_changes=adoption(1, SSTORE_MARKER_A)
+                        ),
+                        template: BalAccountExpectation.empty(),
+                    }
+                ),
+            )
+        ],
+        post={
+            driver: Account(
+                code=SSTORE_MARKER_A,
+                storage={RESULT_SLOT: 1, 1: 1},
+            ),
+            address: Account(code=override, storage={}),
+        },
     )

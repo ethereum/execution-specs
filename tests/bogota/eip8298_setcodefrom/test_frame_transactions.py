@@ -15,6 +15,7 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
+    BalAccountAbsentValues,
     BalAccountExpectation,
     Block,
     BlockAccessListExpectation,
@@ -104,7 +105,12 @@ def test_later_frame_runs_adopted_code(
     the adopted code.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    sender = pre.deploy_contract(approve_then(adopt(template)), balance=10**18)
+    sender_code = approve_then(
+        Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template))
+        + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
+        + Op.STOP
+    )
+    sender = pre.deploy_contract(sender_code, balance=10**18)
 
     tx = Transaction(
         sender=sender,
@@ -117,7 +123,11 @@ def test_later_frame_runs_adopted_code(
         post={
             sender: Account(
                 code=SSTORE_MARKER_A,
-                storage={RESULT_SLOT: 1, MARKER_SLOT: MARKER_A},
+                storage={
+                    RESULT_SLOT: 1,
+                    1: sender_code.keccak256(),
+                    MARKER_SLOT: MARKER_A,
+                },
             )
         },
         tx=tx,
@@ -237,7 +247,7 @@ def test_source_created_in_earlier_frame(
     "frame2_restores_original",
     [
         pytest.param(False, id="frame2-adopts-new-code-single-bal"),
-        pytest.param(True, id="frame2-restores-original-empty-bal"),
+        pytest.param(True, id="frame2-restores-original-empty-code-changes"),
     ],
 )
 def test_frame2_adoption_and_bal(
@@ -249,8 +259,10 @@ def test_frame2_adoption_and_bal(
     Verify frame-end commitment and BAL net effect when Frame 2 executes
     freshly adopted code and adopts again:
     - Frame 1 adopts `P`; Frame 2 runs `P` (passing the own-code check against
-      the freshly written hash) and adopts `Q` -> single BAL `adoption(1, Q)`.
-    - If `Q` has the same code hash as the original sender code -> empty BAL.
+      the freshly written hash) and adopts `Q` -> single BAL `adoption(1, Q)`
+      with no intermediate entry for `P`.
+    - If `Q` has the same code hash as the original sender code -> empty
+      `code_changes` in BAL.
     """
     q_code = SSTORE_MARKER_B
     q = pre.deploy_contract(q_code)
@@ -265,8 +277,15 @@ def test_frame2_adoption_and_bal(
 
     frame2_target = original_twin if frame2_restores_original else q
     final_code = sender_code if frame2_restores_original else q_code
-    expected_code_changes = (
-        [] if frame2_restores_original else adoption(1, q_code)
+    sender_bal = (
+        BalAccountExpectation(code_changes=[])
+        if frame2_restores_original
+        else BalAccountExpectation(
+            code_changes=adoption(1, q_code),
+            absent_values=BalAccountAbsentValues(
+                code_changes=adoption(1, p_code)
+            ),
+        )
     )
 
     tx = Transaction(
@@ -286,9 +305,7 @@ def test_frame2_adoption_and_bal(
                 txs=[tx],
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations={
-                        sender: BalAccountExpectation(
-                            code_changes=expected_code_changes,
-                        ),
+                        sender: sender_bal,
                     }
                 ),
             )

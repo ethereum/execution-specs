@@ -320,10 +320,10 @@ def test_nested_revert_pending_hash(
     - When inner re-entrant call records C and succeeds (not yet written),
       then outer frame reverts, pending C is discarded and BAL has no change.
     """
-    template_b = pre.deploy_contract(SSTORE_MARKER_A)
     template_c = pre.deploy_contract(SSTORE_MARKER_B)
 
     if not revert_outer:
+        template_b = pre.deploy_contract(SSTORE_MARKER_A)
         code = Conditional(
             condition=Op.EQ(Op.CALLDATALOAD(0), 1),
             if_true=Op.MSTORE(0, Op.SETCODEFROM(template_c))
@@ -331,7 +331,16 @@ def test_nested_revert_pending_hash(
             if_false=(
                 Op.SSTORE(0, Op.SETCODEFROM(template_b))
                 + Op.MSTORE(0, 1)
-                + Op.SSTORE(1, Op.CALL(address=Op.ADDRESS, args_size=32))
+                + Op.SSTORE(
+                    1,
+                    Op.CALL(
+                        address=Op.ADDRESS,
+                        args_size=32,
+                        ret_offset=64,
+                        ret_size=32,
+                    ),
+                )
+                + Op.SSTORE(3, Op.MLOAD(64))
                 + CodeGasMeasure(
                     code=Op.SETCODEFROM(template_b),
                     extra_stack_items=1,
@@ -359,7 +368,8 @@ def test_nested_revert_pending_hash(
                         account_expectations={
                             adopter: BalAccountExpectation(
                                 code_changes=adoption(1, SSTORE_MARKER_A),
-                            )
+                            ),
+                            template_c: BalAccountExpectation.empty(),
                         }
                     ),
                 )
@@ -367,32 +377,39 @@ def test_nested_revert_pending_hash(
             post={
                 adopter: Account(
                     code=SSTORE_MARKER_A,
-                    storage={0: 1, 1: 0, 2: expected_warm_unchanged},
+                    storage={0: 1, 1: 0, 2: expected_warm_unchanged, 3: 1},
                 )
             },
         )
     else:
         code = Conditional(
             condition=Op.EQ(Op.CALLDATALOAD(0), 1),
-            if_true=Op.POP(Op.SETCODEFROM(template_c)) + Op.STOP,
+            if_true=Op.MSTORE(0, Op.SETCODEFROM(template_c))
+            + Op.RETURN(0, 32),
             if_false=(
                 Op.MSTORE(0, 1)
-                + Op.POP(
+                + Op.MSTORE(64, SENTINEL)
+                + Op.MSTORE(
+                    32,
                     Op.CALL(
                         address=Op.ADDRESS,
                         args_size=32,
                         ret_offset=64,
                         ret_size=32,
-                    )
+                    ),
                 )
-                + Op.SSTORE(6, Op.MLOAD(64))
-                + Op.REVERT(0, 0)
+                + Op.MSTORE(96, Op.EXTCODEHASH(Op.ADDRESS))
+                + Op.REVERT(32, 96)
             ),
         )
         adopter = pre.deploy_contract(code)
         driver = pre.deploy_contract(
-            Op.SSTORE(0, Op.CALL(address=adopter)) + Op.STOP,
-            storage={0: SENTINEL},
+            Op.SSTORE(0, Op.CALL(address=adopter, ret_offset=0, ret_size=96))
+            + Op.SSTORE(1, Op.MLOAD(0))
+            + Op.SSTORE(2, Op.MLOAD(32))
+            + Op.SSTORE(3, Op.MLOAD(64))
+            + Op.STOP,
+            storage={0: SENTINEL, 1: SENTINEL, 2: SENTINEL, 3: SENTINEL},
         )
         sender = pre.fund_eoa()
         tx = Transaction(sender=sender, to=driver, gas_limit=500_000)
@@ -405,13 +422,16 @@ def test_nested_revert_pending_hash(
                     expected_block_access_list=BlockAccessListExpectation(
                         account_expectations={
                             adopter: BalAccountExpectation(code_changes=[]),
+                            template_c: BalAccountExpectation.empty(),
                         }
                     ),
                 )
             ],
             post={
                 adopter: Account(code=code, storage={}),
-                driver: Account(storage={0: 0}),
+                driver: Account(
+                    storage={0: 0, 1: 1, 2: 1, 3: code.keccak256()}
+                ),
             },
         )
 
@@ -892,21 +912,22 @@ def test_initcode_delegated_helper_reenters_self(
     call_opcode: Op,
 ) -> None:
     """
-    Verify `initcode -> DELEGATECALL/CALLCODE(helper) -> CALL(ADDRESS)` runs
-    no code on the account under construction and deploys the returned code.
+    Verify `initcode -> SETCODEFROM(template) -> DELEGATECALL/CALLCODE(helper)
+    -> CALL(ADDRESS)` runs no code on the account under construction (never
+    executing `template` during initcode) and installs `template` on exit.
     """
+    template = pre.deploy_contract(SSTORE_MARKER_A)
     helper = pre.deploy_contract(
         Op.SSTORE(3, Op.CALL(address=Op.ADDRESS))
         + Op.SSTORE(4, Op.RETURNDATASIZE)
         + Op.SSTORE(5, Op.EXTCODESIZE(Op.ADDRESS))
         + Op.STOP
     )
-    initcode = Initcode(
-        initcode_prefix=(
-            Op.SSTORE(2, call_opcode(address=helper))
-            + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
-        ),
-        deploy_code=SSTORE_MARKER_B,
+    initcode = (
+        Op.SSTORE(6, Op.SETCODEFROM(template))
+        + Op.SSTORE(2, call_opcode(address=helper))
+        + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
+        + Op.STOP
     )
     factory = pre.deploy_contract(
         Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
@@ -927,13 +948,14 @@ def test_initcode_delegated_helper_reenters_self(
         post={
             factory: Account(storage={0: created}),
             created: Account(
-                code=SSTORE_MARKER_B,
+                code=SSTORE_MARKER_A,
                 storage={
                     1: Bytecode().keccak256(),
                     2: 1,
                     3: 1,
                     4: 0,
                     5: 0,
+                    6: 1,
                 },
             ),
         },
@@ -956,33 +978,40 @@ def test_pending_code_hash_with_selfdestruct_same_tx(
     - Pre-existing account: sweeps balance, keeps account, commits adoption.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    adopter_code = Op.SSTORE(
-        RESULT_SLOT, Op.SETCODEFROM(template)
-    ) + Op.SELFDESTRUCT(Op.ORIGIN)
+    adopter_code = Conditional(
+        condition=Op.SETCODEFROM(template),
+        if_true=Op.SSTORE(RESULT_SLOT, 1) + Op.SELFDESTRUCT(Op.ORIGIN),
+        if_false=Op.REVERT(0, 0),
+    )
     sender = pre.fund_eoa()
     if created_same_tx:
         initcode = Initcode(deploy_code=adopter_code)
         factory = pre.deploy_contract(
             Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
             + Op.MSTORE(0, Op.CREATE(0, 0, Op.CALLDATASIZE))
-            + Op.POP(Op.CALL(address=Op.MLOAD(0)))
-            + Op.STOP
+            + Op.SSTORE(0, Op.CALL(address=Op.MLOAD(0)))
+            + Op.STOP,
+            storage={0: SENTINEL},
         )
         adopter = compute_create_address(address=factory, nonce=1)
         tx = Transaction(sender=sender, to=factory, data=initcode)
         if fork.is_eip_enabled(4758):
             post: dict[Address, Account | None] = {
+                factory: Account(storage={0: 1}),
                 adopter: Account(
                     code=SSTORE_MARKER_A,
                     nonce=1,
                     storage={RESULT_SLOT: 1},
-                )
+                ),
             }
             bal_expect = BalAccountExpectation(
                 code_changes=adoption(1, SSTORE_MARKER_A),
             )
         else:
-            post = {adopter: Account.NONEXISTENT}
+            post = {
+                factory: Account(storage={0: 1}),
+                adopter: Account.NONEXISTENT,
+            }
             bal_expect = BalAccountExpectation(
                 nonce_changes=[],
                 code_changes=[],
@@ -1010,7 +1039,10 @@ def test_pending_code_hash_with_selfdestruct_same_tx(
             Block(
                 txs=[tx],
                 expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations={adopter: bal_expect}
+                    account_expectations={
+                        adopter: bal_expect,
+                        template: BalAccountExpectation.empty(),
+                    }
                 ),
             )
         ],
