@@ -1826,7 +1826,7 @@ def test_verify_frame_reads_proof(
                 0x40, Op.EQ(Op.FRAMEDATALOAD(offset=0, frame_index=0), 1)
             )
         case "load_proof":
-            check: Bytecode = Op.JUMPI(
+            check = Op.JUMPI(
                 0x40,
                 Op.EQ(
                     Op.FRAMEDATALOAD(offset=64, frame_index=0),

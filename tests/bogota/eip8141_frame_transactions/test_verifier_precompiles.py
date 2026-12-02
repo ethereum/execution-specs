@@ -10,6 +10,8 @@ gas given to it and returns nothing. A zero `msg` is verified as it is:
 only a proof frame's claim stands the canonical signature hash in for it.
 """
 
+from typing import Dict
+
 import pytest
 from execution_testing import (
     Account,
@@ -21,6 +23,7 @@ from execution_testing import (
     Frame,
     Hash,
     Op,
+    Signer,
     StateTestFiller,
     Transaction,
 )
@@ -84,7 +87,7 @@ def test_verifier_precompile_evm_call(
     The `zero_msg` case proves a signature of the zero word itself, which
     holds whether or not the transaction is a frame transaction.
     """
-    signers = {
+    signers: Dict[Address, Signer] = {
         Spec.SECP256K1_VERIFIER: pre.fund_eoa(amount=0),
         Spec.P256_VERIFIER: P256_SIGNER,
         Spec.LEANSPHINCS_VERIFIER: LEANSPHINCS_KEY,
