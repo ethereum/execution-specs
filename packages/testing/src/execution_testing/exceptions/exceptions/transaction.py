@@ -200,11 +200,6 @@ class TransactionException(ExceptionBase):
     constraint (frame count, mode, flags, value, proof frame shape,
     expiry verifier frame shape, blob fields, etc.).
     """
-    TYPE_6_INVALID_SIGNATURE = auto()
-    """
-    Transaction is type 6, but a signature entry failed protocol
-    validation.
-    """
     TYPE_6_INVALID_FRAME_EXECUTION = auto()
     """
     Transaction is type 6, but frame execution invalidated it (a PROOF

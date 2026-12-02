@@ -514,22 +514,9 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"|Collection count"
             r"|An RLP limit exceeded"
         ),
-        # Signature entries that fail protocol validation. Disjoint from the
-        # format set above, which files a signer not matching the recovered
-        # key as a format failure rather than a signature failure.
-        TransactionException.TYPE_6_INVALID_SIGNATURE: (
-            r"frame transaction has an invalid signature"
-            r"|frame transaction signature has the wrong length"
-            r"|frame transaction signature must use a 0/1 recovery id and a"
-            r" canonical low s value"
-            r"|frame transaction P256 signature must be canonical with a low"
-            r" s value"
-            r"|frame transaction P256 signatures require the secp256r1"
-            r" precompile"
-        ),
         # A well-formed, correctly signed transaction that frame execution
         # then invalidates. Never a bare "frame": that would also catch the
-        # format and signature wordings above.
+        # format wordings above.
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"VERIFY frame reverted"
             r"|PROOF frame claim does not hold"
