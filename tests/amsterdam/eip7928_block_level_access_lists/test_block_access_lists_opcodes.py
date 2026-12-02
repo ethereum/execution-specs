@@ -3459,31 +3459,61 @@ def test_bal_create_and_oog(
 
 
 @pytest.mark.with_all_create_opcodes
-def test_bal_create_early_failure(
-    pre: Alloc, blockchain_test: BlockchainTestFiller, create_opcode: Op
+@pytest.mark.parametrize(
+    "init_failure",
+    [
+        pytest.param(None, id="insufficient_endowment"),
+        pytest.param(Op.REVERT(0, 0), id="revert"),
+        pytest.param(Op.INVALID, id="invalid_opcode"),
+        pytest.param(
+            Op.MSTORE8(0, 0xEF) + Op.RETURN(0, 1), id="invalid_code_prefix"
+        ),
+    ],
+)
+def test_bal_failed_create_factory_nonce(
+    pre: Alloc,
+    state_test: StateTestFiller,
+    create_opcode: Op,
+    init_failure: Bytecode | None,
 ) -> None:
     """
-    Test BAL with CREATE/CREATE2 failure due to insufficient endowment.
+    Test BAL when CREATE/CREATE2 fails and the factory carries on.
 
-    Factory (balance=50) attempts CREATE/CREATE2(value=100).
-    Fails before nonce increment (before track_address).
-    Distinct from collision where address IS accessed.
-
-    Expected BAL:
-    - Alice: nonce_changes
-    - Factory: storage_changes slot 0 (0xDEAD→0), NO nonce_changes
-    - Contract address: MUST NOT appear (never accessed)
+    The factory's nonce is incremented after the endowment check and
+    before the init code runs, so only an init code failure keeps it.
     """
     alice = pre.fund_eoa()
 
-    factory_balance = 50
-    endowment = 100
+    init_code = Op.SSTORE(0x01, 0xCAFE)
 
-    init_code = Initcode(deploy_code=Op.STOP)
+    # The init code would succeed, but the factory cannot pay the
+    # endowment: the creation fails before the nonce increment and never
+    # accesses the address.
+    endowment = 1
+    factory_nonce = 1
+    factory_nonce_changes = []
+    created_expectation = None
+
+    if init_failure is not None:
+        # The increment precedes the init code and survives its
+        # rollback; the address keeps the read of the slot it wrote.
+        init_code += init_failure
+        endowment = 0
+        factory_nonce += 1
+        factory_nonce_changes = [
+            BalNonceChange(block_access_index=1, post_nonce=factory_nonce)
+        ]
+        created_expectation = BalAccountExpectation(
+            storage_reads=[0x01],
+            storage_changes=[],
+            balance_changes=[],
+            nonce_changes=[],
+            code_changes=[],
+        )
+
     init_code_bytes = bytes(init_code)
-
-    factory_code = (
-        Op.MSTORE(0, Op.PUSH32(init_code_bytes))
+    factory = pre.deploy_contract(
+        code=Op.MSTORE(0, Op.PUSH32(init_code_bytes))
         + Op.SSTORE(
             0x00,
             create_opcode(
@@ -3492,109 +3522,11 @@ def test_bal_create_early_failure(
                 size=len(init_code_bytes),
             ),
         )
-        + Op.STOP
-    )
-
-    factory = pre.deploy_contract(
-        code=factory_code,
-        balance=factory_balance,
+        + Op.STOP,
+        # The sentinel makes the zero that a failed creation returns a
+        # write.
         storage={0x00: 0xDEAD},
     )
-
-    would_be_contract_address = compute_create_address(
-        address=factory,
-        nonce=1,
-        salt=0,
-        initcode=init_code_bytes,
-        opcode=create_opcode,
-    )
-
-    tx = Transaction(sender=alice, to=factory)
-
-    block = Block(
-        txs=[tx],
-        expected_block_access_list=BlockAccessListExpectation(
-            account_expectations={
-                alice: BalAccountExpectation(
-                    nonce_changes=[
-                        BalNonceChange(block_access_index=1, post_nonce=1)
-                    ],
-                ),
-                factory: BalAccountExpectation(
-                    nonce_changes=[],
-                    storage_changes=[
-                        BalStorageSlot(
-                            slot=0x00,
-                            slot_changes=[
-                                BalStorageChange(
-                                    block_access_index=1, post_value=0
-                                )
-                            ],
-                        )
-                    ],
-                ),
-                would_be_contract_address: None,
-            }
-        ),
-    )
-
-    blockchain_test(
-        pre=pre,
-        blocks=[block],
-        post={
-            alice: Account(nonce=1),
-            factory: Account(
-                nonce=1, balance=factory_balance, storage={0x00: 0}
-            ),
-            would_be_contract_address: Account.NONEXISTENT,
-        },
-    )
-
-
-@pytest.mark.with_all_create_opcodes
-@pytest.mark.parametrize(
-    "init_failure",
-    [
-        pytest.param(Op.REVERT(0, 0), id="revert"),
-        pytest.param(Op.INVALID, id="invalid_opcode"),
-        pytest.param(
-            Op.MSTORE8(0, 0xEF) + Op.RETURN(0, 1), id="invalid_code_prefix"
-        ),
-    ],
-)
-def test_bal_create_init_failure_keeps_factory_nonce(
-    pre: Alloc,
-    state_test: StateTestFiller,
-    create_opcode: Op,
-    init_failure: Bytecode,
-) -> None:
-    """
-    Test BAL with CREATE/CREATE2 whose init code fails while the factory
-    carries on.
-
-    The factory's nonce is incremented before the init code runs, so it
-    stays incremented when the creation is rolled back. The created
-    address keeps only the read of the slot its init code wrote.
-    """
-    alice = pre.fund_eoa()
-
-    init_code_bytes = bytes(Op.SSTORE(0x01, 0xCAFE) + init_failure)
-
-    factory_code = (
-        Op.MSTORE(0, Op.PUSH32(init_code_bytes))
-        + Op.SSTORE(
-            0x00,
-            create_opcode(
-                value=0,
-                offset=32 - len(init_code_bytes),
-                size=len(init_code_bytes),
-            ),
-        )
-        + Op.STOP
-    )
-    # The sentinel makes the zero that a failed creation returns a write.
-    factory = pre.deploy_contract(code=factory_code, storage={0x00: 0xDEAD})
-
     created_address = compute_create_address(
         address=factory,
         nonce=1,
@@ -3603,16 +3535,14 @@ def test_bal_create_init_failure_keeps_factory_nonce(
         opcode=create_opcode,
     )
 
-    tx = Transaction(sender=alice, to=factory)
-
     state_test(
         pre=pre,
         post={
             alice: Account(nonce=1),
-            factory: Account(nonce=2, storage={0x00: 0}),
+            factory: Account(nonce=factory_nonce, storage={0x00: 0}),
             created_address: Account.NONEXISTENT,
         },
-        tx=tx,
+        tx=Transaction(sender=alice, to=factory),
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
                 alice: BalAccountExpectation(
@@ -3621,9 +3551,7 @@ def test_bal_create_init_failure_keeps_factory_nonce(
                     ],
                 ),
                 factory: BalAccountExpectation(
-                    nonce_changes=[
-                        BalNonceChange(block_access_index=1, post_nonce=2)
-                    ],
+                    nonce_changes=factory_nonce_changes,
                     storage_changes=[
                         BalStorageSlot(
                             slot=0x00,
@@ -3635,13 +3563,7 @@ def test_bal_create_init_failure_keeps_factory_nonce(
                         )
                     ],
                 ),
-                created_address: BalAccountExpectation(
-                    storage_reads=[0x01],
-                    storage_changes=[],
-                    balance_changes=[],
-                    nonce_changes=[],
-                    code_changes=[],
-                ),
+                created_address: created_expectation,
             }
         ),
     )
