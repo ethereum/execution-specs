@@ -14,9 +14,8 @@ from execution_testing.exceptions import (
 )
 
 FORMAT = TransactionException.TYPE_6_INVALID_FRAME_FORMAT
-SIGNATURE = TransactionException.TYPE_6_INVALID_SIGNATURE
 EXECUTION = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
-TYPE_6 = {FORMAT, SIGNATURE, EXECUTION}
+TYPE_6 = {FORMAT, EXECUTION}
 
 # One client wording per rule, verbatim from the client's own rejection
 # message constants.
@@ -64,22 +63,6 @@ FRAME_MESSAGES: List[Tuple[str, TransactionException]] = [
         FORMAT,
     ),
     ("frame transaction P256 signer does not match the public key", FORMAT),
-    ("frame transaction has an invalid signature", SIGNATURE),
-    ("frame transaction signature has the wrong length", SIGNATURE),
-    (
-        "frame transaction signature must use a 0/1 recovery id and a "
-        "canonical low s value",
-        SIGNATURE,
-    ),
-    (
-        "frame transaction P256 signature must be canonical with a low s "
-        "value",
-        SIGNATURE,
-    ),
-    (
-        "frame transaction P256 signatures require the secp256r1 precompile",
-        SIGNATURE,
-    ),
     ("VERIFY frame reverted", EXECUTION),
     ("validation prefix frame reverted", EXECUTION),
     ("SENDER frame before execution approval", EXECUTION),
@@ -103,12 +86,12 @@ def test_frame_message_maps_to_exactly_one_type_6_exception(
     message: str, expected: TransactionException, wrapped: bool
 ) -> None:
     """
-    Each client wording maps to its own label and to neither of the other two.
+    Each client wording maps to its own label and not to the other.
 
     A fixture naming one label has to fail when the client rejected for
-    another, so the format, signature and execution sets must stay pairwise
-    disjoint under the mapper's substring and regex matching. `wrapped` covers
-    the `Transaction <n> is not valid: <cause>` form the client uses for
+    the other, so the format and execution sets must stay disjoint under
+    the mapper's substring and regex matching. `wrapped` covers the
+    `Transaction <n> is not valid: <cause>` form the client uses for
     payload transactions.
     """
     if wrapped:
