@@ -1,13 +1,6 @@
 """
 leanSPHINCS signature verification.
 
-.. contents:: Table of Contents
-    :backlinks: none
-    :local:
-
-Introduction
-------------
-
 leanSPHINCS is a stateless hash-based signature scheme over Keccak-256:
 SLH-DSA (FIPS 205) with WOTS+C as its one-time signature, under a
 hypertree of three layers of heights 8, 8 and 10. A public key is

@@ -56,11 +56,9 @@ from .identity import identity
 from .modexp import modexp
 from .p256verify import p256verify
 from .point_evaluation import point_evaluation
-from .proof_verifiers import (
-    leansphincs_verifier,
-    p256_verifier,
-    secp256k1_verifier,
-)
+from .proof_verifiers.leansphincs import leansphincs_verifier
+from .proof_verifiers.p256 import p256_verifier
+from .proof_verifiers.secp256k1 import secp256k1_verifier
 from .ripemd160 import ripemd160
 from .sha256 import sha256
 
