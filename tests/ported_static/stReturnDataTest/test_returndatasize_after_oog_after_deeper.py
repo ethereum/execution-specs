@@ -9,7 +9,6 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
-    Bytes,
     StateTestFiller,
     Transaction,
 )
@@ -83,12 +82,7 @@ def test_returndatasize_after_oog_after_deeper(
         storage={0: 0xFFFFFFFF, 1: 0xFFFFFFFF, 2: 0xFFFFFFFF},
     )
 
-    tx = Transaction(
-        sender=sender,
-        to=target,
-        data=Bytes(""),
-        gas_limit=200000,
-    )
+    tx = Transaction(sender=sender, to=target, gas_limit=200000)
 
     post = {target: Account(storage={0: 0, 1: 0, 2: 0})}
 

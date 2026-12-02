@@ -9,7 +9,6 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
-    Bytes,
     Fork,
     StateTestFiller,
     Transaction,
@@ -54,7 +53,6 @@ def test_returndatasize_following_successful_create(
     tx = Transaction(
         sender=sender,
         to=target,
-        data=Bytes(""),
         gas_limit=2100000 if fork >= Amsterdam else 100000,
     )
 
