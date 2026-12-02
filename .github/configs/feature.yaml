@@ -19,6 +19,13 @@ benchmark:
   fill-params: --fork=Amsterdam --generate-all-formats --gas-benchmark-values 1,5,10,30,60,100,150 ./tests/benchmark/compute --maxprocesses=30 --dist=worksteal --no-sync-block
   feature_only: true
 
+# THROWAWAY (experiment, never publish): the `benchmark` fill with sync
+# blocks kept, so `consume wirex` can serve every benchmark block over devp2p.
+benchmark_sync_throwaway:
+  evm-type: benchmark
+  fill-params: --fork=Amsterdam --generate-all-formats --gas-benchmark-values 1,5,10,30,60,100,150 ./tests/benchmark/compute --maxprocesses=30 --dist=worksteal
+  feature_only: true
+
 benchmark_fast:
   evm-type: benchmark
   fill-params: --fork=Amsterdam --generate-all-formats --gas-benchmark-values 100 ./tests/benchmark/compute --no-sync-block
