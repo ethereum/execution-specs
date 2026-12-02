@@ -3,7 +3,7 @@
 import numbers
 from dataclasses import dataclass
 from enum import Enum, IntEnum, IntFlag, auto, unique
-from functools import cached_property
+from functools import cache, cached_property
 from typing import (
     Annotated,
     Any,
@@ -62,7 +62,7 @@ from execution_testing.logging import (
 )
 from execution_testing.vm import Bytecode
 
-from .account_types import EOA
+from .account_types import EOA, LeanSphincsKey, P256Signer
 from .blob_types import Blob
 from .chain_config_types import ChainConfigDefaults
 from .phase_manager import TestPhase, TestPhaseManager
@@ -710,6 +710,22 @@ class Frame(FrameGeneric[HexNumber]):
             state_gas_used=state_gas_used,
             logs=logs,
         )
+
+
+@cache
+def proof_verifier_input(verifier: Address) -> Bytes:
+    """
+    Return an input that the EIP-8141 verifier precompile at `verifier`
+    accepts: a claim `key || msg` and a valid proof of it.
+
+    For tests that call every precompile and need each call to succeed.
+    """
+    signers: Dict[Address, Signer] = {
+        SECP256K1_VERIFIER: EOA(key=1),
+        P256_VERIFIER: P256Signer(1),
+        LEANSPHINCS_VERIFIER: LeanSphincsKey(b"\x01" * 32),
+    }
+    return Frame.proof(signers[Address(verifier)], msg=Hash(1)).data
 
 
 class TransactionGeneric(BaseModel, Generic[NumberBoundTypeVar]):

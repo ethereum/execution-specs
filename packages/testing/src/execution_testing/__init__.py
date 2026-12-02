@@ -125,6 +125,7 @@ from .test_types import (
     fee_increment_blocks,
     keccak256,
     p256_sign,
+    proof_verifier_input,
     relay_contract_code,
 )
 from .tools import (
@@ -314,5 +315,6 @@ __all__ = (
     "generate_system_contract_error_test",
     "keccak256",
     "p256_sign",
+    "proof_verifier_input",
     "relay_contract_code",
 )
