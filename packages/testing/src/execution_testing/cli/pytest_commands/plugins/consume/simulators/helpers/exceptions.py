@@ -21,6 +21,7 @@ from execution_testing.client_clis.clis.nimbus import (
     NimbusExceptionMapper,
 )
 from execution_testing.client_clis.clis.reth import RethExceptionMapper
+from execution_testing.client_clis.clis.xone import XoneExceptionMapper
 from execution_testing.exceptions import ExceptionMapper
 from execution_testing.fixtures.blockchain import FixtureHeader
 from execution_testing.logging import get_logger
@@ -114,4 +115,5 @@ EXCEPTION_MAPPERS: Dict[str, ExceptionMapper] = {
     "nimbus": NimbusExceptionMapper(),
     "ethereumjs": EthereumJSExceptionMapper(),
     "ethrex": EthrexExceptionMapper(),
+    "xone": XoneExceptionMapper(),
 }
