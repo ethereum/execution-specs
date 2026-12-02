@@ -88,6 +88,7 @@ from execution_testing.fixtures.common import (
 )
 from execution_testing.fixtures.post_verifications import PostVerifications
 from execution_testing.forks import Fork, Requests, TransitionFork
+from execution_testing.forks.transition_base_fork import TransitionBaseClass
 from execution_testing.logging import get_logger
 from execution_testing.test_types import (
     Account,
@@ -1009,6 +1010,11 @@ class BlockchainTest(BaseTest):
         default_factory=lambda: ChainConfigDefaults.chain_id,
         validate_default=True,
     )
+    zero_nonce_storage_accounts: List[Address] = Field(default_factory=list)
+    """
+    Accounts whose nonce is set to one at the fork block, as listed in the
+    chain configuration. Empty by default.
+    """
     include_full_post_state_in_output: bool = True
     """
     Include the post state in the fixture output. Otherwise, the state
@@ -1192,6 +1198,25 @@ class BlockchainTest(BaseTest):
             ).with_rlp(txs=[]),
         )
 
+    def fork_transition_timestamp(self) -> int:
+        """
+        Return when the test's chain switches to a new spec fork.
+
+        Only a transition between two spec forks switches. A transition
+        into a BPO scenario of the same spec fork, such as
+        `BogotaToBPOIncreaseAtTime15k`, only changes the blob schedule at
+        its boundary, so the chain stays on one spec fork throughout, as
+        it does in a test that is not a transition. Return zero for both.
+        """
+        if not issubclass(self.fork, TransitionBaseClass):
+            return 0
+        if (
+            self.fork.transitions_to().transition_tool_name()
+            == self.fork.transitions_from().transition_tool_name()
+        ):
+            return 0
+        return self.fork.at_timestamp
+
     def generate_block_data(
         self,
         t8n: FillerBackend,
@@ -1266,6 +1291,8 @@ class BlockchainTest(BaseTest):
                 reward=fork.get_reward(),
                 blob_schedule=fork.blob_schedule(),
                 expect_invalid=block.exception is not None,
+                fork_transition_timestamp=self.fork_transition_timestamp(),
+                zero_nonce_storage_accounts=self.zero_nonce_storage_accounts,
             ),
             slow_request=self.is_tx_gas_heavy_test,
         )
@@ -1802,6 +1829,9 @@ class BlockchainTest(BaseTest):
                     self.fork.transitions_to().blob_schedule()
                 ),
                 chain_id=self.chain_id,
+                zero_nonce_storage_accounts=(
+                    self.zero_nonce_storage_accounts or None
+                ),
             ),
         )
         return FillResult(
@@ -2047,6 +2077,9 @@ class BlockchainTest(BaseTest):
                 chain_id=self.chain_id,
                 blob_schedule=FixtureBlobSchedule.from_blob_schedule(
                     self.fork.transitions_to().blob_schedule()
+                ),
+                zero_nonce_storage_accounts=(
+                    self.zero_nonce_storage_accounts or None
                 ),
             ),
         }

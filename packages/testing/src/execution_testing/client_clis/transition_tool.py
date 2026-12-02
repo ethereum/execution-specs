@@ -10,7 +10,7 @@ import tempfile
 import textwrap
 import time
 from abc import abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
     Any,
@@ -31,7 +31,7 @@ from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import ReadTimeout
 from requests_unixsocket import Session
 
-from execution_testing.base_types import BlobSchedule
+from execution_testing.base_types import Address, BlobSchedule
 from execution_testing.base_types.composite_types import (
     ForkBlobSchedule,
 )
@@ -346,6 +346,14 @@ class TransitionTool(EthereumCLI):
         # The test corrupts the built block, so a backend that imports
         # what it builds (``ClientBackend``) must leave this block out.
         expect_invalid: bool = False
+        fork_transition_timestamp: int = 0
+        """
+        When this chain switches to, or switched from, a different spec fork
+        than `fork`. Zero when it never switches spec fork.
+        """
+        zero_nonce_storage_accounts: List[Address] = field(
+            default_factory=list
+        )
 
         @property
         def fork_name(self) -> str:

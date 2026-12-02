@@ -6,6 +6,7 @@ JSON CLI surface lives in :mod:`.cli`.
 """
 
 from contextlib import AbstractContextManager
+from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -14,6 +15,7 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Tuple,
     Type,
     TypeVar,
 )
@@ -34,7 +36,7 @@ from ethereum_spec_tools.loaders.transaction_loader import (
     UnsupportedTxError,
 )
 from ethereum_spec_tools.utils import get_stream_logger, resolve_fork
-from ethereum_types.bytes import Bytes
+from ethereum_types.bytes import Bytes, Bytes20
 from ethereum_types.numeric import U64, U256, Uint
 from typing_extensions import override
 
@@ -141,6 +143,8 @@ class T8N(Load):
     body: Bytes
     state_test: bool
     state_reward: int
+    fork_criteria: ByTimestamp
+    zero_nonce_storage_accounts: Tuple[Bytes20, ...]
     exception_mapper: Optional["ExceptionMapper"]
     _block_exception: Optional[str]
 
@@ -221,6 +225,13 @@ class T8N(Load):
         self.chain_id = U64(t8n_data.chain_id)
         self.state_test = t8n_data.state_test
         self.state_reward = t8n_data.reward
+        self.fork_criteria = ByTimestamp(
+            U256(t8n_data.fork_transition_timestamp)
+        )
+        self.zero_nonce_storage_accounts = tuple(
+            Bytes20(address)
+            for address in t8n_data.zero_nonce_storage_accounts
+        )
         self.exception_mapper = exception_mapper
 
         from execution_testing.client_clis.cli_types import LazyAlloc
@@ -412,7 +423,38 @@ class T8N(Load):
             self.rejected_transactions,
         )
 
+    @property
+    def is_fork_block(self) -> bool:
+        """
+        Ask the spec whether this block is the first block of its fork.
+
+        The spec's ``is_fork_block`` compares the chain's spec-fork
+        transition with the block and its parent. The t8n has no headers, only
+        the environment, so it hands the spec stand-ins that carry the
+        number and timestamp it reads.
+        """
+        if self.env.number == 0 or self.env.parent_timestamp is None:
+            return False
+        parent_header = SimpleNamespace(
+            number=Uint(self.env.number) - Uint(1),
+            timestamp=U256(self.env.parent_timestamp),
+        )
+        header = SimpleNamespace(
+            number=Uint(self.env.number),
+            timestamp=U256(self.env.timestamp),
+        )
+        return self.fork.is_fork_block(
+            self.fork_criteria, parent_header, header
+        )
+
     def _run_blockchain_test(self, block_env: Any, block_output: Any) -> None:
+        # EIP-8253: the fork block bumps the nonce of the zero-nonce
+        # storage accounts before any pre-execution system call.
+        if self.fork.has_zero_nonce_storage_accounts and self.is_fork_block:
+            self.fork.bump_zero_nonce_storage_accounts(
+                block_env, self.zero_nonce_storage_accounts
+            )
+
         # Same order as the fork's `apply_body`: beacon roots, then history.
         if self.fork.has_beacon_roots_address:
             self.fork.process_unchecked_system_transaction(
