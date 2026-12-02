@@ -88,6 +88,11 @@ class ForkLoad:
         ).bump_zero_nonce_storage_accounts
 
     @property
+    def is_fork_block(self) -> Any:
+        """is_fork_block function of the given fork."""
+        return self._module("fork").is_fork_block
+
+    @property
     def has_zero_nonce_storage_accounts(self) -> bool:
         """
         Check if the fork bumps the nonce of the zero-nonce storage accounts

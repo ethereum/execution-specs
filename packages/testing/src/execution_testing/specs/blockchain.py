@@ -88,6 +88,7 @@ from execution_testing.fixtures.common import (
 )
 from execution_testing.fixtures.post_verifications import PostVerifications
 from execution_testing.forks import Fork, Requests, TransitionFork
+from execution_testing.forks.transition_base_fork import TransitionBaseClass
 from execution_testing.logging import get_logger
 from execution_testing.test_types import (
     Account,
@@ -1197,6 +1198,25 @@ class BlockchainTest(BaseTest):
             ).with_rlp(txs=[]),
         )
 
+    def fork_transition_timestamp(self) -> int:
+        """
+        Return when the test's chain switches to a new spec fork.
+
+        Only a transition between two spec forks switches. A transition
+        into a BPO scenario of the same spec fork, such as
+        `BogotaToBPOIncreaseAtTime15k`, only changes the blob schedule at
+        its boundary, so the chain stays on one spec fork throughout, as
+        it does in a test that is not a transition. Return zero for both.
+        """
+        if not issubclass(self.fork, TransitionBaseClass):
+            return 0
+        if (
+            self.fork.transitions_to().transition_tool_name()
+            == self.fork.transitions_from().transition_tool_name()
+        ):
+            return 0
+        return self.fork.at_timestamp
+
     def generate_block_data(
         self,
         t8n: FillerBackend,
@@ -1266,11 +1286,12 @@ class BlockchainTest(BaseTest):
                 alloc=previous_alloc,
                 txs=txs,
                 env=env,
-                fork=self.fork,
+                fork=fork,
                 chain_id=self.chain_id,
                 reward=fork.get_reward(),
                 blob_schedule=fork.blob_schedule(),
                 expect_invalid=block.exception is not None,
+                fork_transition_timestamp=self.fork_transition_timestamp(),
                 zero_nonce_storage_accounts=self.zero_nonce_storage_accounts,
             ),
             slow_request=self.is_tx_gas_heavy_test,

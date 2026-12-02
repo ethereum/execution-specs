@@ -26,6 +26,7 @@ from ethereum.exceptions import (
     InvalidBlock,
     InvalidSenderError,
 )
+from ethereum.fork_criteria import ForkCriteria
 from ethereum.forks.amsterdam.blocks import Header as PreviousHeader
 from ethereum.merkle_patricia_trie import root, trie_set
 from ethereum.state import EMPTY_CODE_HASH, Address, BlockDiff
@@ -328,7 +329,7 @@ def execute_block(
         slot_number=block.header.slot_number,
     )
 
-    if is_fork_block(parent_header, block.header):
+    if is_fork_block(FORK_CRITERIA, parent_header, block.header):
         bump_zero_nonce_storage_accounts(
             block_env, chain_context.zero_nonce_storage_accounts
         )
@@ -376,17 +377,23 @@ def execute_block(
 
 
 def is_fork_block(
-    parent_header: Header | PreviousHeader, header: Header
+    fork_criteria: ForkCriteria,
+    parent_header: Header | PreviousHeader,
+    header: Header,
 ) -> bool:
     """
     Check whether `header` is the first block of this fork.
 
-    The fork block is the first block that meets `FORK_CRITERIA` while its
-    parent does not. An unscheduled fork never activates, so no block is its
-    fork block.
+    The fork block is the first block that meets `fork_criteria`, the
+    chain's activation of this fork, while its parent does not. An
+    unscheduled fork never activates, so no block is its fork block. Neither
+    has a chain that starts in this fork, because its genesis already meets
+    `fork_criteria`.
 
     Parameters
     ----------
+    fork_criteria :
+        When the chain activates this fork, which is `FORK_CRITERIA`.
     parent_header :
         The header of the parent block.
     header :
@@ -398,9 +405,9 @@ def is_fork_block(
         True if `header` activates this fork.
 
     """
-    return FORK_CRITERIA.check(
+    return fork_criteria.check(
         header.number, header.timestamp
-    ) and not FORK_CRITERIA.check(
+    ) and not fork_criteria.check(
         parent_header.number, parent_header.timestamp
     )
 
