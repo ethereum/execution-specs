@@ -385,14 +385,16 @@ def control_flow_code(flow: ControlFlow, condition: bool) -> Bytecode:
             + Op.MSTORE(0x80, Op.ADD(Op.MLOAD(0x80), 1)),
         ) + Op.SSTORE(RESULT_SLOT, Op.MLOAD(0xA0))
     elif flow == ControlFlow.JUMPI_COUNTDOWN:
-        # Decrement the memory counter, jumping back while it is non-zero.
-        setup = Op.SSTORE(RESULT_SLOT, JUMPED) + Op.MSTORE(0, COUNTDOWN)
+        # Decrement the memory counter, jumping back while it is non-zero,
+        # and count the passes so a JUMPI that never jumps back is seen.
+        setup = Op.MSTORE(0, COUNTDOWN)
         code = (
             setup
             + Op.JUMPDEST
+            + Op.MSTORE(0x20, Op.ADD(Op.MLOAD(0x20), 1))
             + Op.MSTORE(0, Op.SUB(Op.MLOAD(0), 1))
             + Op.JUMPI(pc=len(setup), condition=Op.MLOAD(0))
-        )
+        ) + Op.SSTORE(RESULT_SLOT, Op.MLOAD(0x20))
     else:
         raise ValueError(f"Unknown control flow: {flow}")
     return code + Op.SSTORE(DONE_SLOT, 1) + Op.STOP
@@ -412,7 +414,7 @@ def control_flow_storage(flow: ControlFlow, condition: bool) -> dict:
     elif flow in (ControlFlow.FOR_LOOP_DOWN, ControlFlow.FOR_LOOP_UP):
         storage = {RESULT_SLOT: sum(range(SUM_LIMIT + 1))}
     elif flow == ControlFlow.JUMPI_COUNTDOWN:
-        storage = {RESULT_SLOT: JUMPED}
+        storage = {RESULT_SLOT: COUNTDOWN}
     else:
         raise ValueError(f"Unknown control flow: {flow}")
     return storage | {DONE_SLOT: 1}

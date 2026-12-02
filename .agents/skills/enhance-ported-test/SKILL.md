@@ -194,10 +194,16 @@ under test.
   EIP-8037 inflates the callee's state gas (e.g. a zero→non-zero SSTORE jumps to
   ~97920), that fixed budget no longer covers the callee and the subcall OOGs on
   Amsterdam — a common reason a pure-behavior test fails there. Omit
-  the operand so it forwards everything. **Caveat:** forwarding all gas via
-  `Op.GAS` misbehaves on **pre-EIP-150 (Homestead)** — the sweep (step 11) fails
-  only there, so such tests floor at **TangerineWhistle**. Keep an explicit `gas`
-  operand *only* when the amount forwarded is the subject (an OOG-boundary test).
+  the operand so it forwards everything. **Caveat:** before EIP-150
+  (TangerineWhistle) a CALL charges its whole `gas` operand up front and does
+  not cap it, so `Op.GAS`, which is read before the CALL's own cost, asks for
+  more than is left and the caller runs out of gas. Don't raise the floor for
+  it: pass a named explicit operand that covers the callee on every fork and
+  leaves the caller enough to finish (e.g. `CALLEE_GAS = 0x10000`), and keep
+  `valid_from` at the behavior's real floor (step 11). Validated at Frontier on
+  `test_env_info`, `test_random`, `test_suicide`, `test_return` and
+  `test_loop_stacklimit`. Otherwise, keep an explicit `gas` operand only when
+  the amount forwarded is the subject (an OOG-boundary test).
   **Budget vs. subject:** before dropping the operand, ask *why* the constant
   has its value. A mid-sized constant (`0xEA60`) is a *budget* sized for the old
   schedule — drop it. An absurd or boundary constant (`2**256 - 20`) is the
@@ -678,7 +684,7 @@ lowering, never a true removal.
 - **Gas metadata does not set the floor — the framework is fork-aware.**
   `gas_cost(fork)` already applies each fork's schedule to the metadata: before
   Berlin, `address_warm` is ignored and the flat access cost is charged (e.g.
-  BALANCE costs 23 on Frontier and 703 on Istanbul, warm or cold); before
+  BALANCE costs 20 on Frontier and 700 on Istanbul, warm or cold); before
   Shanghai, `init_code_size` adds no EIP-3860 word cost. So a test using
   warm/cold or init-code metadata runs from Frontier unchanged. If a pre-EIP fork
   fails the measurement, suspect the test (a missing metadata flag, a
