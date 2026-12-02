@@ -1687,6 +1687,49 @@ def test_proofparam_halts(
     )
 
 
+@pytest.mark.parametrize(
+    "read,halts",
+    [
+        pytest.param(Op.TXPARAM(Spec.TXPARAM_PROOF_COUNT), False, id="count"),
+        *[
+            pytest.param(
+                Op.PROOFPARAM(0, param), True, id=f"proofparam_{param}"
+            )
+            for param in range(3)
+        ],
+    ],
+)
+def test_proof_introspection_without_proofs(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    read: Bytecode,
+    halts: bool,
+) -> None:
+    """
+    Read the proof frames of a transaction that has none, from a contract
+    sender: `TXPARAM` counts zero, and `PROOFPARAM` on frame 0 halts,
+    failing the frame alone.
+    """
+    sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**18)
+    recorder = pre.deploy_contract(
+        code=Op.SSTORE(0, Op.ADD(read, 1)) + Op.STOP
+    )
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[Frame.verify(), Frame.sender(target=recorder)],
+    )
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=2),
+            recorder: Account(storage={} if halts else {0: 1}),
+        },
+    )
+
+
 def test_frameparam_of_proof_frames(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -1750,10 +1793,15 @@ def readable_sender(pre: Alloc, read: Bytecode) -> Address:
 @pytest.mark.parametrize(
     "read",
     [
+        pytest.param("load_key", id="framedataload_key"),
         pytest.param("load_proof", id="framedataload_proof"),
         pytest.param("load_msg", id="framedataload_zero_msg"),
+        pytest.param("load_past_end", id="framedataload_past_end"),
+        pytest.param("load_max_offset", id="framedataload_max_offset"),
         pytest.param("copy_empty", id="framedatacopy_zero_length"),
+        pytest.param("copy_key", id="framedatacopy_key"),
         pytest.param("copy_proof", id="framedatacopy_proof"),
+        pytest.param("copy_past_end", id="framedatacopy_past_end"),
     ],
 )
 def test_verify_frame_reads_proof(
@@ -1767,10 +1815,16 @@ def test_verify_frame_reads_proof(
     Let a `VERIFY` frame read a proof frame's encoded data only when it
     sets `PROOF_READ_FLAG`; otherwise even a zero-length copy halts,
     invalidating the transaction. The data read is the encoded one: a
-    zero `msg` reads as zero.
+    zero `msg` reads as zero, and reads past its end are zero-padded as
+    for calldata.
     """
     proof_word = 0x5A
+    data_length = Spec.PROOF_CLAIM_LENGTH + 1
     match read:
+        case "load_key":
+            check: Bytecode = Op.JUMPI(
+                0x40, Op.EQ(Op.FRAMEDATALOAD(offset=0, frame_index=0), 1)
+            )
         case "load_proof":
             check: Bytecode = Op.JUMPI(
                 0x40,
@@ -1783,8 +1837,28 @@ def test_verify_frame_reads_proof(
             check = Op.JUMPI(
                 0x40, Op.ISZERO(Op.FRAMEDATALOAD(offset=32, frame_index=0))
             )
+        case "load_past_end":
+            check = Op.JUMPI(
+                0x40,
+                Op.ISZERO(Op.FRAMEDATALOAD(offset=data_length, frame_index=0)),
+            )
+        case "load_max_offset":
+            check = Op.JUMPI(
+                0x40,
+                Op.ISZERO(Op.FRAMEDATALOAD(offset=2**256 - 1, frame_index=0)),
+            )
         case "copy_empty":
             check = Op.FRAMEDATACOPY(0, 0, 0, 0) + Op.JUMP(0x40)
+        case "copy_key":
+            check = Op.FRAMEDATACOPY(0, 0, 32, 0) + Op.JUMPI(
+                0x40, Op.EQ(Op.MLOAD(0), 1)
+            )
+        case "copy_past_end":
+            check = (
+                Op.MSTORE(0, Op.NOT(0))
+                + Op.FRAMEDATACOPY(0, data_length - 1, 32, 0)
+                + Op.JUMPI(0x40, Op.EQ(Op.MLOAD(0), proof_word << 248))
+            )
         case "copy_proof":
             check = Op.FRAMEDATACOPY(0, 64, 1, 0) + Op.JUMPI(
                 0x40, Op.EQ(Op.MLOAD(0), proof_word << 248)
