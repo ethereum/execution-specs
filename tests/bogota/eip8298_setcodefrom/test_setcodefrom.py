@@ -14,6 +14,7 @@ from execution_testing import (
     BlockchainTestFiller,
     Bytecode,
     Bytes,
+    CodeGasMeasure,
     Conditional,
     EIPChecklist,
     Fork,
@@ -120,8 +121,8 @@ def test_later_call_runs_adopted_code(
         )
     )
     sender = pre.fund_eoa()
-    tx1 = Transaction(sender=sender, to=driver, data=word(0), nonce=0)
-    tx2 = Transaction(sender=sender, to=driver, data=word(1), nonce=1)
+    tx1 = Transaction(sender=sender, to=driver, data=Hash(0), nonce=0)
+    tx2 = Transaction(sender=sender, to=driver, data=Hash(1), nonce=1)
     post = {
         shell: Account(
             code=SSTORE_MARKER_A,
@@ -146,8 +147,8 @@ def test_self_inspection_after_adopt(
     pre: Alloc,
 ) -> None:
     """
-    Verify `EXTCODE*` of the current account see the adopted code, while
-    `CODESIZE` and `CODECOPY` see the frame's loaded code.
+    Verify `EXTCODE*` and `CODE*` of the current account continue to observe
+    the pre-adoption code throughout the adopting transaction.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     code = (
@@ -305,6 +306,176 @@ def test_two_adoptions_same_frame(
     )
 
 
+@pytest.mark.parametrize(
+    "sequence",
+    [
+        pytest.param("x_then_y", id="x-then-y"),
+        pytest.param("x_y_x", id="x-y-x"),
+        pytest.param("x_then_x", id="x-then-x"),
+        pytest.param("x_then_self", id="x-then-self"),
+    ],
+)
+def test_multiple_adoptions_across_subcalls(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    sequence: str,
+) -> None:
+    """
+    Verify repeated adoptions on the same account across separate subcalls
+    compare against the pending code hash, charge `ACCOUNT_WRITE` only when
+    the pending hash changes (not on `x-then-x`, and yes on `x-then-self`),
+    and commit the net code change (empty BAL on `x-then-self`) at tx end.
+    """
+    template_x = pre.deploy_contract(SSTORE_MARKER_A)
+    template_y = pre.deploy_contract(SSTORE_MARKER_B)
+    adopter_code = (
+        CodeGasMeasure(
+            code=Op.SETCODEFROM(Op.CALLDATALOAD(0)),
+            extra_stack_items=1,
+            sstore_key=0,
+        )
+        + Op.MSTORE(0, Op.SLOAD(0))
+        + Op.RETURN(0, 32)
+    )
+    adopter = pre.deploy_contract(adopter_code)
+
+    def call_and_record(source: Address, slot: int) -> Bytecode:
+        return (
+            Op.MSTORE(0, source)
+            + Op.POP(
+                Op.CALL(
+                    address=adopter,
+                    args_offset=0,
+                    args_size=32,
+                    ret_offset=32,
+                    ret_size=32,
+                )
+            )
+            + Op.SSTORE(slot, Op.MLOAD(32))
+        )
+
+    cold_write = Op.CALLDATALOAD(0).gas_cost(fork) + Op.SETCODEFROM(
+        address_warm=False, source_valid=True, code_changed=True
+    ).gas_cost(fork)
+    warm_write = Op.CALLDATALOAD(0).gas_cost(fork) + Op.SETCODEFROM(
+        address_warm=True, source_valid=True, code_changed=True
+    ).gas_cost(fork)
+    warm_unchanged = Op.CALLDATALOAD(0).gas_cost(fork) + Op.SETCODEFROM(
+        address_warm=True, source_valid=True, code_changed=False
+    ).gas_cost(fork)
+
+    if sequence == "x_then_y":
+        driver_code = (
+            call_and_record(template_x, 0)
+            + call_and_record(template_y, 1)
+            + Op.STOP
+        )
+        final_code = SSTORE_MARKER_B
+        driver_storage = {0: cold_write, 1: cold_write}
+        adopter_last_gas = cold_write
+        code_changes = adoption(1, final_code)
+    elif sequence == "x_y_x":
+        driver_code = (
+            call_and_record(template_x, 0)
+            + call_and_record(template_y, 1)
+            + call_and_record(template_x, 2)
+            + Op.STOP
+        )
+        final_code = SSTORE_MARKER_A
+        driver_storage = {0: cold_write, 1: cold_write, 2: warm_write}
+        adopter_last_gas = warm_write
+        code_changes = adoption(1, final_code)
+    elif sequence == "x_then_x":
+        driver_code = (
+            call_and_record(template_x, 0)
+            + call_and_record(template_x, 1)
+            + Op.STOP
+        )
+        final_code = SSTORE_MARKER_A
+        driver_storage = {0: cold_write, 1: warm_unchanged}
+        adopter_last_gas = warm_unchanged
+        code_changes = adoption(1, final_code)
+    elif sequence == "x_then_self":
+        driver_code = (
+            call_and_record(template_x, 0)
+            + call_and_record(adopter, 1)
+            + Op.STOP
+        )
+        final_code = adopter_code
+        driver_storage = {0: cold_write, 1: warm_write}
+        adopter_last_gas = warm_write
+        code_changes = []
+    else:
+        raise ValueError(f"Unknown sequence: {sequence}")
+
+    driver = pre.deploy_contract(driver_code)
+    tx = Transaction(sender=pre.fund_eoa(), to=driver)
+    state_test(
+        pre=pre,
+        post={
+            driver: Account(storage=driver_storage),
+            adopter: Account(code=final_code, storage={0: adopter_last_gas}),
+        },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                adopter: BalAccountExpectation(code_changes=code_changes),
+            }
+        ),
+    )
+
+
+def test_reentrant_multiple_adoptions(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Verify an account adopting `X` in an outer call and re-entering itself
+    to adopt `Y` (with all frames returning normally) commits `Y`.
+    """
+    template_x = pre.deploy_contract(SSTORE_MARKER_A)
+    template_y = pre.deploy_contract(SSTORE_MARKER_B)
+    adopter = pre.deploy_contract(
+        Conditional(
+            condition=Op.EQ(Op.CALLDATASIZE, 64),
+            if_true=(
+                Op.SSTORE(0, Op.SETCODEFROM(Op.CALLDATALOAD(0)))
+                + Op.MSTORE(0, Op.CALLDATALOAD(32))
+                + Op.SSTORE(1, Op.CALL(address=Op.ADDRESS, args_size=32))
+                + Op.STOP
+            ),
+            if_false=(
+                Op.SSTORE(2, Op.SETCODEFROM(Op.CALLDATALOAD(0))) + Op.STOP
+            ),
+        ),
+        storage={0: SENTINEL, 1: SENTINEL, 2: SENTINEL},
+    )
+    driver = pre.deploy_contract(
+        Op.MSTORE(0, template_x)
+        + Op.MSTORE(32, template_y)
+        + Op.SSTORE(0, Op.CALL(address=adopter, args_size=64))
+        + Op.STOP,
+        storage={0: SENTINEL},
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=driver)
+    state_test(
+        pre=pre,
+        post={
+            driver: Account(storage={0: 1}),
+            adopter: Account(code=SSTORE_MARKER_B, storage={0: 1, 1: 1, 2: 1}),
+        },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                adopter: BalAccountExpectation(
+                    code_changes=adoption(1, SSTORE_MARKER_B)
+                ),
+            }
+        ),
+    )
+
+
 @pytest.mark.parametrize("source", ["twin", "self"])
 def test_same_hash_source(
     state_test: StateTestFiller,
@@ -338,7 +509,7 @@ def test_same_hash_source(
     )
 
 
-def test_transitive_adopt_same_tx(
+def test_pending_hash_not_adopted_from_source(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:

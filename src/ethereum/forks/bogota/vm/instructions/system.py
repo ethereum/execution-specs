@@ -890,12 +890,12 @@ def setcodefrom(evm: Evm) -> None:
     ):
         success = U256(1)
         charge_gas(evm, GasCosts.WARM_ACCESS)
-        effective_code_hash = get_pending_code_hash(
+        replaced_code_hash = get_pending_code_hash(
             tx_state, evm.current_target
         )
-        if effective_code_hash is None:
-            effective_code_hash = current_account.code_hash
-        if effective_code_hash != source_account.code_hash:
+        if replaced_code_hash is None:
+            replaced_code_hash = current_account.code_hash
+        if replaced_code_hash != source_account.code_hash:
             charge_gas(evm, GasCosts.ACCOUNT_WRITE)
             new_code_hash = source_account.code_hash
 

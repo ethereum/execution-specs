@@ -15,9 +15,9 @@ from execution_testing import (
     BlockchainTestFiller,
     Bytecode,
     Bytes,
+    Conditional,
     Fork,
     Op,
-    StateTestFiller,
     Transaction,
     TransactionException,
 )
@@ -235,15 +235,15 @@ def test_migrated_eoa_runs_adopted_code(
 
 
 def test_migrated_eoa_withheld_from_ecrecover(
-    state_test: StateTestFiller,
+    blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
 ) -> None:
     """
-    Verify `ecrecover` recovers an EOA's signature before and after it
-    adopts code, unless EIP-8151 is enabled: a signer holding code other
-    than a delegation designation is then withheld, so adopting code
-    retires the EOA's key.
+    Verify `ecrecover` recovers an EOA's signature before and during its
+    adopting transaction (while the delegation designation is still in place),
+    and in a later transaction with the same input withholds the address when
+    EIP-8151 is enabled.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     shell = pre.deploy_contract(
@@ -280,22 +280,33 @@ def test_migrated_eoa_withheld_from_ecrecover(
         )
 
     driver = pre.deploy_contract(
-        recover_into(0)
-        + Op.POP(call_with(eoa, template))
-        + recover_into(1)
-        + Op.STOP
+        Conditional(
+            condition=Op.ISZERO(Op.SLOAD(0)),
+            if_true=(
+                recover_into(0)
+                + Op.POP(call_with(eoa, template))
+                + recover_into(1)
+                + Op.STOP
+            ),
+            if_false=recover_into(2) + Op.STOP,
+        )
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(), to=driver, data=bytes(recover_input)
+    sender = pre.fund_eoa()
+    tx1 = Transaction(
+        sender=sender, to=driver, data=bytes(recover_input), nonce=0
     )
-    state_test(
+    tx2 = Transaction(
+        sender=sender, to=driver, data=bytes(recover_input), nonce=1
+    )
+    blockchain_test(
         pre=pre,
-        tx=tx,
+        blocks=[Block(txs=[tx1, tx2])],
         post={
             driver: Account(
                 storage={
                     0: eoa,
-                    1: SENTINEL if fork.is_eip_enabled(8151) else eoa,
+                    1: eoa,
+                    2: SENTINEL if fork.is_eip_enabled(8151) else eoa,
                 }
             ),
             eoa: Account(code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1}),

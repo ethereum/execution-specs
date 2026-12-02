@@ -1,21 +1,12 @@
 """
-STEEL tests for EIPs#12716 (EIP-8298 end-of-tx/frame deferral and own-code
-restrictions (EIPs#12716)).
+Test the deferred effect and own-code rules of `SETCODEFROM`.
 
-Covers:
-1. End-of-tx deferral blocking mid-call and sibling-call codehash spoofing
-2. Regular-code DELEGATECALL / CALLCODE hijack halt + BAL source exclusion,
-   contrasted with DELEGATECALL to identical bytecode (own-code hash equality)
-3. Nested revert discarding pending code hash (inner and outer reverts)
-4. Repeated-adoption gas (compared against pending hash) and adopt-then-restore
-   BAL net-zero code-change omission
-5. EIP-7702 delegate own-code check (direct delegate and same-code delegatecall
-   succeed; module DELEGATECALL / CALLCODE halt without accessing source)
-6. EIP-8141 frame-end commit (Frame 1 adoption visible in Frame 2, non-atomic
-   Frame 2 revert keeps Frame 1, atomic batch Frame 2 revert unrolls Frame 1)
-7. Initcode own-code check and non-empty return halt (direct initcode
-   with empty return adopts cleanly; non-empty return halts creation;
-   initcode DELEGATECALL / CALLCODE helper halts before source access)
+A recorded code hash is written only when the top-level frame, or the
+creation of the account, ends successfully, so the code an account holds
+never changes while a transaction executes. `SETCODEFROM` adopts only from
+the current account's own code: its regular code, the code its EIP-7702
+delegation indicator names, or its initcode while it is being created. Any
+other executing code halts before `source` is accessed.
 """
 
 import pytest
@@ -25,6 +16,8 @@ from execution_testing import (
     Alloc,
     AuthorizationTuple,
     BalAccountExpectation,
+    BalCodeChange,
+    BalNonceChange,
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
@@ -32,16 +25,15 @@ from execution_testing import (
     CodeGasMeasure,
     Conditional,
     Fork,
-    Frame,
     Initcode,
     Op,
     StateTestFiller,
+    Storage,
     Transaction,
     compute_create_address,
 )
 
 from ...prague.eip7702_set_code_tx.spec import Spec as Spec7702
-from ..eip8141_frame_transactions.spec import Spec as Spec8141
 from .helpers import (
     MARKER_A,
     MARKER_SLOT,
@@ -58,8 +50,6 @@ REFERENCE_SPEC_GIT_PATH = ref_spec_8298.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8298.version
 
 pytestmark = pytest.mark.valid_from("EIP8298")
-
-APPROVE_ALL = Op.APPROVE(0, 0, Spec8141.APPROVE_EXECUTION_AND_PAYMENT)
 
 
 def test_mid_call_and_sibling_codehash_spoof_blocked(
@@ -194,15 +184,23 @@ def test_regular_code_delegatecall_hijack_halts(
     )
 
 
+@pytest.mark.parametrize(
+    "call_opcode",
+    [
+        pytest.param(Op.DELEGATECALL, id="DELEGATECALL"),
+        pytest.param(Op.CALLCODE, id="CALLCODE"),
+    ],
+)
 def test_delegatecall_same_code_allowed(
     state_test: StateTestFiller,
     pre: Alloc,
+    call_opcode: Op,
 ) -> None:
     """
-    Verify EIPs#12716 compares code hashes rather than call opcodes: a
-    contract executing DELEGATECALL into a sibling holding identical bytecode
-    is allowed to record a pending adoption, which commits when its outermost
-    frame exits.
+    Verify the own-code rule compares code hashes rather than call opcodes: a
+    contract executing DELEGATECALL or CALLCODE into a sibling holding
+    identical bytecode is allowed to record a pending adoption, which commits
+    when its outermost frame exits.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     shared_code = Conditional(
@@ -212,7 +210,7 @@ def test_delegatecall_same_code_allowed(
             Op.MSTORE(0, 1)
             + Op.SSTORE(
                 1,
-                Op.DELEGATECALL(address=Op.CALLDATALOAD(0), args_size=32),
+                call_opcode(address=Op.CALLDATALOAD(0), args_size=32),
             )
             + Op.SSTORE(2, Op.EXTCODEHASH(Op.ADDRESS))
             + Op.STOP
@@ -241,6 +239,63 @@ def test_delegatecall_same_code_allowed(
             sibling_b: Account(code=shared_code, storage={}),
         },
         tx=tx,
+    )
+
+
+@pytest.mark.parametrize(
+    "call_opcode",
+    [
+        pytest.param(Op.DELEGATECALL, id="DELEGATECALL"),
+        pytest.param(Op.CALLCODE, id="CALLCODE"),
+    ],
+)
+def test_delegatecall_similar_code_disallowed(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    call_opcode: Op,
+) -> None:
+    """
+    Verify DELEGATECALL or CALLCODE into a contract whose bytecode is one byte
+    longer than the caller's own code halts before accessing `source`.
+    """
+    template = pre.deploy_contract(SSTORE_MARKER_A)
+    shared_code = Conditional(
+        condition=Op.EQ(Op.CALLDATALOAD(0), 1),
+        if_true=Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template)) + Op.STOP,
+        if_false=(
+            Op.MSTORE(0, 1)
+            + Op.SSTORE(
+                1,
+                call_opcode(
+                    gas=100_000, address=Op.CALLDATALOAD(0), args_size=32
+                ),
+            )
+            + Op.STOP
+        ),
+    )
+    similar_code = shared_code + Op.STOP
+    assert len(similar_code) == len(shared_code) + 1
+    contract_a = pre.deploy_contract(shared_code, storage={1: SENTINEL})
+    similar_b = pre.deploy_contract(similar_code)
+    tx = Transaction(
+        sender=pre.fund_eoa(),
+        to=contract_a,
+        data=word(similar_b),
+    )
+
+    state_test(
+        pre=pre,
+        post={
+            contract_a: Account(code=shared_code, storage={1: 0}),
+            similar_b: Account(code=similar_code, storage={}),
+        },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                contract_a: BalAccountExpectation(code_changes=[]),
+                template: None,
+            }
+        ),
     )
 
 
@@ -441,71 +496,176 @@ def test_repeated_adoption_gas_and_self_restore_bal(
     )
 
 
-@pytest.mark.parametrize(
-    "mode",
-    [
-        pytest.param("direct_delegate", id="direct-delegate-succeeds"),
-        pytest.param(
-            "same_code_delegatecall", id="same-code-delegatecall-succeeds"
+@pytest.mark.with_all_create_opcodes
+def test_same_tx_created_adopt_and_restore_bal(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    create_opcode: Op,
+) -> None:
+    """
+    Verify a contract created in the same transaction with code `X` that
+    adopts `Y` and then adopts a pre-existing twin of `X` records the
+    2-element creation code change (`[idx, X bytecode]`) in the BAL rather
+    than an adopted-code hash-only entry, and keeps final code `X`.
+    """
+    template_y = pre.deploy_contract(SSTORE_MARKER_B)
+    contract_x_code = (
+        Op.SSTORE(0, Op.SETCODEFROM(Op.CALLDATALOAD(0)))
+        + Op.SSTORE(1, Op.SETCODEFROM(Op.CALLDATALOAD(32)))
+        + Op.STOP
+    )
+    twin_x = pre.deploy_contract(contract_x_code)
+    initcode = Initcode(deploy_code=contract_x_code)
+    factory = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.MSTORE(0, create_opcode(offset=0, size=Op.CALLDATASIZE))
+        + Op.MSTORE(32, template_y)
+        + Op.MSTORE(64, twin_x)
+        + Op.SSTORE(
+            0,
+            Op.CALL(
+                address=Op.MLOAD(0),
+                args_offset=32,
+                args_size=64,
+            ),
+        )
+        + Op.STOP,
+        storage={0: SENTINEL},
+    )
+    created = compute_create_address(
+        address=factory,
+        nonce=1,
+        salt=0,
+        initcode=initcode,
+        opcode=create_opcode,
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
+    state_test(
+        pre=pre,
+        post={
+            factory: Account(storage={0: 1}, nonce=2),
+            created: Account(
+                code=contract_x_code,
+                nonce=1,
+                storage={0: 1, 1: 1},
+            ),
+            twin_x: Account(code=contract_x_code, storage={}),
+        },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                created: BalAccountExpectation(
+                    nonce_changes=[
+                        BalNonceChange(block_access_index=1, post_nonce=1)
+                    ],
+                    code_changes=[
+                        BalCodeChange(
+                            block_access_index=1, new_code=contract_x_code
+                        )
+                    ],
+                ),
+                template_y: BalAccountExpectation.empty(),
+                twin_x: BalAccountExpectation.empty(),
+            }
         ),
-        pytest.param("module_delegatecall", id="module-delegatecall-halts"),
-        pytest.param("module_callcode", id="module-callcode-halts"),
+    )
+
+
+@pytest.mark.parametrize(
+    "scenario,call_opcode",
+    [
+        pytest.param("direct_delegate", None, id="direct-delegate-succeeds"),
+        *(
+            pytest.param(
+                scenario,
+                call_opcode,
+                id=f"{scenario_id}-{op_id}-{outcome}",
+            )
+            for scenario, scenario_id, outcome in [
+                ("same_code", "same-code", "succeeds"),
+                ("same_delegate_eoa", "same-delegate-eoa", "succeeds"),
+                ("module", "module", "halts"),
+            ]
+            for call_opcode, op_id in [
+                (Op.DELEGATECALL, "delegatecall"),
+                (Op.CALLCODE, "callcode"),
+            ]
+        ),
     ],
 )
 def test_eip7702_delegate_own_code_check(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    mode: str,
+    scenario: str,
+    call_opcode: Op | None,
 ) -> None:
     """
     Verify EIP-7702 delegate own-code check:
     - Direct execution of the delegate's own code succeeds, remains delegated
       until the end of the transaction, and runs adopted code in tx2.
-    - DELEGATECALL from the delegate to a contract holding identical code
-      succeeds (code-hash equality).
+    - DELEGATECALL or CALLCODE from the delegate to a contract holding
+      identical code succeeds (code-hash equality) and leaves the twin
+      unchanged.
+    - DELEGATECALL or CALLCODE from one delegated EOA into a second EOA
+      delegated to the same delegate succeeds for the first EOA while leaving
+      the second EOA's designator and storage unchanged.
     - DELEGATECALL or CALLCODE from the delegate to a different module halts
       exceptionally before reading source (source omitted from BAL).
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     eoa = pre.fund_eoa(amount=0)
+    extra_post: dict[Address, Account] = {}
+    target_for_call: Address | None = None
 
-    if mode == "direct_delegate":
+    if scenario == "direct_delegate":
         delegator = pre.deploy_contract(
             Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template))
             + Op.SSTORE(2, Op.EXTCODESIZE(Op.ADDRESS))
             + Op.STOP
         )
         succeeds = True
-    elif mode == "same_code_delegatecall":
-        # Two distinct addresses with byte-identical code: first entry
-        # (CALLDATASIZE == 32) DELEGATECALLs twin (from calldata) with empty
-        # calldata, which adopts for the delegated EOA.
+    elif scenario in ("same_code", "same_delegate_eoa"):
+        assert call_opcode is not None
+        # First entry (CALLDATASIZE == 32) invokes the target address from
+        # calldata with empty calldata, which adopts for the delegated EOA.
         code = Conditional(
             condition=Op.ISZERO(Op.CALLDATASIZE),
             if_true=Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template)) + Op.STOP,
             if_false=(
-                Op.SSTORE(1, Op.DELEGATECALL(address=Op.CALLDATALOAD(0)))
-                + Op.STOP
+                Op.SSTORE(1, call_opcode(address=Op.CALLDATALOAD(0))) + Op.STOP
             ),
         )
-        twin = pre.deploy_contract(code)
         delegator = pre.deploy_contract(code)
+        if scenario == "same_code":
+            twin = pre.deploy_contract(code)
+            target_for_call = twin
+            extra_post[twin] = Account(code=code, storage={})
+        else:
+            eoa2 = pre.fund_eoa(
+                delegation=delegator,
+                storage=Storage({9: 0xBEEF}),  # type: ignore[dict-item]
+            )
+            target_for_call = eoa2
+            extra_post[eoa2] = Account(
+                code=Spec7702.delegation_designation(delegator),
+                storage={9: 0xBEEF},
+            )
         succeeds = True
-    else:
-        call_op = (
-            Op.DELEGATECALL if mode == "module_delegatecall" else Op.CALLCODE
-        )
+    elif scenario == "module":
+        assert call_opcode is not None
         module = pre.deploy_contract(
             Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template)) + Op.STOP
         )
         delegator = pre.deploy_contract(
-            Op.SSTORE(1, Op.ISZERO(call_op(gas=100_000, address=module)))
+            Op.SSTORE(1, Op.ISZERO(call_opcode(gas=100_000, address=module)))
             + Op.STOP,
         )
         succeeds = False
+    else:
+        raise ValueError(f"Unknown scenario: {scenario}")
 
-    if mode == "same_code_delegatecall":
-        call_eoa = Op.MSTORE(0, twin) + Op.POP(
+    if target_for_call is not None:
+        call_eoa = Op.MSTORE(0, target_for_call) + Op.POP(
             Op.CALL(address=eoa, args_size=32)
         )
     else:
@@ -531,7 +691,7 @@ def test_eip7702_delegate_own_code_check(
             RESULT_SLOT: 1,
             MARKER_SLOT: MARKER_A,
         }
-        if mode == "direct_delegate":
+        if scenario == "direct_delegate":
             eoa_storage[2] = 23
         else:
             eoa_storage[1] = 1
@@ -553,6 +713,7 @@ def test_eip7702_delegate_own_code_check(
             post={
                 eoa: Account(code=SSTORE_MARKER_A, storage=eoa_storage),
                 driver: Account(storage={0: 23}),
+                **extra_post,
             },
         )
     else:
@@ -576,153 +737,35 @@ def test_eip7702_delegate_own_code_check(
 
 
 @pytest.mark.parametrize(
-    "case",
+    "call_opcode",
     [
-        pytest.param("frame2_runs_adopted", id="frame2-runs-adopted-code"),
-        pytest.param(
-            "frame2_reverts_non_atomic",
-            id="frame2-revert-non-atomic-keeps-frame1",
-        ),
-        pytest.param(
-            "frame2_reverts_atomic_batch",
-            id="frame2-revert-atomic-batch-unrolls-frame1",
-        ),
-    ],
-)
-def test_eip8141_frame_end_commit_and_atomic_batch_rollback(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    case: str,
-) -> None:
-    """
-    Verify EIP-8141 frame-end deferral and atomic batch rollback semantics:
-    - Frame 1 (SENDER) adopts v2 and exits -> v2 is committed at frame end.
-    - Frame 2 (SENDER) immediately runs v2 in the same transaction.
-    - Non-atomic Frame 2 revert discards Frame 2's pending v3 while keeping
-      Frame 1's committed v2.
-    - Atomic batch Frame 2 revert unrolls Frame 1's committed v2 back to
-      the original sender code.
-    """
-    v3_code = SSTORE_MARKER_B
-    v3 = pre.deploy_contract(v3_code)
-    if case == "frame2_runs_adopted":
-        v2_code = SSTORE_MARKER_A
-    else:
-        v2_code = Op.POP(Op.SETCODEFROM(v3)) + Op.REVERT(0, 0)
-    v2 = pre.deploy_contract(v2_code)
-
-    sender_code = Conditional(
-        condition=Op.ISZERO(Op.TXPARAM(Spec8141.TXPARAM_CURRENT_FRAME_INDEX)),
-        if_true=APPROVE_ALL,
-        if_false=Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(v2)) + Op.STOP,
-    )
-    sender = pre.deploy_contract(sender_code, balance=10**18)
-
-    frame1_flags = (
-        Spec8141.ATOMIC_BATCH_FLAG
-        if case == "frame2_reverts_atomic_batch"
-        else Spec8141.APPROVE_NONE
-    )
-    tx = Transaction(
-        sender=sender,
-        nonce=1,
-        frames=[
-            Frame.verify(),
-            Frame.sender(flags=frame1_flags),
-            Frame.sender(),
-        ],
-    )
-
-    if case == "frame2_runs_adopted":
-        expected = Account(
-            code=v2_code, storage={RESULT_SLOT: 1, MARKER_SLOT: MARKER_A}
-        )
-    elif case == "frame2_reverts_non_atomic":
-        expected = Account(code=v2_code, storage={RESULT_SLOT: 1})
-    else:
-        expected = Account(code=sender_code, storage={})
-
-    state_test(pre=pre, post={sender: expected}, tx=tx)
-
-
-@pytest.mark.parametrize(
-    "mode",
-    [
-        pytest.param(
-            "direct_initcode_empty_return",
-            id="direct-initcode-empty-return-succeeds",
-        ),
-        pytest.param(
-            "direct_initcode_ef_return",
-            id="direct-initcode-0xEF-return-halts",
-        ),
-        pytest.param(
-            "direct_initcode_valid_return",
-            id="direct-initcode-valid-return-halts",
-        ),
-        pytest.param(
-            "direct_initcode_oversized_return",
-            id="direct-initcode-oversized-return-halts",
-        ),
-        pytest.param(
-            "initcode_delegatecall", id="initcode-delegatecall-helper-halts"
-        ),
-        pytest.param("initcode_callcode", id="initcode-callcode-helper-halts"),
+        pytest.param(Op.DELEGATECALL, id="DELEGATECALL"),
+        pytest.param(Op.CALLCODE, id="CALLCODE"),
     ],
 )
 @pytest.mark.with_all_create_opcodes
-def test_initcode_own_code_check_and_return_conflict(
+def test_initcode_delegated_helper_halts(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    fork: Fork,
     create_opcode: Op,
-    mode: str,
+    call_opcode: Op,
 ) -> None:
     """
-    Verify initcode own-code and non-empty return rules:
-    - Direct initcode calling SETCODEFROM with empty return succeeds and
-      keeps EXTCODEHASH empty during initcode.
-    - Direct initcode calling SETCODEFROM and returning non-empty bytes
-      (0xEF00, valid runtime bytes, or > MAX_CODE_SIZE) fails creation with
-      an exceptional halt, discarding state changes and returning 0.
-    - Initcode invoking a helper via DELEGATECALL or CALLCODE halts
-      exceptionally before reading source (source omitted from BAL), so the
-      constructor deploys its returned runtime bytecode normally.
+    Verify initcode invoking a helper via DELEGATECALL or CALLCODE halts
+    exceptionally before reading source (source omitted from BAL), so the
+    constructor deploys its returned runtime bytecode normally.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     helper = pre.deploy_contract(
         Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template)) + Op.STOP
     )
-    adopt_prefix = Op.SSTORE(
-        RESULT_SLOT, Op.SETCODEFROM(template)
-    ) + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
-    if mode == "direct_initcode_empty_return":
-        initcode: Bytecode = adopt_prefix + Op.RETURN(0, 0)
-    elif mode == "direct_initcode_ef_return":
-        initcode = (
-            adopt_prefix
-            + Op.MSTORE8(0, 0xEF)
-            + Op.MSTORE8(1, 0x00)
-            + Op.RETURN(0, 2)
-        )
-    elif mode == "direct_initcode_valid_return":
-        initcode = Initcode(
-            initcode_prefix=adopt_prefix, deploy_code=SSTORE_MARKER_B
-        )
-    elif mode == "direct_initcode_oversized_return":
-        initcode = adopt_prefix + Op.RETURN(0, fork.max_code_size() + 1)
-    else:
-        call_op = (
-            Op.DELEGATECALL if mode == "initcode_delegatecall" else Op.CALLCODE
-        )
-        initcode = Initcode(
-            initcode_prefix=(
-                Op.SSTORE(2, call_op(gas=100_000, address=helper))
-                + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
-            ),
-            deploy_code=SSTORE_MARKER_B,
-        )
-
+    initcode = Initcode(
+        initcode_prefix=(
+            Op.SSTORE(2, call_opcode(gas=100_000, address=helper))
+            + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
+        ),
+        deploy_code=SSTORE_MARKER_B,
+    )
     factory = pre.deploy_contract(
         Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
         + Op.SSTORE(0, create_opcode(offset=0, size=Op.CALLDATASIZE))
@@ -737,124 +780,164 @@ def test_initcode_own_code_check_and_return_conflict(
         initcode=initcode,
         opcode=create_opcode,
     )
-    sender = pre.fund_eoa()
-    tx = Transaction(sender=sender, to=factory, data=initcode)
-
-    if mode == "direct_initcode_empty_return":
-        bal: dict[Address, BalAccountExpectation | None] = {
-            template: BalAccountExpectation.empty(),
-            created: BalAccountExpectation(
-                code_changes=adoption(1, SSTORE_MARKER_A),
-            ),
-        }
-        factory_storage = {0: created, 1: 0}
-        created_post: Account | None = Account(
-            code=SSTORE_MARKER_A,
-            storage={RESULT_SLOT: 1, 1: Bytecode().keccak256()},
-        )
-    elif mode.startswith("direct_initcode_"):
-        # Exceptional halt on non-empty return discards creation state while
-        # keeping template accessed in the BAL (SETCODEFROM already ran).
-        bal = {template: BalAccountExpectation.empty()}
-        factory_storage = {0: 0, 1: 0}
-        created_post = Account.NONEXISTENT
-    else:
-        bal = {template: None}
-        factory_storage = {0: created, 1: 0}
-        created_post = Account(
-            code=SSTORE_MARKER_B,
-            storage={1: Bytecode().keccak256(), 2: 0},
-        )
-
+    tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
                 txs=[tx],
                 expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations=bal
+                    account_expectations={template: None}
                 ),
             )
         ],
         post={
-            factory: Account(storage=factory_storage),
-            created: created_post,
+            factory: Account(storage={0: created, 1: 0}),
+            created: Account(
+                code=SSTORE_MARKER_B,
+                storage={1: Bytecode().keccak256(), 2: 0},
+            ),
         },
     )
 
 
 @pytest.mark.parametrize(
-    "frame2_restores_original",
+    "hop1",
     [
-        pytest.param(False, id="frame2-adopts-new-code-single-bal"),
-        pytest.param(True, id="frame2-restores-original-empty-bal"),
+        pytest.param(Op.DELEGATECALL, id="DELEGATECALL"),
+        pytest.param(Op.CALLCODE, id="CALLCODE"),
     ],
 )
-def test_eip8141_frame2_adoption_and_bal(
+@pytest.mark.parametrize(
+    "hop2",
+    [
+        pytest.param(Op.DELEGATECALL, id="DELEGATECALL"),
+        pytest.param(Op.CALLCODE, id="CALLCODE"),
+    ],
+)
+@pytest.mark.with_all_create_opcodes
+def test_initcode_indirect_delegated_helper_halts(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    frame2_restores_original: bool,
+    create_opcode: Op,
+    hop1: Op,
+    hop2: Op,
 ) -> None:
     """
-    Verify frame-end commitment and BAL net effect when Frame 2 executes
-    freshly adopted code and adopts again:
-    - Frame 1 adopts P; Frame 2 runs P (passing the own-code check against
-      the freshly written hash) and adopts Q -> single BAL adoption(1, Q).
-    - If Q has the same code hash as the original sender code -> empty BAL.
+    Verify two-hop initcode delegation (`initcode -> helper_1 -> helper_2 ->
+    SETCODEFROM`) halts before accessing `source` across all DELEGATECALL and
+    CALLCODE pairs, letting the constructor deploy its returned code.
     """
-    q_code = SSTORE_MARKER_B
-    q = pre.deploy_contract(q_code)
-    sender_placeholder_target = pre.deploy_contract(Op.STOP)
-
-    # p_code adopts calldata target (either q or original_twin)
-    p_code = Op.SSTORE(1, Op.SETCODEFROM(Op.CALLDATALOAD(0))) + Op.STOP
-    p = pre.deploy_contract(p_code)
-
-    sender_code = Conditional(
-        condition=Op.ISZERO(Op.TXPARAM(Spec8141.TXPARAM_CURRENT_FRAME_INDEX)),
-        if_true=APPROVE_ALL,
-        if_false=Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(p)) + Op.STOP,
+    template = pre.deploy_contract(SSTORE_MARKER_A)
+    helper_2 = pre.deploy_contract(
+        Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template)) + Op.STOP
     )
-    original_twin = pre.deploy_contract(sender_code)
-    sender = pre.deploy_contract(sender_code, balance=10**18)
-
-    frame2_target = original_twin if frame2_restores_original else q
-    final_code = sender_code if frame2_restores_original else q_code
-    expected_code_changes = (
-        [] if frame2_restores_original else adoption(1, q_code)
+    helper_1 = pre.deploy_contract(
+        Op.SSTORE(3, hop2(gas=100_000, address=helper_2)) + Op.STOP
     )
-    _ = sender_placeholder_target
-
-    tx = Transaction(
-        sender=sender,
+    initcode = Initcode(
+        initcode_prefix=(
+            Op.SSTORE(2, hop1(gas=200_000, address=helper_1))
+            + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
+        ),
+        deploy_code=SSTORE_MARKER_B,
+    )
+    factory = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.SSTORE(0, create_opcode(offset=0, size=Op.CALLDATASIZE))
+        + Op.SSTORE(1, Op.RETURNDATASIZE)
+        + Op.STOP,
+        storage={0: SENTINEL, 1: SENTINEL},
+    )
+    created = compute_create_address(
+        address=factory,
         nonce=1,
-        frames=[
-            Frame.verify(),
-            Frame.sender(),
-            Frame.sender(data=word(frame2_target)),
-        ],
+        salt=0,
+        initcode=initcode,
+        opcode=create_opcode,
     )
-
+    tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
                 txs=[tx],
                 expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations={
-                        sender: BalAccountExpectation(
-                            code_changes=expected_code_changes,
-                        ),
-                    }
+                    account_expectations={template: None}
                 ),
             )
         ],
         post={
-            sender: Account(
-                code=final_code,
-                storage={RESULT_SLOT: 1, 1: 1},
-            )
+            factory: Account(storage={0: created, 1: 0}),
+            created: Account(
+                code=SSTORE_MARKER_B,
+                storage={1: Bytecode().keccak256(), 2: 1, 3: 0},
+            ),
         },
+    )
+
+
+@pytest.mark.parametrize(
+    "call_opcode",
+    [
+        pytest.param(Op.DELEGATECALL, id="DELEGATECALL"),
+        pytest.param(Op.CALLCODE, id="CALLCODE"),
+    ],
+)
+@pytest.mark.with_all_create_opcodes
+def test_initcode_delegated_helper_reenters_self(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    create_opcode: Op,
+    call_opcode: Op,
+) -> None:
+    """
+    Verify `initcode -> DELEGATECALL/CALLCODE(helper) -> CALL(ADDRESS)` runs
+    no code on the account under construction and deploys the returned code.
+    """
+    helper = pre.deploy_contract(
+        Op.SSTORE(3, Op.CALL(address=Op.ADDRESS))
+        + Op.SSTORE(4, Op.RETURNDATASIZE)
+        + Op.SSTORE(5, Op.EXTCODESIZE(Op.ADDRESS))
+        + Op.STOP
+    )
+    initcode = Initcode(
+        initcode_prefix=(
+            Op.SSTORE(2, call_opcode(address=helper))
+            + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
+        ),
+        deploy_code=SSTORE_MARKER_B,
+    )
+    factory = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.SSTORE(0, create_opcode(offset=0, size=Op.CALLDATASIZE))
+        + Op.STOP,
+        storage={0: SENTINEL},
+    )
+    created = compute_create_address(
+        address=factory,
+        nonce=1,
+        salt=0,
+        initcode=initcode,
+        opcode=create_opcode,
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
+    state_test(
+        pre=pre,
+        post={
+            factory: Account(storage={0: created}),
+            created: Account(
+                code=SSTORE_MARKER_B,
+                storage={
+                    1: Bytecode().keccak256(),
+                    2: 1,
+                    3: 1,
+                    4: 0,
+                    5: 0,
+                },
+            ),
+        },
+        tx=tx,
     )
 
 
@@ -935,48 +1018,100 @@ def test_pending_code_hash_with_selfdestruct_same_tx(
     )
 
 
-def test_regular_code_delegatecall_via_7702_delegated_to_self(
+@pytest.mark.parametrize(
+    "call_opcode",
+    [
+        pytest.param(Op.DELEGATECALL, id="DELEGATECALL"),
+        pytest.param(Op.CALLCODE, id="CALLCODE"),
+    ],
+)
+@pytest.mark.parametrize(
+    "delegate_target",
+    [
+        pytest.param("self", id="delegated-to-self"),
+        pytest.param("same_code_hash", id="delegated-to-same-code-hash"),
+        pytest.param("similar_code", id="delegated-to-similar-code"),
+    ],
+)
+def test_regular_code_delegatecall_into_delegated_eoa(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
+    call_opcode: Op,
+    delegate_target: str,
 ) -> None:
     """
-    Verify regular code R executing DELEGATECALL into an account D that is
-    EIP-7702 delegated to R satisfies the own-code hash check and succeeds.
+    Verify regular code `R` executing DELEGATECALL or CALLCODE into an account
+    `D` that is EIP-7702 delegated to `R`, to a distinct account `P` with
+    `P.code_hash == R.code_hash`, or to a contract with one extra byte:
+    - `self` and `same_code_hash` satisfy the own-code check and succeed.
+    - `similar_code` halts before accessing `source`.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     r_code = Conditional(
         condition=Op.ISZERO(Op.CALLDATASIZE),
         if_true=Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template)) + Op.STOP,
         if_false=(
-            Op.SSTORE(1, Op.DELEGATECALL(address=Op.CALLDATALOAD(0))) + Op.STOP
+            Op.SSTORE(1, call_opcode(gas=100_000, address=Op.CALLDATALOAD(0)))
+            + Op.STOP
         ),
     )
-    r_contract = pre.deploy_contract(r_code)
-    delegated_to_r = pre.fund_eoa(delegation=r_contract)
+    r_contract = pre.deploy_contract(r_code, storage={1: SENTINEL})
+    extra_post: dict[Address, Account] = {}
+    if delegate_target == "self":
+        target = r_contract
+        succeeds = True
+    elif delegate_target == "same_code_hash":
+        peer = pre.deploy_contract(r_code)
+        target = peer
+        extra_post[peer] = Account(code=r_code, storage={})
+        succeeds = True
+    elif delegate_target == "similar_code":
+        similar_code = r_code + Op.STOP
+        assert len(similar_code) == len(r_code) + 1
+        peer = pre.deploy_contract(similar_code)
+        target = peer
+        extra_post[peer] = Account(code=similar_code, storage={})
+        succeeds = False
+    else:
+        raise ValueError(f"Unknown delegate_target: {delegate_target}")
+
+    delegated_d = pre.fund_eoa(delegation=target)
+    extra_post[delegated_d] = Account(
+        code=Spec7702.delegation_designation(target), storage={}
+    )
 
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=r_contract,
-        data=word(delegated_to_r),
+        data=word(delegated_d),
     )
+    if succeeds:
+        bal: dict[Address, BalAccountExpectation | None] = {
+            r_contract: BalAccountExpectation(
+                code_changes=adoption(1, SSTORE_MARKER_A),
+            ),
+            template: BalAccountExpectation.empty(),
+        }
+        r_post = Account(
+            code=SSTORE_MARKER_A,
+            storage={RESULT_SLOT: 1, 1: 1},
+        )
+    else:
+        bal = {
+            r_contract: BalAccountExpectation(code_changes=[]),
+            template: None,
+        }
+        r_post = Account(code=r_code, storage={1: 0})
+
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
                 txs=[tx],
                 expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations={
-                        r_contract: BalAccountExpectation(
-                            code_changes=adoption(1, SSTORE_MARKER_A),
-                        ),
-                    }
+                    account_expectations=bal
                 ),
             )
         ],
-        post={
-            r_contract: Account(
-                code=SSTORE_MARKER_A,
-                storage={RESULT_SLOT: 1, 1: 1},
-            )
-        },
+        post={r_contract: r_post, **extra_post},
     )

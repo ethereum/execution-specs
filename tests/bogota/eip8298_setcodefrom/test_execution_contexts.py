@@ -15,6 +15,7 @@ from execution_testing import (
     BlockchainTestFiller,
     BlockException,
     Bytecode,
+    Bytes,
     Conditional,
     EIPChecklist,
     Fork,
@@ -24,12 +25,15 @@ from execution_testing import (
     Op,
     ParameterSet,
     StateTestFiller,
+    Storage,
     SystemCallPhase,
     Transaction,
+    TransactionReceipt,
     compute_create_address,
 )
 
 from ...cancun.eip4788_beacon_root.spec import Spec as BeaconSpec
+from ...prague.eip7702_set_code_tx.spec import Spec as Spec7702
 from .helpers import (
     ADOPT_FROM_CALLDATA,
     MARKER_A,
@@ -111,6 +115,91 @@ def test_call_opcodes(
     )
 
 
+@pytest.mark.parametrize(
+    "account_kind",
+    [
+        pytest.param("contract", id="contract"),
+        pytest.param("delegated_eoa", id="delegated-eoa"),
+    ],
+)
+@pytest.mark.parametrize(
+    "call_opcode",
+    [
+        pytest.param(Op.DELEGATECALL, id="DELEGATECALL"),
+        pytest.param(Op.CALLCODE, id="CALLCODE"),
+    ],
+)
+@pytest.mark.parametrize(
+    "module_reverts",
+    [
+        pytest.param(False, id="commits"),
+        pytest.param(True, id="module-reverts"),
+    ],
+)
+def test_delegatecall_reentry_call_self_adopts(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    account_kind: str,
+    call_opcode: Op,
+    module_reverts: bool,
+) -> None:
+    """
+    Verify an account delegating to a module (`DELEGATECALL`/`CALLCODE`) that
+    re-enters `ADDRESS` via `CALL` runs its own code in the re-entrant frame,
+    allowing `SETCODEFROM` to succeed, and that a revert in the module discards
+    that pending adoption.
+    """
+    template = pre.deploy_contract(SSTORE_MARKER_A)
+    module_code = (
+        Op.MSTORE(0, 1)
+        + Op.SSTORE(2, Op.CALL(address=Op.ADDRESS, args_size=32))
+        + (Op.REVERT(0, 0) if module_reverts else Op.STOP)
+    )
+    module = pre.deploy_contract(module_code)
+    entry_code = Conditional(
+        condition=Op.EQ(Op.CALLDATALOAD(0), 1),
+        if_true=Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template)) + Op.STOP,
+        if_false=Op.SSTORE(1, call_opcode(address=module)) + Op.STOP,
+    )
+
+    post: dict[Address, Account] = {}
+    initial_code: Bytecode | Bytes
+    if account_kind == "contract":
+        target = pre.deploy_contract(entry_code, storage={1: SENTINEL})
+        initial_code = entry_code
+    elif account_kind == "delegated_eoa":
+        delegate = pre.deploy_contract(entry_code)
+        target = pre.fund_eoa(
+            delegation=delegate,
+            storage=Storage({1: SENTINEL}),  # type: ignore[dict-item]
+        )
+        initial_code = Spec7702.delegation_designation(delegate)
+        post[delegate] = Account(code=entry_code, storage={})
+    else:
+        raise ValueError(f"unexpected account_kind: {account_kind}")
+
+    if module_reverts:
+        post[target] = Account(code=initial_code, storage={1: 0})
+        code_changes = []
+    else:
+        post[target] = Account(
+            code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1, 1: 1, 2: 1}
+        )
+        code_changes = adoption(1, SSTORE_MARKER_A)
+
+    state_test(
+        pre=pre,
+        post=post,
+        tx=Transaction(sender=pre.fund_eoa(), to=target),
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                target: BalAccountExpectation(code_changes=code_changes),
+                template: BalAccountExpectation.empty(),
+            }
+        ),
+    )
+
+
 STATIC = EIPChecklist.Opcode.Test.ExecutionContext.Staticcall
 
 
@@ -162,21 +251,30 @@ def test_static_halts(
     )
 
 
+@pytest.mark.parametrize(
+    "call_opcode",
+    [
+        pytest.param(Op.DELEGATECALL, id="DELEGATECALL"),
+        pytest.param(Op.CALLCODE, id="CALLCODE"),
+    ],
+)
 @EIPChecklist.Opcode.Test.ExecutionContext.Staticcall.SubCalls()
 def test_static_propagates_through_delegatecall(
     state_test: StateTestFiller,
     pre: Alloc,
+    call_opcode: Op,
 ) -> None:
-    """Verify a DELEGATECALL under STATICCALL still cannot adopt."""
+    """Verify DELEGATECALL or CALLCODE under STATICCALL still cannot adopt."""
     template = pre.deploy_contract(SSTORE_MARKER_A)
     lib = pre.deploy_contract(adopt_code())
     middle_code = (
         Op.CALLDATACOPY(0, 0, 32)
-        + Op.MSTORE(0, Op.DELEGATECALL(address=lib, args_size=32))
+        + Op.MSTORE(0, call_opcode(address=lib, args_size=32))
         + Op.RETURN(0, 32)
     )
     middle = pre.deploy_contract(middle_code)
-    # Slot 1 holds the inner DELEGATECALL result that `middle` returns.
+    # Slot 1 holds the inner DELEGATECALL/CALLCODE result that `middle`
+    # returns.
     driver = pre.deploy_contract(
         Op.SSTORE(
             RESULT_SLOT,
@@ -345,22 +443,46 @@ def test_initcode_self_inspection_create_opcodes(
 
 
 @pytest.mark.parametrize(
-    "payload", ["ef_prefixed", "over_max_code_size", "template_b_code"]
+    "creation_path,payload",
+    [
+        pytest.param(path, payload, id=f"{path_id}-{payload}")
+        for path, path_id in [
+            ("tx", "creation-tx"),
+            ("create", "CREATE"),
+            ("create2", "CREATE2"),
+        ]
+        for payload in [
+            "one_byte",
+            "ef_prefixed",
+            "over_max_code_size",
+            "template_b_code",
+            "adopted_template_bytes",
+        ]
+    ]
+    + [
+        pytest.param("create", "revert_control", id="CREATE-revert_control"),
+        pytest.param("create2", "revert_control", id="CREATE2-revert_control"),
+    ],
 )
-def test_initcode_return_data_ignored(
+def test_initcode_return_data_halts(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    creation_path: str,
     payload: str,
 ) -> None:
     """
-    Verify creation fails with an exceptional halt when initcode both
-    adopts code and returns non-empty data.
+    Verify creation fails with an exceptional halt (forfeiting the creation
+    frame's gas) when initcode both adopts code and returns non-empty data,
+    contrasted with a `REVERT` control on `CREATE`/`CREATE2` that refunds
+    unused gas.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     adopt = Op.SSTORE(0, Op.SETCODEFROM(template))
     initcode: Bytecode
-    if payload == "ef_prefixed":
+    if payload == "one_byte":
+        initcode = adopt + Op.RETURN(0, 1)
+    elif payload == "ef_prefixed":
         initcode = Initcode(
             initcode_prefix=adopt, deploy_code=b"\xef" + bytes(31)
         )
@@ -368,16 +490,152 @@ def test_initcode_return_data_ignored(
         initcode = adopt + Op.RETURN(0, fork.max_code_size() + 1)
     elif payload == "template_b_code":
         initcode = Initcode(initcode_prefix=adopt, deploy_code=SSTORE_MARKER_B)
+    elif payload == "adopted_template_bytes":
+        initcode = Initcode(initcode_prefix=adopt, deploy_code=SSTORE_MARKER_A)
+    elif payload == "revert_control":
+        initcode = adopt + Op.REVERT(0, 1)
     else:
         raise ValueError(f"unexpected payload: {payload}")
-    tx = Transaction(sender=pre.fund_eoa(), to=None, data=initcode)
+
+    if creation_path == "tx":
+        gas_limit = 500_000
+        tx = Transaction(
+            sender=pre.fund_eoa(),
+            to=None,
+            data=initcode,
+            gas_limit=gas_limit,
+            state_gas_reservoir=0,
+            expected_receipt=TransactionReceipt(cumulative_gas_used=gas_limit),
+        )
+        post: dict[Address, Account | None] = {
+            tx.created_contract: Account.NONEXISTENT
+        }
+    elif creation_path in ("create", "create2"):
+        create_opcode = Op.CREATE if creation_path == "create" else Op.CREATE2
+        is_revert = payload == "revert_control"
+        # Relies on the implicit test max gas limit being far larger than the
+        # initcode execution cost: an exceptional halt consumes all forwarded
+        # (63/64) gas, leaving < gas_before // 32 (slot 2 == 1), whereas a
+        # REVERT returns unused gas (slot 2 == 0 in the revert_control case).
+        factory = pre.deploy_contract(
+            Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+            + Op.TSTORE(0, Op.GAS)
+            + Op.TSTORE(1, create_opcode(offset=0, size=Op.CALLDATASIZE))
+            + Op.TSTORE(2, Op.GAS)
+            + Op.SSTORE(0, Op.TLOAD(1))
+            + Op.SSTORE(1, Op.RETURNDATASIZE)
+            + Op.SSTORE(2, Op.LT(Op.TLOAD(2), Op.DIV(Op.TLOAD(0), 32)))
+            + Op.STOP,
+            storage={0: SENTINEL, 1: SENTINEL, 2: SENTINEL},
+        )
+        created = compute_create_address(
+            address=factory,
+            nonce=1,
+            salt=0,
+            initcode=initcode,
+            opcode=create_opcode,
+        )
+        tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
+        post = {
+            factory: Account(
+                storage={
+                    0: 0,
+                    1: 1 if is_revert else 0,
+                    2: 0 if is_revert else 1,
+                },
+                nonce=2,
+            ),
+            created: Account.NONEXISTENT,
+        }
+    else:
+        raise ValueError(f"unexpected creation_path: {creation_path}")
+
     state_test(
         pre=pre,
-        post={tx.created_contract: Account.NONEXISTENT},
+        post=post,
         tx=tx,
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
                 template: BalAccountExpectation.empty(),
+            }
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "creation_path",
+    [
+        pytest.param("tx", id="creation-tx"),
+        pytest.param("create", id="CREATE"),
+        pytest.param("create2", id="CREATE2"),
+    ],
+)
+@pytest.mark.parametrize(
+    "offset",
+    [
+        pytest.param(0, id="offset-0"),
+        pytest.param(64, id="offset-64"),
+    ],
+)
+def test_initcode_empty_return_succeeds(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    creation_path: str,
+    offset: int,
+) -> None:
+    """
+    Verify initcode that adopts code and returns zero bytes succeeds for
+    both zero and non-zero return offsets across all creation paths.
+    """
+    template = pre.deploy_contract(SSTORE_MARKER_A)
+    initcode = (
+        Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template))
+        + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
+        + Op.RETURN(offset, 0)
+    )
+    created_post = Account(
+        code=SSTORE_MARKER_A,
+        nonce=1,
+        storage={RESULT_SLOT: 1, 1: Bytecode().keccak256()},
+    )
+    if creation_path == "tx":
+        tx = Transaction(sender=pre.fund_eoa(), to=None, data=initcode)
+        created = tx.created_contract
+        post: dict[Address, Account] = {created: created_post}
+    elif creation_path in ("create", "create2"):
+        create_opcode = Op.CREATE if creation_path == "create" else Op.CREATE2
+        factory = pre.deploy_contract(
+            Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+            + Op.SSTORE(0, create_opcode(offset=0, size=Op.CALLDATASIZE))
+            + Op.SSTORE(1, Op.RETURNDATASIZE)
+            + Op.STOP,
+            storage={0: SENTINEL, 1: SENTINEL},
+        )
+        created = compute_create_address(
+            address=factory,
+            nonce=1,
+            salt=0,
+            initcode=initcode,
+            opcode=create_opcode,
+        )
+        tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
+        post = {
+            factory: Account(storage={0: created, 1: 0}, nonce=2),
+            created: created_post,
+        }
+    else:
+        raise ValueError(f"unexpected creation_path: {creation_path}")
+
+    state_test(
+        pre=pre,
+        post=post,
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                template: BalAccountExpectation.empty(),
+                created: BalAccountExpectation(
+                    code_changes=adoption(1, SSTORE_MARKER_A)
+                ),
             }
         ),
     )
@@ -463,7 +721,7 @@ def test_initcode_self_as_source(
 
 @pytest.mark.parametrize("reentry", ["via_helper", "direct"])
 @EIPChecklist.Opcode.Test.ExecutionContext.Initcode.Reentry()
-def test_initcode_reentrant_call_sees_adopted_code(
+def test_initcode_reentrant_call_runs_no_code(
     state_test: StateTestFiller,
     pre: Alloc,
     reentry: str,
@@ -602,7 +860,7 @@ def test_delegated_eoa_adopts(
     )
 
 
-@pytest.mark.parametrize("context", ["delegatecall", "set_code"])
+@pytest.mark.parametrize("context", ["delegatecall", "callcode", "set_code"])
 def test_adopt_code_owner(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -610,14 +868,17 @@ def test_adopt_code_owner(
 ) -> None:
     """
     Verify EIP-7702 delegated code adopts its own delegate contract while
-    DELEGATECALL into different code halts exceptionally.
+    DELEGATECALL or CALLCODE into different code halts exceptionally.
     """
     shell = pre.deploy_contract(
         ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
     )
-    if context == "delegatecall":
+    if context in ("delegatecall", "callcode"):
+        call_opcode = (
+            Op.DELEGATECALL if context == "delegatecall" else Op.CALLCODE
+        )
         adopter_code = (
-            Op.SSTORE(1, call_with(shell, shell, call_opcode=Op.DELEGATECALL))
+            Op.SSTORE(1, call_with(shell, shell, call_opcode=call_opcode))
             + Op.STOP
         )
         adopter = pre.deploy_contract(
@@ -793,7 +1054,14 @@ def test_adoption_across_system_calls(
 @pytest.mark.pre_alloc_mutable
 @pytest.mark.with_all_system_contracts
 @pytest.mark.parametrize(
-    "context", ["call", "delegatecall_in", "delegatecall_out"]
+    "context",
+    [
+        "call",
+        "delegatecall_in",
+        "delegatecall_out",
+        "callcode_in",
+        "callcode_out",
+    ],
 )
 def test_system_contract_as_current_account(
     blockchain_test: BlockchainTestFiller,
@@ -814,14 +1082,19 @@ def test_system_contract_as_current_account(
         call_opcode = Op.CALL
         if_false = Op.SSTORE(0, 1) + adopt + Op.STOP
         storage = {}
-    elif context == "delegatecall_in":
-        call_opcode = Op.DELEGATECALL
+    elif context in ("delegatecall_in", "callcode_in"):
+        call_opcode = (
+            Op.DELEGATECALL if context == "delegatecall_in" else Op.CALLCODE
+        )
         if_false = Op.SSTORE(0, 1) + adopt + Op.STOP
         storage = {}
-    elif context == "delegatecall_out":
+    elif context in ("delegatecall_out", "callcode_out"):
         call_opcode = Op.CALL
+        out_opcode = (
+            Op.DELEGATECALL if context == "delegatecall_out" else Op.CALLCODE
+        )
         lib = pre.deploy_contract(adopt + Op.STOP)
-        if_false = Op.SSTORE(0, Op.DELEGATECALL(address=lib)) + Op.STOP
+        if_false = Op.SSTORE(0, out_opcode(address=lib)) + Op.STOP
         storage = {0: SENTINEL}
     else:
         raise ValueError(f"unexpected context: {context}")
@@ -832,14 +1105,15 @@ def test_system_contract_as_current_account(
         if_false=if_false,
     )
     pre.update_account(address, code=override, storage=storage)
-    # Slot 1, as under DELEGATECALL the override also writes slot 0 here.
+    # Slot 1, as under DELEGATECALL/CALLCODE the override also writes slot 0
+    # here.
     driver = pre.deploy_contract(
         Op.SSTORE(1, call_with(address, call_opcode=call_opcode)) + Op.STOP,
         storage={1: SENTINEL},
     )
-    # Under the own-code rule, DELEGATECALL into different code always halts
-    # before reading source; direct CALL halts only when the target is a
-    # protocol-called system contract.
+    # Under the own-code rule, DELEGATECALL or CALLCODE into different code
+    # always halts before reading source; direct CALL halts only when the
+    # target is a protocol-called system contract.
     halting = (
         context != "call"
         or fork.system_contract_call_phases()[address] != SystemCallPhase.NONE
@@ -851,13 +1125,13 @@ def test_system_contract_as_current_account(
             driver: Account(storage={1: 0}),
             address: Account(code=override, storage={}),
         }
-    elif context == "delegatecall_out":
+    elif context in ("delegatecall_out", "callcode_out"):
         adopter = None
         post = {
             driver: Account(storage={1: 1}),
             address: Account(code=override, storage={0: 0}),
         }
-    elif context == "delegatecall_in":
+    elif context in ("delegatecall_in", "callcode_in"):
         adopter = None
         post = {
             driver: Account(storage={1: 0}),

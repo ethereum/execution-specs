@@ -774,17 +774,15 @@ def commit_pending_code_hash(
     tx_state: TransactionState, address: Address
 ) -> None:
     """
-    Write and clear any pending `SETCODEFROM` code hash for `address`.
+    Write and clear the pending `SETCODEFROM` code hash for `address`.
 
-    Called when contract creation completes for `address`. If the pending
-    hash equals the account's current `code_hash`, nothing is written and
-    no BAL adoption entry is recorded.
+    Called when contract creation completes for `address`. Callers must only
+    invoke this when `address` is a newly created (empty-code) account with a
+    recorded pending code hash, so the adopted hash always differs from
+    `EMPTY_CODE_HASH`.
     """
-    pending = tx_state.pending_code_hashes.pop(address, None)
-    if pending is None:
-        return
-    if get_account(tx_state, address).code_hash != pending:
-        adopt_code(tx_state, address, pending)
+    pending = tx_state.pending_code_hashes.pop(address)
+    adopt_code(tx_state, address, pending)
 
 
 def commit_all_pending_code_hashes(tx_state: TransactionState) -> None:

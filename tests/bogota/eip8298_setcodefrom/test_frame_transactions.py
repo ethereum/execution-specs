@@ -15,6 +15,10 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
+    BalAccountExpectation,
+    Block,
+    BlockAccessListExpectation,
+    BlockchainTestFiller,
     Bytecode,
     Conditional,
     Frame,
@@ -33,6 +37,9 @@ from .helpers import (
     RESULT_SLOT,
     SENTINEL,
     SSTORE_MARKER_A,
+    SSTORE_MARKER_B,
+    adoption,
+    word,
 )
 from .spec import ref_spec_8298
 
@@ -118,44 +125,58 @@ def test_later_frame_runs_adopted_code(
 
 
 @pytest.mark.parametrize(
-    "batch_fails",
+    "atomic,later_frame_reverts",
     [
-        pytest.param(False, id="batch-succeeds"),
-        pytest.param(True, id="batch-fails"),
+        pytest.param(True, False, id="batch-succeeds"),
+        pytest.param(True, True, id="batch-fails"),
+        pytest.param(False, True, id="non-atomic-later-frame-reverts"),
     ],
 )
 def test_atomic_batch(
     state_test: StateTestFiller,
     pre: Alloc,
-    batch_fails: bool,
+    atomic: bool,
+    later_frame_reverts: bool,
 ) -> None:
     """
-    Verify an adoption in an atomic batch is kept when the batch
-    succeeds, and unrolled with the rest of the batch when a later frame
-    of the batch fails.
+    Verify frame-end adoption commitment under atomic and non-atomic frames:
+    - In an atomic batch, Frame 1's adoption is kept when Frame 2 succeeds
+      and unrolled when Frame 2 reverts.
+    - Outside an atomic batch, Frame 2 reverting discards Frame 2's pending
+      adoption while keeping Frame 1's committed adoption.
     """
-    template = pre.deploy_contract(SSTORE_MARKER_A)
-    sender_code = approve_then(adopt(template))
-    sender = pre.deploy_contract(sender_code, balance=10**18)
-    batch_end = pre.deploy_contract(
-        Op.REVERT(0, 0) if batch_fails else Op.STOP
+    v3 = pre.deploy_contract(SSTORE_MARKER_B)
+    v2_code = (
+        Op.POP(Op.SETCODEFROM(v3)) + Op.REVERT(0, 0)
+        if later_frame_reverts
+        else SSTORE_MARKER_A
     )
+    v2 = pre.deploy_contract(v2_code)
+    sender_code = approve_then(adopt(v2))
+    sender = pre.deploy_contract(sender_code, balance=10**18)
 
+    frame1_flags = (
+        Spec8141.ATOMIC_BATCH_FLAG if atomic else Spec8141.APPROVE_NONE
+    )
     tx = Transaction(
         sender=sender,
         nonce=1,
         frames=[
             Frame.verify(),
-            Frame.sender(flags=Spec8141.ATOMIC_BATCH_FLAG),
-            Frame.default(target=batch_end),
+            Frame.sender(flags=frame1_flags),
+            Frame.sender(),
         ],
     )
 
-    post_sender = (
-        Account(code=sender_code, storage={})
-        if batch_fails
-        else Account(code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1})
-    )
+    if not later_frame_reverts:
+        post_sender = Account(
+            code=v2_code, storage={RESULT_SLOT: 1, MARKER_SLOT: MARKER_A}
+        )
+    elif atomic:
+        post_sender = Account(code=sender_code, storage={})
+    else:
+        post_sender = Account(code=v2_code, storage={RESULT_SLOT: 1})
+
     state_test(pre=pre, post={sender: post_sender}, tx=tx)
 
 
@@ -210,3 +231,72 @@ def test_source_created_in_earlier_frame(
     )
 
     state_test(pre=pre, post=post, tx=tx)
+
+
+@pytest.mark.parametrize(
+    "frame2_restores_original",
+    [
+        pytest.param(False, id="frame2-adopts-new-code-single-bal"),
+        pytest.param(True, id="frame2-restores-original-empty-bal"),
+    ],
+)
+def test_frame2_adoption_and_bal(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    frame2_restores_original: bool,
+) -> None:
+    """
+    Verify frame-end commitment and BAL net effect when Frame 2 executes
+    freshly adopted code and adopts again:
+    - Frame 1 adopts `P`; Frame 2 runs `P` (passing the own-code check against
+      the freshly written hash) and adopts `Q` -> single BAL `adoption(1, Q)`.
+    - If `Q` has the same code hash as the original sender code -> empty BAL.
+    """
+    q_code = SSTORE_MARKER_B
+    q = pre.deploy_contract(q_code)
+
+    # `p_code` adopts calldata target (either `q` or `original_twin`).
+    p_code = Op.SSTORE(1, Op.SETCODEFROM(Op.CALLDATALOAD(0))) + Op.STOP
+    p = pre.deploy_contract(p_code)
+
+    sender_code = approve_then(adopt(p))
+    original_twin = pre.deploy_contract(sender_code)
+    sender = pre.deploy_contract(sender_code, balance=10**18)
+
+    frame2_target = original_twin if frame2_restores_original else q
+    final_code = sender_code if frame2_restores_original else q_code
+    expected_code_changes = (
+        [] if frame2_restores_original else adoption(1, q_code)
+    )
+
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[
+            Frame.verify(),
+            Frame.sender(),
+            Frame.sender(data=word(frame2_target)),
+        ],
+    )
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[tx],
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        sender: BalAccountExpectation(
+                            code_changes=expected_code_changes,
+                        ),
+                    }
+                ),
+            )
+        ],
+        post={
+            sender: Account(
+                code=final_code,
+                storage={RESULT_SLOT: 1, 1: 1},
+            )
+        },
+    )
