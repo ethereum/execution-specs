@@ -3553,6 +3553,102 @@ def test_bal_create_early_failure(
 
 @pytest.mark.with_all_create_opcodes
 @pytest.mark.parametrize(
+    "init_failure",
+    [
+        pytest.param(Op.REVERT(0, 0), id="revert"),
+        pytest.param(Op.INVALID, id="invalid_opcode"),
+        pytest.param(
+            Op.MSTORE8(0, 0xEF) + Op.RETURN(0, 1), id="invalid_code_prefix"
+        ),
+    ],
+)
+def test_bal_create_init_failure_keeps_factory_nonce(
+    pre: Alloc,
+    state_test: StateTestFiller,
+    create_opcode: Op,
+    init_failure: Bytecode,
+) -> None:
+    """
+    Test BAL with CREATE/CREATE2 whose init code fails while the factory
+    carries on.
+
+    The factory's nonce is incremented before the init code runs, so it
+    stays incremented when the creation is rolled back. The created
+    address keeps only the read of the slot its init code wrote.
+    """
+    alice = pre.fund_eoa()
+
+    init_code_bytes = bytes(Op.SSTORE(0x01, 0xCAFE) + init_failure)
+
+    factory_code = (
+        Op.MSTORE(0, Op.PUSH32(init_code_bytes))
+        + Op.SSTORE(
+            0x00,
+            create_opcode(
+                value=0,
+                offset=32 - len(init_code_bytes),
+                size=len(init_code_bytes),
+            ),
+        )
+        + Op.STOP
+    )
+    # The sentinel makes the zero that a failed creation returns a write.
+    factory = pre.deploy_contract(code=factory_code, storage={0x00: 0xDEAD})
+
+    created_address = compute_create_address(
+        address=factory,
+        nonce=1,
+        salt=0,
+        initcode=init_code_bytes,
+        opcode=create_opcode,
+    )
+
+    tx = Transaction(sender=alice, to=factory)
+
+    state_test(
+        pre=pre,
+        post={
+            alice: Account(nonce=1),
+            factory: Account(nonce=2, storage={0x00: 0}),
+            created_address: Account.NONEXISTENT,
+        },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                alice: BalAccountExpectation(
+                    nonce_changes=[
+                        BalNonceChange(block_access_index=1, post_nonce=1)
+                    ],
+                ),
+                factory: BalAccountExpectation(
+                    nonce_changes=[
+                        BalNonceChange(block_access_index=1, post_nonce=2)
+                    ],
+                    storage_changes=[
+                        BalStorageSlot(
+                            slot=0x00,
+                            slot_changes=[
+                                BalStorageChange(
+                                    block_access_index=1, post_value=0
+                                )
+                            ],
+                        )
+                    ],
+                ),
+                created_address: BalAccountExpectation(
+                    storage_reads=[0x01],
+                    storage_changes=[],
+                    balance_changes=[],
+                    nonce_changes=[],
+                    code_changes=[],
+                ),
+            }
+        ),
+    )
+
+
+@pytest.mark.with_all_create_opcodes
+@pytest.mark.parametrize(
     "factory_nonce",
     [
         pytest.param(Spec2681.max_nonce, id="nonce_at_max"),
