@@ -10,7 +10,7 @@ unless every claim holds, and each proof frame is charged its full
 execution budget.
 """
 
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import pytest
 from execution_testing import (
@@ -34,6 +34,7 @@ from execution_testing import (
     StateTestFiller,
     Transaction,
     TransactionException,
+    TransactionTestFiller,
 )
 from execution_testing.base_types import HexNumber
 
@@ -195,95 +196,93 @@ def expect_outcome(
 # --- Static constraints ----------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        pytest.param("valid", id="valid"),
-        pytest.param(
-            "after_verify_frame",
-            id="after_verify_frame",
-            marks=pytest.mark.exception_test,
-        ),
-        pytest.param(
-            "after_sender_frame",
-            id="after_sender_frame",
-            marks=pytest.mark.exception_test,
-        ),
-        pytest.param(
-            "between_proofs_and_default",
-            id="behind_a_default",
-            marks=pytest.mark.exception_test,
-        ),
-        pytest.param(
-            "approve_payment_flag",
-            id="approve_payment_flag",
-            marks=pytest.mark.exception_test,
-        ),
-        pytest.param(
-            "approve_execution_flag",
-            id="approve_execution_flag",
-            marks=pytest.mark.exception_test,
-        ),
-        pytest.param(
-            "atomic_batch_flag",
-            id="atomic_batch_flag",
-            marks=pytest.mark.exception_test,
-        ),
-        pytest.param(
-            "state_gas", id="state_gas", marks=pytest.mark.exception_test
-        ),
-        pytest.param("value", id="value", marks=pytest.mark.exception_test),
-        pytest.param(
-            "empty_data", id="empty_data", marks=pytest.mark.exception_test
-        ),
-        pytest.param(
-            "data_63_bytes",
-            id="data_63_bytes",
-            marks=pytest.mark.exception_test,
-        ),
-        pytest.param("data_64_bytes", id="data_64_bytes"),
-        pytest.param(
-            "zero_key", id="zero_key", marks=pytest.mark.exception_test
-        ),
-        pytest.param(
-            "commit_over_sig_hash",
-            id="commit_over_sig_hash",
-            marks=pytest.mark.exception_test,
-        ),
-        pytest.param("commit_explicit_msg", id="commit_explicit_msg"),
-        pytest.param("read_over_sig_hash", id="read_over_sig_hash"),
-        pytest.param("commit_and_read", id="commit_and_read"),
-        pytest.param(
-            "commit_flag_on_verify",
-            id="commit_flag_on_verify",
-            marks=pytest.mark.exception_test,
-        ),
-        pytest.param(
-            "read_flag_on_verify",
-            id="read_flag_on_verify",
-            marks=pytest.mark.exception_test,
-        ),
-        pytest.param(
-            "read_flag_on_sender",
-            id="read_flag_on_sender",
-            marks=pytest.mark.exception_test,
-        ),
-        pytest.param(
-            "commit_flag_on_default",
-            id="commit_flag_on_default",
-            marks=pytest.mark.exception_test,
-        ),
-    ],
-)
-def test_proof_frame_static_constraints(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    case: str,
-) -> None:
+STATIC_CONSTRAINT_CASES = [
+    pytest.param("valid", id="valid"),
+    pytest.param(
+        "after_verify_frame",
+        id="after_verify_frame",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "after_sender_frame",
+        id="after_sender_frame",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "between_proofs_and_default",
+        id="behind_a_default",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "approve_payment_flag",
+        id="approve_payment_flag",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "approve_execution_flag",
+        id="approve_execution_flag",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "atomic_batch_flag",
+        id="atomic_batch_flag",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "state_gas", id="state_gas", marks=pytest.mark.exception_test
+    ),
+    pytest.param("value", id="value", marks=pytest.mark.exception_test),
+    pytest.param(
+        "empty_data", id="empty_data", marks=pytest.mark.exception_test
+    ),
+    pytest.param(
+        "data_63_bytes",
+        id="data_63_bytes",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param("data_64_bytes", id="data_64_bytes"),
+    pytest.param("zero_key", id="zero_key", marks=pytest.mark.exception_test),
+    pytest.param(
+        "commit_over_sig_hash",
+        id="commit_over_sig_hash",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param("commit_explicit_msg", id="commit_explicit_msg"),
+    pytest.param("read_over_sig_hash", id="read_over_sig_hash"),
+    pytest.param("commit_and_read", id="commit_and_read"),
+    pytest.param(
+        "commit_flag_on_verify",
+        id="commit_flag_on_verify",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "read_flag_on_verify",
+        id="read_flag_on_verify",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "read_flag_on_sender",
+        id="read_flag_on_sender",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "commit_flag_on_default",
+        id="commit_flag_on_default",
+        marks=pytest.mark.exception_test,
+    ),
+]
+"""
+Cases of the static constraints on proof frames and on the proof flags of
+other frames, each invalid one marked as an exception test.
+"""
+
+
+def static_constraint_tx(
+    pre: Alloc, case: str
+) -> Tuple[EOA, Address, Transaction]:
     """
-    Check each static constraint on proof frames, and on the proof flags
-    of other frames, with a valid counterpart where one exists.
+    Return the sender, the body frame's target and the transaction of a
+    static constraint case.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
@@ -368,7 +367,22 @@ def test_proof_frame_static_constraints(
         frames = [Frame.proof(sender), proof, verify, body_frame]
 
     tx = Transaction(sender=sender, frames=frames, error=error)
-    if error is None:
+    return sender, target, tx
+
+
+@pytest.mark.parametrize("case", STATIC_CONSTRAINT_CASES)
+def test_proof_frame_static_constraints(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    case: str,
+) -> None:
+    """
+    Check each static constraint on proof frames, and on the proof flags
+    of other frames, with a valid counterpart where one exists.
+    """
+    sender, target, tx = static_constraint_tx(pre, case)
+    if tx.error is None:
         expect_outcome(state_test, pre, fork, sender, target, tx, True)
         return
     tx = tx.resolve_frames(fork)
@@ -380,6 +394,21 @@ def test_proof_frame_static_constraints(
             target: Account(storage={}),
         },
     )
+
+
+@pytest.mark.parametrize("case", STATIC_CONSTRAINT_CASES)
+def test_proof_frame_static_constraints_transaction(
+    transaction_test: TransactionTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    case: str,
+) -> None:
+    """
+    Assert the static constraints of `test_proof_frame_static_constraints`
+    on the transaction itself rather than on a block containing it.
+    """
+    _, _, tx = static_constraint_tx(pre, case)
+    transaction_test(pre=pre, tx=tx.resolve_frames(fork))
 
 
 @pytest.mark.parametrize("proof_count", [2, 4])
