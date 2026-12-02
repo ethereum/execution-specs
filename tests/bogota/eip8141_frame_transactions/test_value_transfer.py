@@ -188,13 +188,16 @@ def test_value_transfer_exceeding_balance_to_precompile_delegate(
     """
     recipient = pre.fund_eoa(amount=1, delegation=Address(precompile))
     tx, post = transfer_exceeding_balance(pre, fork, recipient)
-    bal_accounts: Dict[Address, BalAccountExpectation | None] = {
-        recipient: BalAccountExpectation.empty(),
-    }
     # The transaction's proof frames call the secp256k1 verifier, so only
     # the other precompiles can show a read by their absence.
-    if Address(precompile) != Spec.SECP256K1_VERIFIER:
-        bal_accounts[Address(precompile)] = None
+    bal_accounts: Dict[Address, BalAccountExpectation | None] = {
+        recipient: BalAccountExpectation.empty(),
+        Address(precompile): (
+            BalAccountExpectation.empty()
+            if Address(precompile) == Spec.SECP256K1_VERIFIER
+            else None
+        ),
+    }
     state_test(
         pre=pre,
         tx=tx,
