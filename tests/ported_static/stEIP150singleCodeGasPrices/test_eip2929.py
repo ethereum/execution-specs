@@ -300,11 +300,7 @@ def test_eip2929(
         storage={ACCESSED_SLOT: ACCESSED_SLOT_ORIGINAL_VALUE},
     )
 
-    tx = Transaction(
-        sender=sender,
-        to=gas_meter,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=sender, to=gas_meter)
 
     post = {gas_meter: Account(storage=expected_storage)}
 

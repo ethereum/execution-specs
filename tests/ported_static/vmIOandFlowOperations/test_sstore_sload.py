@@ -24,13 +24,11 @@ from execution_testing import (
     Account,
     Alloc,
     Bytecode,
-    Fork,
+    Operands,
     StateTestFiller,
     Transaction,
 )
 from execution_testing.vm import Op
-
-from tests.ported_static.helpers import Operands
 
 REFERENCE_SPEC_GIT_PATH = "N/A"
 REFERENCE_SPEC_VERSION = "N/A"
@@ -89,13 +87,7 @@ class Copy(NamedTuple):
         return self.dest
 
 
-@pytest.fixture
-def operands(operand_source: Operands.Source) -> Operands:
-    """Return the operand supplier for the parametrized source."""
-    return Operands(operand_source)
-
-
-@pytest.mark.parametrize("operand_source", list(Operands.Source), ids=str)
+@pytest.mark.with_all_operands
 @pytest.mark.parametrize(
     "steps",
     [
@@ -145,7 +137,6 @@ def operands(operand_source: Operands.Source) -> Operands:
 def test_sstore_sload(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     steps: list[Store | Copy],
     operands: Operands,
 ) -> None:
@@ -164,8 +155,7 @@ def test_sstore_sload(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
     )
     post = {contract: Account(storage=storage)}
     state_test(pre=pre, post=post, tx=tx)

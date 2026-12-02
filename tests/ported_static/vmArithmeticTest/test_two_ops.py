@@ -174,10 +174,6 @@ def test_two_ops(
     contract = pre.deploy_contract(
         code=code, storage=dict.fromkeys(storage.keys(), SENTINEL)
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract)
     post = {contract: Account(storage=storage)}
     state_test(pre=pre, post=post, tx=tx)

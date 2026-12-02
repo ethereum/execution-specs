@@ -119,12 +119,7 @@ def test_raw_create_gas(
     # The new account's state gas must come out of the measured frame,
     # not out of a reservoir (EIP-8037). The failing creation is held to
     # the same rule, so a state charge there would be measured too.
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=creator,
-        protected=fork.supports_protected_txs(),
-        state_gas_reservoir=0,
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=creator, state_gas_reservoir=0)
 
     created = compute_create_address(
         address=creator,

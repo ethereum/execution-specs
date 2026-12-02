@@ -28,7 +28,6 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
-    Fork,
     Hash,
     StateTestFiller,
     Transaction,
@@ -84,7 +83,6 @@ def neg(value: int) -> int:
 def test_and(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -99,7 +97,6 @@ def test_and(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -126,7 +123,6 @@ def test_and(
 def test_byte(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     index: int,
     value: int,
     expected: int,
@@ -141,7 +137,6 @@ def test_byte(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(index) + Hash(value),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -161,7 +156,6 @@ def test_byte(
 def test_eq(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -176,7 +170,6 @@ def test_eq(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -197,7 +190,6 @@ def test_eq(
 def test_gt(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -212,7 +204,6 @@ def test_gt(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -232,7 +223,6 @@ def test_gt(
 def test_iszero(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     expected: int,
 ) -> None:
@@ -241,12 +231,7 @@ def test_iszero(
         code=Op.SSTORE(0, Op.ISZERO(Op.CALLDATALOAD(0))) + Op.STOP,
         storage={0: SENTINEL},
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        data=Hash(a),
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract, data=Hash(a))
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
 
@@ -266,7 +251,6 @@ def test_iszero(
 def test_lt(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -281,7 +265,6 @@ def test_lt(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -303,7 +286,6 @@ def test_lt(
 def test_not(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     expected: int,
 ) -> None:
@@ -312,12 +294,7 @@ def test_not(
         code=Op.SSTORE(0, Op.NOT(Op.CALLDATALOAD(0))) + Op.STOP,
         storage={0: SENTINEL},
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        data=Hash(a),
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract, data=Hash(a))
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
 
@@ -341,7 +318,6 @@ def test_not(
 def test_or(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -356,7 +332,6 @@ def test_or(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -377,7 +352,6 @@ def test_or(
 def test_sgt(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -392,7 +366,6 @@ def test_sgt(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -413,7 +386,6 @@ def test_sgt(
 def test_slt(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -428,7 +400,6 @@ def test_slt(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -466,7 +437,6 @@ def test_slt(
 def test_xor(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -481,7 +451,6 @@ def test_xor(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)

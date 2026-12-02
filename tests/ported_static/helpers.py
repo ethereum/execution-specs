@@ -1,43 +1,5 @@
 """Helpers shared by the ported static tests."""
 
-from enum import StrEnum
-
-from execution_testing import Bytecode, Bytes, Hash
-from execution_testing.vm import Op
-
-
-class Operands:
-    """
-    Supply operands as PUSH immediates or as successive calldata words.
-
-    Build the code through an instance, then send `calldata` with the
-    transaction. With `Operands.Source.PUSH` each value is pushed as an
-    immediate and the calldata stays empty. With `Operands.Source.CALLDATA`
-    each value is appended to the calldata as a 32-byte word and read back
-    with a `CALLDATALOAD`, in the order the values are requested.
-    """
-
-    class Source(StrEnum):
-        """How operands reach the stack."""
-
-        PUSH = "push"
-        CALLDATA = "calldata"
-
-    def __init__(self, source: Source) -> None:
-        """Start with empty calldata."""
-        self.source = source
-        self.calldata = Bytes()
-
-    def __call__(self, value: int) -> int | Bytecode:
-        """Return `value` itself, or a load of it from fresh calldata."""
-        if self.source == Operands.Source.PUSH:
-            return value
-        if self.source == Operands.Source.CALLDATA:
-            offset = len(self.calldata)
-            self.calldata = Bytes(self.calldata + Hash(value))
-            return Op.CALLDATALOAD(offset)
-        raise ValueError(f"Unknown operand source: {self.source}")
-
 
 class Memory:
     """Byte-level model of EVM memory, grown in 32-byte words."""

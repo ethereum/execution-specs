@@ -139,12 +139,7 @@ def test_eip2929_oog(
     # out of a reservoir (EIP-8037). The other accesses have no state gas,
     # so they leave the reservoir unset and keep their frame variants.
     reservoir = {"state_gas_reservoir": 0} if opcode == Op.SSTORE else {}
-    tx = Transaction(
-        sender=sender,
-        to=caller,
-        protected=fork.supports_protected_txs(),
-        **reservoir,
-    )
+    tx = Transaction(sender=sender, to=caller, **reservoir)
 
     post = {caller: Account(storage={RESULT_SLOT: 0 if starved else 1})}
     if opcode == Op.SSTORE:

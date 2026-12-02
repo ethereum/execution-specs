@@ -29,7 +29,6 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
-    Fork,
     Hash,
     StateTestFiller,
     Transaction,
@@ -68,7 +67,6 @@ def neg(value: int) -> int:
 def test_add(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -83,7 +81,6 @@ def test_add(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -112,7 +109,6 @@ def test_add(
 def test_addmod(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     n: int,
@@ -133,7 +129,6 @@ def test_addmod(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b) + Hash(n),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -168,7 +163,6 @@ def test_addmod(
 def test_div(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -183,7 +177,6 @@ def test_div(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -216,7 +209,6 @@ def test_div(
 def test_exp(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     base: int,
     exponent: int,
     expected: int,
@@ -231,7 +223,6 @@ def test_exp(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(base) + Hash(exponent),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -259,7 +250,6 @@ def test_exp(
 def test_mod(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -274,7 +264,6 @@ def test_mod(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -310,7 +299,6 @@ def test_mod(
 def test_mul(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -325,7 +313,6 @@ def test_mul(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -355,7 +342,6 @@ def test_mul(
 def test_mulmod(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     n: int,
@@ -376,7 +362,6 @@ def test_mulmod(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b) + Hash(n),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -398,7 +383,6 @@ def test_mulmod(
 def test_not(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     expected: int,
 ) -> None:
@@ -407,12 +391,7 @@ def test_not(
         code=Op.SSTORE(0, Op.NOT(Op.CALLDATALOAD(0))) + Op.STOP,
         storage={0: SENTINEL},
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        data=Hash(a),
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract, data=Hash(a))
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
 
@@ -442,7 +421,6 @@ def test_not(
 def test_sdiv(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -457,7 +435,6 @@ def test_sdiv(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -501,7 +478,6 @@ def test_sdiv(
 def test_signextend(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     byte_index: int,
     value: int,
     expected: int,
@@ -518,7 +494,6 @@ def test_signextend(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(byte_index) + Hash(value),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -546,7 +521,6 @@ def test_signextend(
 def test_smod(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -561,7 +535,6 @@ def test_smod(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -583,7 +556,6 @@ def test_smod(
 def test_sub(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     a: int,
     b: int,
     expected: int,
@@ -598,7 +570,6 @@ def test_sub(
         sender=pre.fund_eoa(),
         to=contract,
         data=Hash(a) + Hash(b),
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)
@@ -610,17 +581,12 @@ def test_sub(
 def test_mul_stack_underflow(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
 ) -> None:
     """Revert a storage write when MUL underflows the stack."""
     contract = pre.deploy_contract(
         code=Op.SSTORE(0, 1) + Op.PUSH1[1] + Op.MUL + Op.STOP,
         storage={0: SENTINEL},
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract)
     post = {contract: Account(storage={0: SENTINEL})}
     state_test(pre=pre, post=post, tx=tx)

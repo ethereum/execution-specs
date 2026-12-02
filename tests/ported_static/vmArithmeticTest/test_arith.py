@@ -20,13 +20,11 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
-    Fork,
+    Operands,
     StateTestFiller,
     Transaction,
 )
 from execution_testing.vm import Op
-
-from tests.ported_static.helpers import Operands
 
 REFERENCE_SPEC_GIT_PATH = "N/A"
 REFERENCE_SPEC_VERSION = "N/A"
@@ -36,7 +34,7 @@ pytestmark = [
         ["state_tests/VMTests/vmArithmeticTest/arithFiller.yml"],
     ),
     pytest.mark.valid_from("Frontier"),
-    pytest.mark.parametrize("operand_source", list(Operands.Source), ids=str),
+    pytest.mark.with_all_operands,
 ]
 
 POWER_SLOT = 0
@@ -44,16 +42,9 @@ CHAIN_SLOT = 1
 WORD_MODULUS = 2**256
 
 
-@pytest.fixture
-def operands(operand_source: Operands.Source) -> Operands:
-    """Return the operand supplier for the parametrized source."""
-    return Operands(operand_source)
-
-
 def test_arith(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     operands: Operands,
 ) -> None:
     """Store the end of an arithmetic chain and a power of 17."""
@@ -87,8 +78,7 @@ def test_arith(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
     )
     post = {
         contract: Account(

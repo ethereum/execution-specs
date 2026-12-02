@@ -25,13 +25,11 @@ from execution_testing import (
     Account,
     Alloc,
     Bytecode,
-    Fork,
+    Operands,
     StateTestFiller,
     Transaction,
 )
 from execution_testing.vm import Op
-
-from tests.ported_static.helpers import Operands
 
 REFERENCE_SPEC_GIT_PATH = "N/A"
 REFERENCE_SPEC_VERSION = "N/A"
@@ -45,7 +43,7 @@ pytestmark = [
         ],
     ),
     pytest.mark.valid_from("Frontier"),
-    pytest.mark.parametrize("operand_source", list(Operands.Source), ids=str),
+    pytest.mark.with_all_operands,
 ]
 
 WORD_MODULUS = 2**256
@@ -55,12 +53,6 @@ EXPONENTS = range(34)
 # `test_exp_power2` raises 2 to `2**m + offset` for each of these `m`.
 POWER2_LOGS = range(1, 9)
 BASES = [255, 256, 257]
-
-
-@pytest.fixture
-def operands(operand_source: Operands.Source) -> Operands:
-    """Return the operand supplier for the parametrized source."""
-    return Operands(operand_source)
 
 
 @pytest.mark.parametrize(
@@ -74,7 +66,6 @@ def operands(operand_source: Operands.Source) -> Operands:
 def test_exp_power2(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     exponent_offset: int,
     operands: Operands,
 ) -> None:
@@ -93,8 +84,7 @@ def test_exp_power2(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
     )
     post = {contract: Account(storage=expected)}
     state_test(pre=pre, post=post, tx=tx)
@@ -104,7 +94,6 @@ def test_exp_power2(
 def test_exp_power256(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     base: int,
     operands: Operands,
 ) -> None:
@@ -122,8 +111,7 @@ def test_exp_power256(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
     )
     post = {contract: Account(storage=expected)}
     state_test(pre=pre, post=post, tx=tx)
@@ -136,7 +124,6 @@ def test_exp_power256(
 def test_exp_power256_of256(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     base: int,
     exponent_base: int,
     operands: Operands,
@@ -158,8 +145,7 @@ def test_exp_power256_of256(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
     )
     post = {contract: Account(storage=expected)}
     state_test(pre=pre, post=post, tx=tx)

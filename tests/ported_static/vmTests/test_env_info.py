@@ -126,7 +126,6 @@ def test_env_opcode(
         data=Hash(callee, left_padding=True),
         value=TX_VALUE,
         gas_price=GAS_PRICE,
-        protected=fork.supports_protected_txs(),
     )
 
     # CALLCODE and DELEGATECALL run the callee's code as the caller, and
@@ -190,7 +189,6 @@ def test_codecopy_own_code(
         data=Hash(callee, left_padding=True),
         value=TX_VALUE,
         gas_price=GAS_PRICE,
-        protected=fork.supports_protected_txs(),
     )
 
     # Bytes past the end of the code copy as zeros.

@@ -61,10 +61,6 @@ def test_block_info(
     contract = pre.deploy_contract(
         code=Op.SSTORE(0, opcode) + Op.STOP, storage={0: SENTINEL}
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract)
     post = {contract: Account(storage={0: getattr(env, field)})}
     state_test(env=env, pre=pre, post=post, tx=tx)

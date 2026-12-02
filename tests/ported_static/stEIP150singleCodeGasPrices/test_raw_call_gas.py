@@ -177,20 +177,14 @@ def test_raw_call_gas(
         ),
     )
 
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=entry,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=entry)
 
     # A value-bearing call hands the callee a stipend on top of the ask.
     stipend = fork.call_value_stipend() if value_transfer else 0
     available = CALLER_GAS - call.gas_cost(fork)
     # EIP-150 forwards at most all but one 64th of what is left after the
     # call's own cost. Before it, the ask is charged in full up front.
-    forwardable = (
-        available - available // 64 if fork.is_eip_enabled(150) else available
-    )
+    forwardable = fork.max_call_gas_forwarded(available)
     assert ASKS["below_available"] < forwardable < ASKS["above_available"]
 
     entry_storage: dict[int, int]

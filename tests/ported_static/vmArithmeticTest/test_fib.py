@@ -19,7 +19,6 @@ from execution_testing import (
     Account,
     Alloc,
     Bytecode,
-    Fork,
     StateTestFiller,
     Transaction,
 )
@@ -42,7 +41,6 @@ LAST_INDEX = 10
 def test_fib(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
 ) -> None:
     """Store each Fibonacci number as the sum of the two before it."""
     fibonacci = list(FIRST_FIBONACCI_NUMBERS)
@@ -55,10 +53,6 @@ def test_fib(
     contract = pre.deploy_contract(
         code=code, storage=dict(enumerate(FIRST_FIBONACCI_NUMBERS))
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract)
     post = {contract: Account(storage=dict(enumerate(fibonacci)))}
     state_test(pre=pre, post=post, tx=tx)

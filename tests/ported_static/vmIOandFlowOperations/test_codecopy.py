@@ -15,7 +15,6 @@ from execution_testing import (
     StateTestFiller,
     Transaction,
 )
-from execution_testing.forks import Fork
 from execution_testing.vm import Op
 
 REFERENCE_SPEC_GIT_PATH = "N/A"
@@ -57,7 +56,6 @@ def code_words(code: Bytecode, count: int) -> dict[int, int]:
 def test_codecopy(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     case: str,
 ) -> None:
     """Copy the contract's code to memory and store it word by word."""
@@ -116,11 +114,7 @@ def test_codecopy(
 
     pre_storage: dict = dict.fromkeys(range(words), SENTINEL)
     contract = pre.deploy_contract(code=code, storage=pre_storage)
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract)
     if case == "codecopy_infbuff":
         storage = pre_storage
     else:

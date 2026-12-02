@@ -159,11 +159,7 @@ def test_gas_cost_memory(
         + Op.STOP,
     )
 
-    tx = Transaction(
-        sender=sender,
-        to=gas_meter,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=sender, to=gas_meter)
 
     post = {gas_meter: Account(storage={0: measured.gas_cost(fork)})}
 

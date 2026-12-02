@@ -22,7 +22,6 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
-    Fork,
     StateTestFiller,
     Transaction,
 )
@@ -67,7 +66,6 @@ SKIPPED_SLOT = 1
 def test_pop(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     stack_depth: int,
     pops: int,
 ) -> None:
@@ -85,11 +83,7 @@ def test_pop(
         code=code,
         storage=dict.fromkeys(range(DONE_SLOT + 1), SENTINEL),
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract)
 
     storage = dict.fromkeys(range(STORED_ITEMS), SENTINEL)
     for slot in range(stored):
@@ -107,7 +101,6 @@ def test_pop(
 def test_pop_underflow(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     stack_depth: int,
 ) -> None:
     """Revert the frame when POP runs on a stack it has emptied."""
@@ -122,11 +115,7 @@ def test_pop_underflow(
     contract = pre.deploy_contract(
         code=code, storage={WRITTEN_SLOT: SENTINEL, SKIPPED_SLOT: SENTINEL}
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract)
 
     # The underflow reverts the write before it and skips the one after.
     storage = {WRITTEN_SLOT: SENTINEL, SKIPPED_SLOT: SENTINEL}

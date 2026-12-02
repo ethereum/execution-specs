@@ -29,8 +29,8 @@ from execution_testing import (
     Account,
     Alloc,
     Bytecode,
-    Fork,
     Hash,
+    Operands,
     StateTestFiller,
     Transaction,
     TransactionLog,
@@ -38,7 +38,7 @@ from execution_testing import (
 )
 from execution_testing.vm import Op, Opcode
 
-from tests.ported_static.helpers import Memory, Operands
+from tests.ported_static.helpers import Memory
 
 REFERENCE_SPEC_GIT_PATH = "N/A"
 REFERENCE_SPEC_VERSION = "N/A"
@@ -54,7 +54,7 @@ pytestmark = [
         ],
     ),
     pytest.mark.valid_from("Frontier"),
-    pytest.mark.parametrize("operand_source", list(Operands.Source), ids=str),
+    pytest.mark.with_all_operands,
 ]
 
 LOG_OPCODES: list[Opcode] = [Op.LOG0, Op.LOG1, Op.LOG2, Op.LOG3, Op.LOG4]
@@ -80,12 +80,6 @@ def opcode_id(opcode: Opcode) -> str:
 def topic_count(log_op: Opcode) -> int:
     """Return how many topics `log_op` takes after its offset and size."""
     return log_op.popped_stack_items - 2
-
-
-@pytest.fixture
-def operands(operand_source: Operands.Source) -> Operands:
-    """Return the operand supplier for the parametrized source."""
-    return Operands(operand_source)
 
 
 @pytest.fixture
@@ -115,7 +109,6 @@ def memory() -> Memory:
 def test_log_data(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     log_op: Opcode,
     offset: int,
     size: int,
@@ -150,8 +143,7 @@ def test_log_data(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
         expected_receipt=TransactionReceipt(logs=[log]),
     )
     post = {contract: Account(storage={DONE_SLOT: DONE})}
@@ -169,7 +161,6 @@ def test_log_data(
 def test_log_memory_out_of_gas(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     log_op: Opcode,
     offset: int,
     size: int,
@@ -192,8 +183,7 @@ def test_log_memory_out_of_gas(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
         expected_receipt=TransactionReceipt(logs=[]),
     )
     post = {contract: Account(storage={DONE_SLOT: SENTINEL})}
@@ -205,7 +195,6 @@ def test_log_memory_out_of_gas(
 def test_log_topics(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     log_op: Opcode,
     topic_kind: str,
     operands: Operands,
@@ -247,8 +236,7 @@ def test_log_topics(
     tx = Transaction(
         sender=sender,
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
         expected_receipt=TransactionReceipt(logs=[log]),
     )
     post = {contract: Account(storage={DONE_SLOT: DONE})}
@@ -259,7 +247,6 @@ def test_log_topics(
 def test_log_twice(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     log_op: Opcode,
     operands: Operands,
     memory: Memory,
@@ -289,8 +276,7 @@ def test_log_twice(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
         expected_receipt=TransactionReceipt(logs=logs),
     )
     post = {contract: Account(storage={DONE_SLOT: DONE})}

@@ -131,11 +131,7 @@ def test_loop_stacklimit(
         storage={SUCCESS_SLOT: SENTINEL, COUNTER_SLOT: SENTINEL},
         balance=iterations,
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=caller,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=caller)
 
     # A failed call returns nothing, leaving the return buffer empty.
     storage = {SUCCESS_SLOT: 1, COUNTER_SLOT: iterations}

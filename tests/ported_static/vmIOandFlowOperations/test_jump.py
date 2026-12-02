@@ -260,12 +260,7 @@ def test_jump_destination(
     data = Bytes()
     if target_source == TargetSource.CALLDATA:
         data = Bytes(Hash(target) + Hash(jump_kind.condition))
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        data=data,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract, data=data)
 
     storage: dict[int, int] = {RESULT_SLOT: SENTINEL}
     if not jump_kind.taken:
@@ -449,11 +444,7 @@ def test_loops_conditionals(
         code=control_flow_code(flow, condition),
         storage={RESULT_SLOT: SENTINEL},
     )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract)
     post = {contract: Account(storage=control_flow_storage(flow, condition))}
     state_test(pre=pre, post=post, tx=tx)
 
@@ -480,7 +471,6 @@ def test_endless_loop(
         sender=pre.fund_eoa(),
         to=contract,
         gas_limit=fork.transaction_intrinsic_cost_calculator()() + 100_000,
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={RESULT_SLOT: SENTINEL})}
     state_test(pre=pre, post=post, tx=tx)
@@ -542,12 +532,7 @@ def test_jump_to_push(
         data = Bytes(Hash(dest))
         if jump_kind != JumpKind.JUMP:
             data = Bytes(data + Hash(jump_kind.condition))
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        data=data,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract, data=data)
     expected = 1 if target == PushDataTarget.AFTER_DATA else SENTINEL
     post = {contract: Account(storage={RESULT_SLOT: expected})}
     state_test(pre=pre, post=post, tx=tx)

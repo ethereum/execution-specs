@@ -58,12 +58,7 @@ def test_gas(
     )
     intrinsic_gas = fork.transaction_intrinsic_cost_calculator()()
     gas_limit = intrinsic_gas + EXECUTION_GAS
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        gas_limit=gas_limit,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract, gas_limit=gas_limit)
     expected = EXECUTION_GAS - (prefix + Op.GAS).gas_cost(fork)
     post = {contract: Account(storage={0: expected})}
     state_test(pre=pre, post=post, tx=tx)

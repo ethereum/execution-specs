@@ -27,12 +27,13 @@ from execution_testing import (
     Environment,
     Fork,
     Op,
+    Operands,
     StateTestFiller,
     Transaction,
     keccak256,
 )
 
-from tests.ported_static.helpers import Memory, Operands
+from tests.ported_static.helpers import Memory
 
 REFERENCE_SPEC_GIT_PATH = "N/A"
 REFERENCE_SPEC_VERSION = "N/A"
@@ -42,7 +43,7 @@ pytestmark = [
         ["state_tests/VMTests/vmTests/sha3Filler.yml"],
     ),
     pytest.mark.valid_from("Frontier"),
-    pytest.mark.parametrize("operand_source", list(Operands.Source), ids=str),
+    pytest.mark.with_all_operands,
 ]
 
 RESULT_SLOT = 0
@@ -55,12 +56,6 @@ PATTERN_WORDS = 0x41
 def pattern_word(index: int) -> int:
     """Return the distinct value stored in memory word `index`."""
     return int.from_bytes(keccak256(index.to_bytes(32, "big")))
-
-
-@pytest.fixture
-def operands(operand_source: Operands.Source) -> Operands:
-    """Return the operand supplier for the parametrized source."""
-    return Operands(operand_source)
 
 
 @pytest.fixture
@@ -124,8 +119,7 @@ def test_sha3(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
     )
     expected = keccak256(memory.read(offset, size))
     post = {contract: Account(storage={RESULT_SLOT: expected})}
@@ -163,8 +157,7 @@ def test_sha3_out_of_gas(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
     )
     # No transaction gets more gas than the block's gas limit.
     assert sha3.gas_cost(fork) > Environment().gas_limit

@@ -104,11 +104,7 @@ def test_pc(
     if kind == CodeBeforePc.MAX_CODE_SIZE:
         assert len(code) == fork.max_code_size()
     contract = pre.deploy_contract(code=code, storage={PC_SLOT: SENTINEL})
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=contract,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract)
     storage = {PC_SLOT: len(prefix)}
     if kind == CodeBeforePc.AFTER_SSTORE:
         storage[PRIOR_STORE_SLOT] = PRIOR_STORE_VALUE

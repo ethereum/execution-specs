@@ -122,11 +122,7 @@ def test_eip2929_minus_ff(
         + Op.STOP,
     )
 
-    tx = Transaction(
-        sender=sender,
-        to=gas_meter,
-        protected=fork.supports_protected_txs(),
-    )
+    tx = Transaction(sender=sender, to=gas_meter)
 
     post = {
         gas_meter: Account(

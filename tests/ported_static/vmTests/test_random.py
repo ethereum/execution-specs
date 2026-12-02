@@ -172,7 +172,6 @@ def test_random(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=caller,
-        protected=fork.supports_protected_txs(),
         expected_receipt=TransactionReceipt(
             cumulative_gas_used=executed - refund
         ),

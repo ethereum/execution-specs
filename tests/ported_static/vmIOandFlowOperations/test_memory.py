@@ -28,13 +28,14 @@ from execution_testing import (
     Alloc,
     Bytecode,
     Fork,
+    Operands,
     StateTestFiller,
     Transaction,
     ceiling_division,
 )
 from execution_testing.vm import Op, Opcode
 
-from tests.ported_static.helpers import Memory, Operands
+from tests.ported_static.helpers import Memory
 
 REFERENCE_SPEC_GIT_PATH = "N/A"
 REFERENCE_SPEC_VERSION = "N/A"
@@ -49,7 +50,7 @@ pytestmark = [
         ],
     ),
     pytest.mark.valid_from("Frontier"),
-    pytest.mark.parametrize("operand_source", list(Operands.Source), ids=str),
+    pytest.mark.with_all_operands,
 ]
 
 RESULT_SLOT = 0
@@ -84,12 +85,6 @@ class Write(NamedTuple):
         return self.op(
             offset=operands(self.offset), value=operands(self.value)
         )
-
-
-@pytest.fixture
-def operands(operand_source: Operands.Source) -> Operands:
-    """Return the operand supplier for the parametrized source."""
-    return Operands(operand_source)
 
 
 @pytest.fixture
@@ -132,8 +127,7 @@ def test_mstore(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
     )
     post = {contract: Account(storage={RESULT_SLOT: memory.load(load_offset)})}
     state_test(pre=pre, post=post, tx=tx)
@@ -176,8 +170,7 @@ def test_mstore8(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
     )
     post = {contract: Account(storage={RESULT_SLOT: memory.load(load_offset)})}
     state_test(pre=pre, post=post, tx=tx)
@@ -244,8 +237,7 @@ def test_msize(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
     )
     state_test(pre=pre, post={contract: Account(storage=storage)}, tx=tx)
 
@@ -306,7 +298,7 @@ def test_mload_out_of_gas(
     """
     code = mload_code(offset, operands)
     cost = fork.transaction_intrinsic_cost_calculator()(
-        calldata=operands.calldata
+        calldata=operands.data
     ) + code.gas_cost(fork)
     # The same cost with the memory expansion priced per word only.
     memory_bytes = offset + 32
@@ -337,9 +329,8 @@ def test_mload_out_of_gas(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
+        data=operands.data,
         gas_limit=gas_limit,
-        protected=fork.supports_protected_txs(),
     )
     post = {contract: Account(storage={RESULT_SLOT: expected})}
     state_test(pre=pre, post=post, tx=tx)

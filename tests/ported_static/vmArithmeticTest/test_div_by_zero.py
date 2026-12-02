@@ -22,13 +22,11 @@ from execution_testing import (
     Account,
     Alloc,
     Bytecode,
-    Fork,
+    Operands,
     StateTestFiller,
     Transaction,
 )
 from execution_testing.vm import Op, Opcode
-
-from tests.ported_static.helpers import Operands
 
 REFERENCE_SPEC_GIT_PATH = "N/A"
 REFERENCE_SPEC_VERSION = "N/A"
@@ -38,7 +36,7 @@ pytestmark = [
         ["state_tests/VMTests/vmArithmeticTest/divByZeroFiller.yml"],
     ),
     pytest.mark.valid_from("Frontier"),
-    pytest.mark.parametrize("operand_source", list(Operands.Source), ids=str),
+    pytest.mark.with_all_operands,
 ]
 
 SENTINEL = 0x0BAD
@@ -56,12 +54,6 @@ DIVIDENDS = (2, 1, 0, neg(1), neg(2), INT_MAX, INT_MIN)
 RESULT_BY_ZERO = 0
 
 
-@pytest.fixture
-def operands(operand_source: Operands.Source) -> Operands:
-    """Return the operand supplier for the parametrized source."""
-    return Operands(operand_source)
-
-
 @pytest.mark.parametrize(
     "opcode",
     [Op.DIV, Op.SDIV, Op.MOD, Op.SMOD, Op.ADDMOD, Op.MULMOD],
@@ -70,7 +62,6 @@ def operands(operand_source: Operands.Source) -> Operands:
 def test_div_by_zero(
     state_test: StateTestFiller,
     pre: Alloc,
-    fork: Fork,
     opcode: Opcode,
     operands: Operands,
 ) -> None:
@@ -94,8 +85,7 @@ def test_div_by_zero(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract,
-        data=operands.calldata,
-        protected=fork.supports_protected_txs(),
+        data=operands.data,
     )
     post = {
         contract: Account(

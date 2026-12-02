@@ -143,7 +143,6 @@ def test_return(
         sender=pre.fund_eoa(),
         to=caller,
         data=Hash(callee, left_padding=True),
-        protected=fork.supports_protected_txs(),
     )
 
     memory.store(0, WORD)
@@ -166,7 +165,6 @@ def test_return_memory_out_of_gas(
         sender=pre.fund_eoa(),
         to=caller,
         data=Hash(callee, left_padding=True),
-        protected=fork.supports_protected_txs(),
     )
     post = {caller: Account(storage=caller_storage(False, b""))}
     state_test(pre=pre, post=post, tx=tx)
@@ -203,7 +201,6 @@ def test_return_halts(
         sender=pre.fund_eoa(),
         to=caller,
         data=Hash(callee, left_padding=True),
-        protected=fork.supports_protected_txs(),
     )
 
     memory.store(0, JUMPED if jump_taken else FELL_THROUGH)
