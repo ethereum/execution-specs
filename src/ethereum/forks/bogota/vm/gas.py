@@ -193,14 +193,14 @@ class GasCosts:
     """
     Cost of the [`secp256k1_verifier`][v] precompile on every input.
 
-    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.secp256k1_verifier
+    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.secp256k1.secp256k1_verifier
     """  # noqa: E501
 
     PRECOMPILE_P256_VERIFIER: Final[ExecutionGas] = ExecutionGas(Uint(6900))
     """
     Cost of the [`p256_verifier`][v] precompile on every input.
 
-    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.p256_verifier
+    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.p256.p256_verifier
     """  # noqa: E501
 
     PRECOMPILE_LEANSPHINCS_VERIFIER: Final[ExecutionGas] = ExecutionGas(
@@ -209,7 +209,7 @@ class GasCosts:
     """
     Cost of the [`leansphincs_verifier`][v] precompile on every input.
 
-    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.leansphincs_verifier
+    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.leansphincs.leansphincs_verifier
     """  # noqa: E501
 
     # Block
