@@ -704,7 +704,8 @@ def process_frames(
 
     A `PROOF` frame calls its verifier in the pure context through
     `verify_claim`, and is charged its full execution budget. A proof
-    frame stripped under [EIP-8288] calls nothing: the block's dependency
+    frame stripped under [EIP-8288] reads its verifier as the inline
+    frame's entry does, but runs no verification: the block's dependency
     proof establishes its claim.
 
     Unlike `process_top_level`, this flow can invalidate the whole
@@ -782,9 +783,11 @@ def process_frames(
         frame_context.state_gas_left = StateGas(Uint(frame.gas_limits.state))
 
         if frame.mode == FrameMode.PROOF:
-            if not is_stripped(frame) and not verify_claim(
-                block_env, tx_env, frame
-            ):
+            if is_stripped(frame):
+                # Stripping skips only the verification: the frame entry
+                # still reads the verifier, as `verify_claim` does.
+                get_account(tx_state, resolve_frame_target(tx, frame))
+            elif not verify_claim(block_env, tx_env, frame):
                 raise FrameTransactionExecutionError(
                     "proof frame claim does not hold"
                 )

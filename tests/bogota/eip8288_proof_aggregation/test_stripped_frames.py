@@ -16,10 +16,14 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
+    BalAccountExpectation,
     Block,
+    BlockAccessListExpectation,
     BlockchainTestFiller,
     Bytes,
+    Fork,
     Frame,
+    GasFee,
     Hash,
     Header,
     LeanSphincsKey,
@@ -222,6 +226,39 @@ def test_stripped_frame_observed_as_inline(
                 }
             )
         },
+    )
+
+
+@pytest.mark.parametrize("strip", [True, False], ids=["stripped", "inline"])
+def test_stripped_frame_accesses_verifier_as_inline(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    strip: bool,
+) -> None:
+    """
+    Enter a stripped frame as an inline one, skipping only the
+    verification: both record the leanSPHINCS verifier in the block
+    access list and charge the transaction the same gas.
+    """
+    tx = frame_transaction(pre, [lean_proof(KEYS[0], strip=strip)])
+    tx = tx.resolve_frames(fork)
+    gas_used = tx.frame_settlement(fork).payer_gas_used()
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[tx],
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        Spec8141.LEANSPHINCS_VERIFIER: (
+                            BalAccountExpectation.empty()
+                        ),
+                    },
+                ),
+            )
+        ],
+        post={tx.sender: Account(balance_change=-GasFee(tx, gas=gas_used))},
     )
 
 
