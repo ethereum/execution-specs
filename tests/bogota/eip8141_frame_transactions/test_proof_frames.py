@@ -42,11 +42,19 @@ from .proof_helpers import (
     DIGEST,
     LEANSPHINCS_PUBLIC_KEY,
     LEANSPHINCS_SIGNATURE,
+    P256_QY,
+    P256_S,
     P256_SIGNATURE,
     P256_SIGNER,
+    SECP256K1_NON_RESIDUE_R,
+    SECP256K1N,
     SECP256R1N,
+    SECP256R1P,
     high_s_complement,
     p256_digest_proof,
+    p256_half_order_proof,
+    p256_key,
+    secp256k1_half_order_proof,
     tampered_secp256k1,
 )
 from .spec import Spec, ref_spec_8141
@@ -400,7 +408,7 @@ def test_leading_proof_frames(
 
 
 def secp256k1_invalid_proof(signer: EOA, variant: str) -> Frame:
-    """Return a secp256k1 proof of `DIGEST` broken as `variant` says."""
+    """Return a secp256k1 proof of `DIGEST` varied as `variant` says."""
     frame = Frame.proof(signer, msg=DIGEST)
     proof = bytes(frame.proof_bytes)
     claim = bytes(frame.proof_claim)
@@ -411,8 +419,17 @@ def secp256k1_invalid_proof(signer: EOA, variant: str) -> Frame:
             proof = tampered_secp256k1(proof, v=27)
         case "r_zero":
             proof = tampered_secp256k1(proof, r=0)
+        case "r_order":
+            proof = tampered_secp256k1(proof, r=SECP256K1N)
+        case "r_not_on_curve":
+            proof = tampered_secp256k1(proof, r=SECP256K1_NON_RESIDUE_R)
         case "s_zero":
             proof = tampered_secp256k1(proof, s=0)
+        case "s_half_order":
+            key, proof = secp256k1_half_order_proof()
+            claim = bytes(key) + claim[32:]
+        case "s_above_half_order":
+            proof = tampered_secp256k1(proof, s=SECP256K1N // 2 + 1)
         case "high_s":
             proof = high_s_complement(proof)
         case "flipped_v":
@@ -433,8 +450,25 @@ def secp256k1_invalid_proof(signer: EOA, variant: str) -> Frame:
     return frame
 
 
+P256_KEY_VARIANTS = (
+    "s_half_order",
+    "off_curve",
+    "qx_field_prime",
+    "qy_field_prime",
+    "infinity",
+)
+"""P-256 variants replacing the public key, whose claims name the new key."""
+
+VALID_VARIANTS = ("valid", "s_half_order")
+"""Variants of `test_verifier_precompile_claims` whose proof holds."""
+
+
 def p256_invalid_proof(variant: str) -> Frame:
-    """Return a P-256 proof of `DIGEST` broken as `variant` says."""
+    """
+    Return a P-256 proof of `DIGEST` varied as `variant` says. A variant
+    replacing the public key names the replacement in its claim, so the
+    key's own checks are reached.
+    """
     frame = Frame.proof(P256_SIGNER, msg=DIGEST)
     claim = bytes(frame.proof_claim)
     proof: bytes = P256_SIGNATURE
@@ -443,12 +477,22 @@ def p256_invalid_proof(variant: str) -> Frame:
             proof = p256_digest_proof(r=0)
         case "r_order":
             proof = p256_digest_proof(r=SECP256R1N)
+        case "s_zero":
+            proof = p256_digest_proof(s=0)
+        case "s_half_order":
+            proof = p256_half_order_proof()
+        case "s_above_half_order":
+            proof = p256_digest_proof(s=SECP256R1N // 2 + 1)
         case "high_s":
-            s = int.from_bytes(P256_SIGNATURE[32:64], "big")
-            proof = p256_digest_proof(s=SECP256R1N - s)
+            proof = p256_digest_proof(s=SECP256R1N - P256_S)
         case "off_curve":
-            qy = int.from_bytes(P256_SIGNATURE[96:128], "big")
-            proof = p256_digest_proof(qy=qy ^ 1)
+            proof = p256_digest_proof(qy=P256_QY ^ 1)
+        case "qx_field_prime":
+            proof = p256_digest_proof(qx=SECP256R1P)
+        case "qy_field_prime":
+            proof = p256_digest_proof(qy=SECP256R1P)
+        case "infinity":
+            proof = p256_digest_proof(qx=0, qy=0)
         case "short":
             proof = proof[:127]
         case "long":
@@ -461,6 +505,8 @@ def p256_invalid_proof(variant: str) -> Frame:
             claim = claim[:32] + bytes(Hash(2))
         case _:
             raise ValueError(variant)
+    if variant in P256_KEY_VARIANTS:
+        claim = bytes(p256_key(proof)) + claim[32:]
     frame.data = Bytes(claim + proof)
     return frame
 
@@ -491,7 +537,10 @@ def leansphincs_invalid_proof(variant: str) -> Frame:
 @pytest.mark.parametrize(
     "verifier,variant",
     [
-        pytest.param("secp256k1", "valid", id="secp256k1-valid"),
+        *[
+            pytest.param("secp256k1", v, id=f"secp256k1-{v}")
+            for v in VALID_VARIANTS
+        ],
         *[
             pytest.param(
                 "secp256k1",
@@ -503,7 +552,10 @@ def leansphincs_invalid_proof(variant: str) -> Frame:
                 "v_2",
                 "v_27",
                 "r_zero",
+                "r_order",
+                "r_not_on_curve",
                 "s_zero",
+                "s_above_half_order",
                 "high_s",
                 "flipped_v",
                 "short",
@@ -513,7 +565,7 @@ def leansphincs_invalid_proof(variant: str) -> Frame:
                 "other_msg",
             )
         ],
-        pytest.param("p256", "valid", id="p256-valid"),
+        *[pytest.param("p256", v, id=f"p256-{v}") for v in VALID_VARIANTS],
         *[
             pytest.param(
                 "p256", v, id=f"p256-{v}", marks=pytest.mark.exception_test
@@ -521,8 +573,13 @@ def leansphincs_invalid_proof(variant: str) -> Frame:
             for v in (
                 "r_zero",
                 "r_order",
+                "s_zero",
+                "s_above_half_order",
                 "high_s",
                 "off_curve",
+                "qx_field_prime",
+                "qy_field_prime",
+                "infinity",
                 "short",
                 "long",
                 "other_key",
@@ -579,7 +636,7 @@ def test_verifier_precompile_claims(
             proof = leansphincs_invalid_proof(variant)
         case _:
             raise ValueError(verifier)
-    valid = variant == "valid"
+    valid = variant in VALID_VARIANTS
     tx = proving_tx(
         sender,
         target,
@@ -1043,6 +1100,7 @@ PURE_CONTEXT_ALLOWED_OPS = [
     Op.CODESIZE,
     Op.CODECOPY,
     Op.RETURNDATASIZE,
+    Op.RETURNDATACOPY,
     Op.SHA3,
     Op.GAS,
     Op.PC,
@@ -1051,6 +1109,9 @@ PURE_CONTEXT_ALLOWED_OPS = [
     Op.MSTORE,
     Op.MCOPY,
     Op.CLZ,
+    Op.DUPN[17],
+    Op.SWAPN[17],
+    Op.EXCHANGE[1, 2],
 ]
 """Instructions that compute a function of the verifier's input."""
 
@@ -1058,7 +1119,7 @@ PURE_CONTEXT_ALLOWED_OPS = [
 def run_opcode(op: Opcode) -> Bytecode:
     """Return code running `op` on zero operands, then stopping."""
     code = Bytecode()
-    for _ in range(op.popped_stack_items):
+    for _ in range(max(op.popped_stack_items, op.min_stack_height)):
         code += Op.PUSH0
     code += op
     for _ in range(op.pushed_stack_items):
@@ -1113,12 +1174,18 @@ def test_pure_context_opcodes(
         pytest.param(
             "contract", False, id="contract", marks=pytest.mark.exception_test
         ),
-        pytest.param(
-            "empty_account",
-            False,
-            id="empty_account",
-            marks=pytest.mark.exception_test,
-        ),
+        *[
+            pytest.param(
+                callee, False, id=callee, marks=pytest.mark.exception_test
+            )
+            for callee in (
+                "empty_account",
+                "inactive_0x81a0",
+                "inactive_0x81a4",
+                "inactive_0x12",
+                "delegated_to_precompile",
+            )
+        ],
     ],
 )
 def test_pure_context_staticcall(
@@ -1130,8 +1197,10 @@ def test_pure_context_staticcall(
 ) -> None:
     """
     Admit a `STATICCALL` from a contract verifier only to an active
-    precompile; any other callee halts, failing the claim. A precompile
-    call's own failure does not, since the verifier carries on.
+    precompile; any other callee halts, failing the claim, including an
+    unassigned address in the precompile range and an account delegated
+    to a precompile. A precompile call's own failure does not, since the
+    verifier carries on.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
@@ -1146,6 +1215,14 @@ def test_pure_context_staticcall(
             address = pre.deploy_contract(code=Op.STOP)
         case "empty_account":
             address = Address(0xDEAD0002)
+        case "inactive_0x81a0":
+            address = Address(0x81A0)
+        case "inactive_0x81a4":
+            address = Address(0x81A4)
+        case "inactive_0x12":
+            address = Address(0x12)
+        case "delegated_to_precompile":
+            address = pre.fund_eoa(amount=0, delegation=Address(0x04))
         case _:
             raise ValueError(callee)
     code = Op.POP(Op.STATICCALL(gas=50_000, address=address)) + Op.STOP
@@ -1157,6 +1234,40 @@ def test_pure_context_staticcall(
         error=None if valid else INVALID_EXECUTION,
     )
     expect_outcome(state_test, pre, fork, sender, target, tx, valid)
+
+
+@pytest.mark.exception_test
+@pytest.mark.parametrize("call_op", [Op.CALL, Op.CALLCODE, Op.DELEGATECALL])
+@pytest.mark.parametrize(
+    "precompile",
+    [
+        pytest.param(Address(0x04), id="identity"),
+        pytest.param(Spec.SECP256K1_VERIFIER, id="secp256k1_verifier"),
+    ],
+)
+def test_pure_context_call_to_precompile(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    call_op: Op,
+    precompile: Address,
+) -> None:
+    """
+    Halt a contract verifier's `CALL`, `CALLCODE` or `DELEGATECALL` even
+    to an active precompile, failing the claim: only `STATICCALL` reaches
+    one.
+    """
+    sender = pre.fund_eoa()
+    target = body_target(pre)
+    code = Op.POP(call_op(gas=50_000, address=precompile)) + Op.STOP
+    verifier = accepting_verifier(pre, code)
+    tx = proving_tx(
+        sender,
+        target,
+        [contract_proof(verifier)],
+        error=INVALID_EXECUTION,
+    )
+    expect_outcome(state_test, pre, fork, sender, target, tx, False)
 
 
 def test_pure_context_precompile_result(
