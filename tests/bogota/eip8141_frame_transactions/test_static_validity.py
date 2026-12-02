@@ -803,8 +803,8 @@ def test_gas_limit_cap_from_frame_gas(
         code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT),
         balance=10**18,
     )
-    # A contract sender carries no signature entries and the frame no
-    # data, so a frame count prices the intrinsic cost exactly.
+    # A contract sender carries no proof frames and the frame no data,
+    # so a frame count prices the intrinsic cost exactly.
     intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
         frames=1,
         return_cost_deducted_prior_execution=True,

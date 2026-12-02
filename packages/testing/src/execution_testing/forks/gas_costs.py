@@ -75,9 +75,9 @@ class GasCosts:
     TX_ACCESS_LIST_STORAGE_KEY: int
 
     # Frame Transactions
-    # Intrinsic costs of the EIP-8141 frame transaction type and the
-    # verification cost of a signature entry by scheme; 0 before frame
-    # transactions are introduced.
+    # Intrinsic costs of the EIP-8141 frame transaction type and the fixed
+    # cost of each proof verifier precompile; 0 before frame transactions
+    # are introduced.
     TX_FRAME_INTRINSIC: int = 0
     TX_PER_FRAME: int = 0
     PRECOMPILE_SECP256K1_VERIFIER: int = 0

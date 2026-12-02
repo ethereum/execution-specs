@@ -531,8 +531,8 @@ def test_verify_frame_delegated_to_precompile_target(
     codeless.
 
     Deciding the default code from the resolved code hash instead would
-    run it here, revert for want of a signature entry resolving to the
-    target, and reject the transaction.
+    run it here, revert for want of a proof frame proving the target's
+    signature, and reject the transaction.
     """
     sender = pre.fund_eoa()
     authority = pre.fund_eoa(delegation=IDENTITY)

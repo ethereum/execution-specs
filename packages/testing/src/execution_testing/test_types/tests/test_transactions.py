@@ -524,7 +524,7 @@ def test_frame_tx_copy_unsupported(
 ) -> None:
     """
     Copying a frame transaction raises instead of returning a copy whose
-    signature entries have lost their signers.
+    proof frames have lost their signers.
     """
     tx = Transaction(sender=EOA(key=SIGNING_KEY), frames=[Frame()])
     with pytest.raises(NotImplementedError, match="frame transaction"):
@@ -938,7 +938,7 @@ def test_frame_settlement_unpinned_without_total() -> None:
     assert tx.expected_receipt.cumulative_gas_used is None
 
 
-# Signers in the signature list
+# Proof frames signed by the sender
 
 
 def test_frame_tx_default_proof_from_sender() -> None:
