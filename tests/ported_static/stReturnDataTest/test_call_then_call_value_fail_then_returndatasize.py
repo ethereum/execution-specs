@@ -9,7 +9,6 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
-    Bytes,
     StateTestFiller,
     Transaction,
 )
@@ -72,12 +71,7 @@ def test_call_then_call_value_fail_then_returndatasize(
         storage={0: 1},
     )
 
-    tx = Transaction(
-        sender=sender,
-        to=target,
-        data=Bytes(""),
-        gas_limit=100000,
-    )
+    tx = Transaction(sender=sender, to=target, gas_limit=100000)
 
     post = {target: Account(storage={0: 0})}
 
