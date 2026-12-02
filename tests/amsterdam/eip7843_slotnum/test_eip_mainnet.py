@@ -28,17 +28,16 @@ def test_slotnum_mainnet(
     fork: Fork,
 ) -> None:
     """
-    Test that SLOTNUM executes and pushes one stack item.
+    Test that SLOTNUM pushes a nonzero slot number.
 
-    Asserts on `POP(SLOTNUM)` followed by a storage write rather than
-    on the slot value itself, so the test remains valid when
-    `execute`-ed against a live network, where the slot number is
-    whatever the consensus layer transmits and cannot be controlled by
-    the test.
+    Stores `ISZERO(ISZERO(SLOTNUM))` rather than the slot value itself,
+    so the test remains valid when `execute`-ed against a live network,
+    where the slot number is whatever the consensus layer transmits and
+    cannot be controlled by the test, but is never zero.
     """
-    code = Op.POP(Op.SLOTNUM) + Op.SSTORE(
+    code = Op.SSTORE(
         0,
-        1,
+        Op.ISZERO(Op.ISZERO(Op.SLOTNUM)),
         # gas accounting
         original_value=0xDEADBEEF,
     )
@@ -59,7 +58,7 @@ def test_slotnum_mainnet(
     post = {contract: Account(storage={"0x00": 1})}
 
     state_test(
-        env=Environment(),
+        env=Environment(slot_number=1),
         pre=pre,
         tx=tx,
         post=post,

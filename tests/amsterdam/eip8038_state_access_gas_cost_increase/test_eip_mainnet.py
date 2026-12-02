@@ -153,8 +153,7 @@ def test_create_deploys_contract(
     """
     A factory ``CREATE``s a one-byte (``STOP``) contract under the
     EIP-8038 schedule and succeeds; the factory records the ``CREATE``
-    success flag in a slot. The transaction supplies the CREATE state
-    gas via the reservoir.
+    success flag in a slot.
     """
     init_code = Op.STOP
     init_word = int.from_bytes(bytes(init_code), "big") << (
@@ -173,13 +172,11 @@ def test_create_deploys_contract(
     gas_limit = (
         fork.transaction_intrinsic_cost_calculator()()
         + factory_code.gas_cost(fork)
-        + fork.create_state_gas(code_size=0)
     )
 
     tx = Transaction(
         to=factory,
         gas_limit=gas_limit,
-        state_gas_reservoir=fork.create_state_gas(code_size=0),
         sender=pre.fund_eoa(),
     )
 
@@ -195,9 +192,8 @@ def test_selfdestruct_funds_new_account(
 ) -> None:
     """
     A balance-bearing contract ``SELFDESTRUCT``s to a fresh beneficiary
-    under the EIP-8038 schedule, forwarding its balance. The new-account
-    state gas is supplied via the reservoir; the beneficiary ends up
-    holding the transferred balance.
+    under the EIP-8038 schedule, forwarding its balance; the beneficiary
+    ends up holding the transferred balance.
     """
     beneficiary = pre.fund_eoa(amount=0)
 
@@ -210,7 +206,6 @@ def test_selfdestruct_funds_new_account(
     tx = Transaction(
         to=suicidal,
         gas_limit=gas_limit,
-        state_gas_reservoir=Op.SELFDESTRUCT(account_new=True).state_cost(fork),
         sender=pre.fund_eoa(),
     )
 
@@ -285,6 +280,7 @@ def test_existing_authority_refund(
 
     authorization_list = [
         AuthorizationTuple(
+            writes_delegation=False,
             address=new_target,
             nonce=1,
             signer=auth_signer,

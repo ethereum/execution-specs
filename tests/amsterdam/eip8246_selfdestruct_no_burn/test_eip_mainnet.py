@@ -101,7 +101,7 @@ def test_factory_create_selfdestruct_to_self_keeps_balance(
             sends_value=True
         )
         + factory_code.gas_cost(fork)
-        + fork.create_state_gas(),
+        + initcode.gas_cost(fork),
     )
 
     state_test(

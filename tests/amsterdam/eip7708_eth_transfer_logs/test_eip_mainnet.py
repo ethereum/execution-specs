@@ -111,7 +111,6 @@ def test_create_endowment_mainnet(
     gas_limit = (
         fork.transaction_intrinsic_cost_calculator()()
         + contract_code.gas_cost(fork)
-        + fork.create_state_gas()
     )
 
     tx = Transaction(

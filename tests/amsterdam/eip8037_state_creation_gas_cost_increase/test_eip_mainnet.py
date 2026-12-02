@@ -42,7 +42,6 @@ def test_sstore_zero_to_nonzero(
     tx = Transaction(
         to=contract,
         gas_limit=gas_limit,
-        state_gas_reservoir=0,
         sender=pre.fund_eoa(),
     )
 
@@ -75,7 +74,6 @@ def test_create_charges_state_gas(
     tx = Transaction(
         to=contract,
         gas_limit=gas_limit,
-        state_gas_reservoir=0,
         sender=pre.fund_eoa(),
     )
 
@@ -97,7 +95,6 @@ def test_create_tx_deploys_contract(
         to=None,
         data=Op.STOP,
         gas_limit=gas_limit,
-        state_gas_reservoir=0,
         sender=sender,
     )
 
