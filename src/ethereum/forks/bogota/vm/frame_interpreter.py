@@ -411,7 +411,7 @@ def verify_claim(
     proof frame: an account without code is not a verifier. A verifier
     whose code is an EIP-7702 delegation indicator halts exceptionally,
     since that code can change. The pure context restricts what the
-    verifier's code may execute (see `PURE_CONTEXT_HALTING_OPS`).
+    verifier's code may execute (see `PURE_CONTEXT_ADMITTED_OPS`).
     """
     frame_context = tx_env.frame_context
     assert frame_context is not None

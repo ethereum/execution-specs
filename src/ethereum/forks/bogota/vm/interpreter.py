@@ -84,7 +84,7 @@ from .exceptions import (
     Revert,
     StackDepthLimitError,
 )
-from .instructions import PURE_CONTEXT_HALTING_OPS, Ops, op_implementation
+from .instructions import PURE_CONTEXT_ADMITTED_OPS, Ops, op_implementation
 from .runtime import get_valid_jump_destinations
 
 STACK_DEPTH_LIMIT = Uint(1024)
@@ -479,7 +479,7 @@ def process_call(evm: Evm) -> Evm:
                     raise InvalidOpcode(evm.code[evm.pc]) from e
 
                 evm_trace(evm, OpStart(op))
-                if op in PURE_CONTEXT_HALTING_OPS and is_pure_context(
+                if op not in PURE_CONTEXT_ADMITTED_OPS and is_pure_context(
                     evm.tx_env
                 ):
                     raise InvalidInPureContext(op)
