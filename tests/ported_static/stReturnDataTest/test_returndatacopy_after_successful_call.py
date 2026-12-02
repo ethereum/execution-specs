@@ -13,7 +13,9 @@ also shows the call context; the CALLCODE filler returned a constant.
 
 import pytest
 from execution_testing import (
+    EOA,
     Account,
+    Address,
     Alloc,
     Op,
     Opcode,
@@ -63,6 +65,7 @@ def test_returndatacopy_after_successful_call(
     sender = pre.fund_eoa()
     tx = Transaction(sender=sender, to=target)
 
+    expected_caller: Address | EOA
     if call_opcode == Op.DELEGATECALL:
         expected_caller = sender
     elif call_opcode in (Op.CALL, Op.CALLCODE, Op.STATICCALL):
