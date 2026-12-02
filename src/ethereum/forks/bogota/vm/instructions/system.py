@@ -43,7 +43,7 @@ from .. import (
     is_pure_context,
 )
 from ..exceptions import (
-    InvalidParameter,
+    InvalidInPureContext,
     OutOfGasError,
     Revert,
     WriteInStaticContext,
@@ -930,7 +930,7 @@ def staticcall(evm: Evm) -> None:
 
     # A verifier in the pure context may call nothing but a precompile.
     if to not in PRE_COMPILED_CONTRACTS and is_pure_context(evm.tx_env):
-        raise InvalidParameter("pure context call to a non-precompile")
+        raise InvalidInPureContext("call to a non-precompile")
 
     # GAS (STATE-INDEPENDENT)
     # Price what is computable without touching state, and check it is
