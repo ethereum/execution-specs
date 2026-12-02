@@ -598,6 +598,7 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
     _engine_forkchoice_updated_version_bump: ClassVar[bool] = False
     _engine_get_payload_version_bump: ClassVar[bool] = False
     _engine_get_blobs_version_bump: ClassVar[bool] = False
+    _engine_get_inclusion_list_version_bump: ClassVar[bool] = False
 
     def __init_subclass__(
         cls,
@@ -613,6 +614,7 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         engine_forkchoice_updated_version_bump: Optional[bool] = None,
         engine_get_payload_version_bump: Optional[bool] = None,
         engine_get_blobs_version_bump: Optional[bool] = None,
+        engine_get_inclusion_list_version_bump: Optional[bool] = None,
     ) -> None:
         """
         Initialize new fork with values that don't carry over to subclass
@@ -685,6 +687,16 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         else:
             cls._engine_get_blobs_version_bump = any(
                 eip_base._engine_get_blobs_version_bump
+                for eip_base in eip_bases
+            )
+
+        if engine_get_inclusion_list_version_bump is not None:
+            cls._engine_get_inclusion_list_version_bump = (
+                engine_get_inclusion_list_version_bump
+            )
+        else:
+            cls._engine_get_inclusion_list_version_bump = any(
+                eip_base._engine_get_inclusion_list_version_bump
                 for eip_base in eip_bases
             )
 
@@ -1376,6 +1388,16 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
 
     @classmethod
     @abstractmethod
+    def inclusion_list_transactions_size_limit(cls) -> int | None:
+        """
+        Return the maximum total size in bytes of the transactions in one
+        committee member's inclusion list, or None if the fork has no
+        inclusion lists.
+        """
+        pass
+
+    @classmethod
+    @abstractmethod
     def precompiles(cls) -> List[Address]:
         """Return list of precompiles supported by the fork."""
         pass
@@ -1493,6 +1515,25 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         pass
 
     @classmethod
+    def engine_payload_attribute_inclusion_lists(cls) -> bool:
+        """Return whether payload building accepts separate inclusion lists."""
+        return cls.engine_new_payload_omission_claims()
+
+    @classmethod
+    def engine_new_payload_omission_claims(cls) -> bool:
+        """Return whether newPayload requires separate ILs and claims."""
+        return False
+
+    @classmethod
+    @abstractmethod
+    def engine_new_payload_inclusion_list_transactions(cls) -> bool:
+        """
+        Return true if the engine api version requires new payload calls to
+        include requests.
+        """
+        pass
+
+    @classmethod
     @abstractmethod
     def engine_new_payload_target_blobs_per_block(cls) -> bool:
         """
@@ -1596,6 +1637,20 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         current_cls: Type["BaseFork"] | None = cls
         while current_cls is not None:
             if current_cls._engine_get_blobs_version_bump:
+                current_version += 1
+            current_cls = current_cls.parent()
+        return current_version if current_version > 0 else None
+
+    @classmethod
+    def engine_get_inclusion_list_version(cls) -> Optional[int]:
+        """
+        Return the `engine_getInclusionList` method version, or `None` if the
+        fork has no inclusion lists.
+        """
+        current_version = 0
+        current_cls: Type["BaseFork"] | None = cls
+        while current_cls is not None:
+            if current_cls._engine_get_inclusion_list_version_bump:
                 current_version += 1
             current_cls = current_cls.parent()
         return current_version if current_version > 0 else None

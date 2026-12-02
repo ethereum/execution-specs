@@ -13,7 +13,16 @@ The abstract computer which runs the code stored in an
 """
 
 from dataclasses import dataclass, field, replace
-from typing import Dict, List, Optional, Set, Tuple, final
+from typing import (
+    TYPE_CHECKING,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    final,
+)
 
 from ethereum_types.bytes import Bytes, Bytes32
 from ethereum_types.frozen import slotted_freezable
@@ -52,6 +61,9 @@ from .gas import (
     charge_frame_state_gas,
     repay_state_gas_spill,
 )
+
+if TYPE_CHECKING:
+    from ..inclusion_lists import InclusionListSnapshot
 
 __all__ = ("Environment", "Evm")
 TRANSFER_TOPIC = keccak256(b"Transfer(address,address,uint256)")
@@ -118,6 +130,8 @@ class BlockOutput:
         Hash of all the requests in the block.
     block_access_list: `BlockAccessList`
         The block access list for the block.
+    inclusion_list_satisfied : `bool`
+        Whether the block satisfies the inclusion list constraints.
     """
 
     block_gas_used: ExecutionGas = ExecutionGas(Uint(0))
@@ -137,6 +151,10 @@ class BlockOutput:
     blob_gas_used: U64 = U64(0)
     requests: List[Bytes] = field(default_factory=list)
     block_access_list: BlockAccessList = field(default_factory=list)
+    inclusion_list_satisfied: bool = True
+    inclusion_list_snapshots: Dict[Uint, "InclusionListSnapshot"] = field(
+        default_factory=dict
+    )
 
 
 @final
@@ -277,6 +295,9 @@ class FrameContext:
     and clears the entry either way.
     """
 
+    joint_approval: bool = False
+    """Whether one approval granted both execution and payment."""
+
 
 @final
 @dataclass
@@ -315,6 +336,20 @@ class TransactionEnvironment:
     """
     Present iff this is a frame transaction. The frame-only opcodes
     exceptionally halt when this is `None`.
+    """
+
+    validation_opcode_hook: Optional[Callable[["Evm", int], None]] = None
+    """
+    Check validation replay access before opcode execution. This observer
+    belongs to the transaction and is not part of rollback snapshots.
+    """
+
+    validation_code_hook: Optional[Callable[[Bytes], None]] = None
+    """Count code actually read during inclusion-list replay."""
+
+    validation_create_hook: Optional[Callable[[Address], None]] = None
+    """
+    Check a validation replay's proposed creation before account access.
     """
 
 
@@ -362,6 +397,7 @@ def restore_frame_context(
     frame_context.frame_receipts = snapshot.frame_receipts
     frame_context.payer = snapshot.payer
     frame_context.sender_approved = snapshot.sender_approved
+    frame_context.joint_approval = snapshot.joint_approval
     frame_context.state_gas_left = snapshot.state_gas_left
     frame_context.outstanding_charge_owners = (
         snapshot.outstanding_charge_owners
@@ -463,6 +499,8 @@ def attempt_approval(
         )
         frame_context.payer = resolved_target
 
+    if approves_execution and approves_payment:
+        frame_context.joint_approval = True
     return True
 
 

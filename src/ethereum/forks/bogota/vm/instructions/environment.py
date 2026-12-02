@@ -355,6 +355,8 @@ def extcodesize(evm: Evm) -> None:
     tx_state = evm.tx_env.state
     code_hash = get_account(tx_state, address).code_hash
     code = get_code(tx_state, code_hash)
+    if evm.tx_env.validation_code_hook is not None:
+        evm.tx_env.validation_code_hook(code)
 
     codesize = U256(len(code))
     push(evm.stack, codesize)
@@ -402,6 +404,8 @@ def extcodecopy(evm: Evm) -> None:
     tx_state = evm.tx_env.state
     code_hash = get_account(tx_state, address).code_hash
     code = get_code(tx_state, code_hash)
+    if evm.tx_env.validation_code_hook is not None:
+        evm.tx_env.validation_code_hook(code)
 
     value = buffer_read(code, code_start_index, size)
     memory_write(evm.memory, memory_start_index, value)
