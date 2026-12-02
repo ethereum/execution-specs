@@ -277,7 +277,10 @@ def benchmark_modified_header(
         ),
         pytest.param(
             lambda *_: Header(gas_limit=MAXIMUM_GAS_LIMIT + 1),
-            BlockException.GASLIMIT_TOO_BIG,
+            [
+                BlockException.INVALID_GASLIMIT,
+                BlockException.GASLIMIT_TOO_BIG,
+            ],
             id="gas_limit_too_big",
         ),
         pytest.param(

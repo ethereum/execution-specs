@@ -440,15 +440,14 @@ SLOTS_PER_ACCOUNT = 7
 # byte of it, which measures the transport and not the list.
 ENGINE_API_REQUEST_LIMIT = 128 * 1024 * 1024
 
-# Bytes one unbudgeted change adds to the list: a block access index, a
-# small value, and an RLP header for each. The encoded figure is 6.61
-# for all four fields alike, so no arm is favoured by the estimate
-# being short; `PAYLOAD_SHARE` covers the difference.
-BYTES_PER_CHANGE = 6
+# Bytes one unbudgeted change adds to the list at most: a list header,
+# a block access index of up to two bytes and a value of up to three,
+# each with its own RLP header.
+BYTES_PER_CHANGE = 8
 
 # What of one request the list may fill. The payload carries the block
-# as well, and `BYTES_PER_CHANGE` rounds down, so leave a fifth of the
-# request free for both.
+# and the accounts' and slots' own headers as well, so leave a fifth of
+# the request free for them.
 PAYLOAD_SHARE = 4 / 5
 
 
@@ -695,23 +694,25 @@ def test_repeated_rejection(
         # Distinct bytes per attempt, so no two rejected blocks hash
         # alike and none of them can be recognised and skipped.
         rng = random.Random(attempt)
-        false_account = BalAccountChange(
-            address=nonexistent_addresses(1)[0],
-            code_changes=[
-                BalCodeChange(
-                    block_access_index=change,
-                    new_code=rng.randbytes(code_size),
-                )
-                for change in range(changes)
-            ],
-        )
+        false_accounts = [
+            BalAccountChange(
+                address=address,
+                code_changes=[
+                    BalCodeChange(
+                        block_access_index=1,
+                        new_code=rng.randbytes(code_size),
+                    )
+                ],
+            )
+            for address in nonexistent_addresses(changes)
+        ]
         blocks.append(
             Block(
                 txs=block.txs,
                 header_verify=Header(gas_used=block.gas_used),
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations={},
-                ).modify(insert_accounts([false_account])),
+                ).modify(insert_accounts(false_accounts)),
                 exception=BlockException.INVALID_BLOCK_ACCESS_LIST,
             )
         )
@@ -871,13 +872,15 @@ def test_false_read_set(
     """
     block = ether_transfers(pre, fork, gas_benchmark_value)
     item_limit = item_budget(fork, gas_benchmark_value)
-    # The real list is one item per account: the sender, the receivers
-    # and the fee recipient, none of which touches storage.
+    # The real list is the system contracts' items and one item per
+    # account: the sender, the receivers and the fee recipient. Only the
+    # system contracts touch storage.
+    system_items = fork.empty_block_bal_item_count()
     account_count = len(block.receivers) + 2
 
     if one_account:
         # A new account: its address takes one item, its reads the rest.
-        read_count = item_limit - account_count - 1
+        read_count = item_limit - system_items - account_count - 1
         modifier = insert_accounts(
             [
                 BalAccountChange(
@@ -888,7 +891,7 @@ def test_false_read_set(
         )
     else:
         # Each account already takes one item; its reads fill its share.
-        reads_per_account = item_limit // account_count - 1
+        reads_per_account = (item_limit - system_items) // account_count - 1
         modifier = add_storage_reads(reads_per_account)
 
     benchmark_modified_list(
@@ -968,7 +971,7 @@ def storage_writes(
 
 def two_code_changes(account: Address) -> Modifier:
     """Append two code changes to ``account``."""
-    # No block gives one account two code changes, so the ordering and
+    # This block gives no account two code changes, so the ordering and
     # uniqueness of that list can only be broken by writing the pair the
     # rule is about.
     return compose(

@@ -648,3 +648,11 @@ def test_add_storage_reads(sample_bal: BlockAccessList) -> None:
     assert list(alice.storage_reads) == [0, 1]
     assert list(contract.storage_reads) == [2, 5]
     assert list(sample_bal.root[0].storage_reads) == []
+    # Storage that is only changed, or only read, also skips the account.
+    storage = sample_bal.root[1]
+    for account in (
+        storage.model_copy(update={"storage_reads": []}),
+        storage.model_copy(update={"storage_changes": []}),
+    ):
+        result = add_storage_reads(2)(BlockAccessList([account]))
+        assert result.root[0].storage_reads == account.storage_reads
