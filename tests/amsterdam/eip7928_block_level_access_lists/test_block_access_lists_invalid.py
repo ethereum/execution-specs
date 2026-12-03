@@ -2154,7 +2154,25 @@ def test_bal_block_redelivered_with_matching_list(
                 BlockException.INVALID_BLOCK_HASH,
             ],
         ),
-        Block(txs=[tx]),
+        Block(
+            txs=[tx],
+            expected_block_access_list=BlockAccessListExpectation(
+                account_expectations={
+                    sender: BalAccountExpectation(
+                        nonce_changes=[
+                            BalNonceChange(block_access_index=1, post_nonce=1)
+                        ],
+                    ),
+                    receiver: BalAccountExpectation(
+                        balance_changes=[
+                            BalBalanceChange(
+                                block_access_index=1, post_balance=1
+                            )
+                        ],
+                    ),
+                }
+            ),
+        ),
     ]
 
     blockchain_test(

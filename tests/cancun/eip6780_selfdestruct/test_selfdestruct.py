@@ -16,6 +16,7 @@ from execution_testing import (
     Block,
     BlockchainTestFiller,
     Bytecode,
+    CalldataCase,
     Conditional,
     Fork,
     Hash,
@@ -23,6 +24,7 @@ from execution_testing import (
     Op,
     StateTestFiller,
     Storage,
+    Switch,
     Transaction,
     TransactionReceipt,
     compute_create_address,
@@ -836,14 +838,30 @@ def test_recreated_contract_storage_in_next_block(
         initcode_prefix=Op.SSTORE(stored_slot, stored_value),
     )
     initcode_holder = pre.deploy_contract(initcode)
-    # Stores each CREATE2 result under the calldata size; with calldata, it
-    # then asks the new contract to self-destruct.
+
+    create_and_destroy = 1
+    recreate = 2
+    destroyed_creation_slot = 1
+    recreation_slot = 2
+    create2 = Op.CREATE2(size=len(initcode))
     factory = pre.deploy_contract(
-        Op.EXTCODECOPY(initcode_holder, 0, 0, len(initcode))
-        + Op.SSTORE(Op.CALLDATASIZE, Op.CREATE2(0, 0, len(initcode), 0))
-        + Conditional(
-            condition=Op.CALLDATASIZE,
-            if_true=Op.CALL(Op.GAS, Op.SLOAD(1), 0, 0, 1, 0, 0),
+        Op.EXTCODECOPY(address=initcode_holder, size=len(initcode))
+        + Switch(
+            cases=[
+                CalldataCase(
+                    value=create_and_destroy,
+                    # Any calldata makes the new contract self-destruct.
+                    action=Op.SSTORE(destroyed_creation_slot, create2)
+                    + Op.CALL(
+                        address=Op.SLOAD(destroyed_creation_slot),
+                        args_size=1,
+                    ),
+                ),
+                CalldataCase(
+                    value=recreate,
+                    action=Op.SSTORE(recreation_slot, create2),
+                ),
+            ]
         )
     )
     recreated = compute_create_address(
@@ -853,8 +871,10 @@ def test_recreated_contract_storage_in_next_block(
     blocks = [
         Block(
             txs=[
-                Transaction(sender=sender, to=factory, data=b"\x01"),
-                Transaction(sender=sender, to=factory),
+                Transaction(
+                    sender=sender, to=factory, data=Hash(create_and_destroy)
+                ),
+                Transaction(sender=sender, to=factory, data=Hash(recreate)),
             ]
         ),
         # Read from a later block, so the value comes from the committed
@@ -862,7 +882,12 @@ def test_recreated_contract_storage_in_next_block(
         Block(txs=[Transaction(sender=sender, to=recreated)]),
     ]
     post = {
-        factory: Account(storage={0: recreated, 1: recreated}),
+        factory: Account(
+            storage={
+                destroyed_creation_slot: recreated,
+                recreation_slot: recreated,
+            }
+        ),
         recreated: Account(
             code=runtime,
             storage={stored_slot: stored_value, witness_slot: stored_value},

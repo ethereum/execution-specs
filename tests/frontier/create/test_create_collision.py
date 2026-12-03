@@ -710,13 +710,13 @@ def test_create_opcode_storage_only_target_selfdestruct_in_frame(
     initcode_holder = pre.deploy_contract(initcode)
     # Calls the contract named in its calldata so it self-destructs.
     destroying_caller = pre.deploy_contract(
-        Op.CALL(Op.GAS, Op.CALLDATALOAD(0), 0, 0, 1, 0, 0) + frame_end
+        Op.CALL(address=Op.CALLDATALOAD(0), args_size=1) + frame_end
     )
     factory = pre.deploy_contract(
-        Op.EXTCODECOPY(initcode_holder, 0, 0, len(initcode))
-        + Op.SSTORE(0, create_opcode(value=0, offset=0, size=len(initcode)))
+        Op.EXTCODECOPY(address=initcode_holder, size=len(initcode))
+        + Op.SSTORE(0, create_opcode(size=len(initcode)))
         + Op.MSTORE(0, Op.SLOAD(0))
-        + Op.SSTORE(1, Op.CALL(Op.GAS, destroying_caller, 0, 0, 32, 0, 0)),
+        + Op.SSTORE(1, Op.CALL(address=destroying_caller, args_size=32)),
         storage={1: 0xDEAD},
     )
     created = compute_create_address(
