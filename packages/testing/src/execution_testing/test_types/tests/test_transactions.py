@@ -14,6 +14,7 @@ from execution_testing.base_types import (
     Address,
     Bytes,
     Hash,
+    Signer,
 )
 from execution_testing.forks import (
     Bogota,
@@ -1017,7 +1018,8 @@ def test_frame_tx_proof_frames_signed() -> None:
     assert tx.frames[4].data == Bytes(b"\x01")
     sig_hash = tx.rlp_signing_bytes().keccak256()
     tx.rlp()
-    for frame, signer in zip(tx.frames[:3], [sender, payer], strict=False):
+    signers: List[Signer] = [sender, payer, P256Signer(1)]
+    for frame, signer in zip(tx.frames[:3], signers, strict=True):
         assert frame.signed_by is None
         assert frame.proof_bytes == signer.sign_message(sig_hash)
     # Signing fills in the proofs, which the hash elides.
