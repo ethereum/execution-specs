@@ -6023,12 +6023,12 @@ class Opcodes(Opcode, Enum):
     ----
     Push transaction-scoped information of the executing EIP-8141 frame
     transaction (type, nonce, sender, max priority fee per gas, max fee,
-    blob count, signature hash, frame count, current frame index,
-    signature count, state gas left).
+    blob count, signature hash, frame count, current frame index, state
+    gas left).
 
     Inputs
     ----
-    - param: parameter selector (0x00-0x0C)
+    - param: parameter selector (0x00-0x04, 0x07-0x0A, 0x0C)
 
     Outputs
     ----
@@ -6140,36 +6140,39 @@ class Opcodes(Opcode, Enum):
     Gas: 2
     """
 
-    PROOFPARAM = Opcode(
+    HASCLAIM = Opcode(
         0xB4,
-        popped_stack_items=2,
+        popped_stack_items=3,
         pushed_stack_items=1,
-        kwargs=["frame_index", "param"],
+        kwargs=["verifier", "key", "msg"],
     )
     """
-    PROOFPARAM(frame_index, param)
+    HASCLAIM(verifier, key, msg)
     ----
 
     Description
     ----
-    Push a field of the claim of the chosen proof frame of the executing
-    EIP-8141 frame transaction (key, verifier, msg). Exceptionally halts
-    when the frame is not a proof frame.
+    Test whether a proof frame of the executing EIP-8141 frame
+    transaction proves the claim `(verifier, key, msg)`. The operands are
+    compared as whole 32-byte words, and `msg` against the resolved
+    message of each claim: the canonical signature hash where the frame
+    encodes a zero `msg`.
 
     Inputs
     ----
-    - frame_index: index of the proof frame
-    - param: parameter selector (0x00-0x02)
+    - verifier: the claim's verifier, an address left-padded to 32 bytes
+    - key: the claim's key
+    - msg: the claim's resolved message
 
     Outputs
     ----
-    - value: the requested claim field
+    - proven: 1 if some proof frame proves the claim, 0 otherwise
 
     Fork
     ----
     Bogota
 
-    Gas: 2
+    Gas: 3
     """
 
 

@@ -72,28 +72,36 @@ class EIP8141(BaseFork):
             Opcodes.FRAMEDATALOAD,
             Opcodes.FRAMEDATACOPY,
             Opcodes.FRAMEPARAM,
-            Opcodes.PROOFPARAM,
+            Opcodes.HASCLAIM,
         ] + super(EIP8141, cls).valid_opcodes()
 
     @classmethod
-    def precompiles(cls) -> List[Address]:
-        """Add the proof verifier precompiles."""
+    def protocol_verifiers(cls) -> List[Address]:
+        """
+        Add the secp256k1, P-256 and leanSPHINCS protocol verifiers.
+
+        They are not precompiles: each is valid only as the verifier of
+        a proof frame, and any other message call to one halts.
+        """
         return [
             SECP256K1_VERIFIER,
             P256_VERIFIER,
             LEANSPHINCS_VERIFIER,
-        ] + super(EIP8141, cls).precompiles()
+        ] + super(EIP8141, cls).protocol_verifiers()
 
     @classmethod
     def gas_costs(cls) -> GasCosts:
-        """Add the frame transaction intrinsic gas constants."""
+        """
+        Add the frame transaction intrinsic gas constants and the cost of
+        each protocol verifier.
+        """
         return replace(
             super(EIP8141, cls).gas_costs(),
             TX_FRAME_INTRINSIC=12_000,
             TX_PER_FRAME=475,
-            PRECOMPILE_SECP256K1_VERIFIER=3_000,
-            PRECOMPILE_P256_VERIFIER=6_900,
-            PRECOMPILE_LEANSPHINCS_VERIFIER=13_200,
+            PROTOCOL_VERIFIER_SECP256K1=3_000,
+            PROTOCOL_VERIFIER_P256=6_900,
+            PROTOCOL_VERIFIER_LEANSPHINCS=13_200,
         )
 
     @classmethod
@@ -116,7 +124,7 @@ class EIP8141(BaseFork):
             Opcodes.TXPARAM: gas_costs.BASE,
             Opcodes.FRAMEDATALOAD: gas_costs.VERY_LOW,
             Opcodes.FRAMEPARAM: gas_costs.BASE,
-            Opcodes.PROOFPARAM: gas_costs.BASE,
+            Opcodes.HASCLAIM: gas_costs.VERY_LOW,
             Opcodes.FRAMEDATACOPY: cls._with_memory_expansion(
                 cls._with_data_copy(gas_costs.VERY_LOW, gas_costs),
                 memory_expansion_calculator,

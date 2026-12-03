@@ -1,4 +1,4 @@
-"""Proof verifiers and the interface of accounts that sign messages."""
+"""Protocol verifiers and the interface of accounts that sign messages."""
 
 from typing import Optional, Protocol, SupportsBytes, runtime_checkable
 
@@ -7,15 +7,16 @@ from .base_types import Address, Bytes, Hash
 SECP256K1_VERIFIER = Address(0x81A1, label="SECP256K1_VERIFIER")
 """
 Placeholder address of the
-[EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) secp256k1 verifier
-precompile, whose address the EIP leaves to be assigned.
+[EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) secp256k1 protocol
+verifier, whose address the EIP leaves to be assigned. A protocol
+verifier is valid only as the verifier of a proof frame.
 """
 
 P256_VERIFIER = Address(0x81A2, label="P256_VERIFIER")
-"""Placeholder address of the EIP-8141 P-256 verifier precompile."""
+"""Placeholder address of the EIP-8141 P-256 protocol verifier."""
 
 LEANSPHINCS_VERIFIER = Address(0x81A3, label="LEANSPHINCS_VERIFIER")
-"""Placeholder address of the EIP-8141 leanSPHINCS verifier precompile."""
+"""Placeholder address of the EIP-8141 leanSPHINCS protocol verifier."""
 
 PROOF_CLAIM_LENGTH = 64
 """Length of a proof frame's claim: `key (32 bytes) || msg (32 bytes)`."""
@@ -34,8 +35,8 @@ class Signer(SupportsBytes, Protocol):
     @property
     def proof_verifier(self) -> Optional[Address]:
         """
-        Return the verifier precompile that checks this signer's
-        signatures, or `None` if no precompile does.
+        Return the protocol verifier that checks this signer's
+        signatures, or `None` if none does.
         """
         ...
 

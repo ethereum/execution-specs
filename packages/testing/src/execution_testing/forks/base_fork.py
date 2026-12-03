@@ -1390,6 +1390,15 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
 
     @classmethod
     @abstractmethod
+    def protocol_verifiers(cls) -> List[Address]:
+        """
+        Return list of protocol verifiers supported by the fork: the
+        addresses valid only as the verifier of a proof frame.
+        """
+        pass
+
+    @classmethod
+    @abstractmethod
     def system_contracts(cls) -> List[Address]:
         """Return list of system contracts supported by the fork."""
         pass

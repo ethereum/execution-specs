@@ -3,7 +3,7 @@
 import numbers
 from dataclasses import dataclass
 from enum import Enum, IntEnum, IntFlag, auto, unique
-from functools import cache, cached_property
+from functools import cached_property
 from typing import (
     Annotated,
     Any,
@@ -63,7 +63,7 @@ from execution_testing.logging import (
 )
 from execution_testing.vm import Bytecode
 
-from .account_types import EOA, LeanSphincsKey, P256Signer
+from .account_types import EOA
 from .blob_types import Blob
 from .chain_config_types import ChainConfigDefaults
 from .phase_manager import TestPhase, TestPhaseManager
@@ -107,7 +107,6 @@ class FrameFlag(IntFlag):
     APPROVE_EXECUTION = 2
     ATOMIC_BATCH = 4
     PROOF_COMMIT = 8
-    PROOF_READ = 16
 
 
 class FrameStatus(IntEnum):
@@ -296,16 +295,16 @@ sender's default code, a value transfer, or a small call. Tests that
 are gas-sensitive should set `gas_limit` explicitly.
 """
 
-VERIFIER_PRECOMPILE_GAS = {
+PROTOCOL_VERIFIER_GAS = {
     SECP256K1_VERIFIER: 3_000,
     P256_VERIFIER: 6_900,
     LEANSPHINCS_VERIFIER: 13_200,
 }
-"""The fixed cost of each verifier precompile."""
+"""The fixed cost of each protocol verifier."""
 
-PROOF_FRAME_PRECOMPILE_ENTRY_GAS = 100
+PROTOCOL_VERIFIER_ENTRY_GAS = 100
 """
-A proof frame's entry access charge for a verifier precompile, warm in
+A proof frame's entry access charge for a protocol verifier, warm in
 the frame's own access sets.
 """
 
@@ -503,22 +502,20 @@ class Frame(FrameGeneric[HexNumber]):
         msg: Optional[BytesConvertible] = None,
         proof: Optional[BytesConvertible] = None,
         commit: bool = False,
-        read: bool = False,
         **overrides: Any,
     ) -> Self:
         """
         Return a `PROOF` frame proving the claim `(target, key, msg)`.
 
-        With a `signer`, the verifier defaults to the signer's verifier
-        precompile, the `key` to the signer's identifying bytes, and the
+        With a `signer`, the verifier defaults to the signer's protocol
+        verifier, the `key` to the signer's identifying bytes, and the
         proof to the signer's signature of `msg`. A `msg` left unset
         stands for the canonical signature hash, which the signer signs
         when the transaction is signed; until then the proof is a
         placeholder of the signature's length, which prices the same.
         An explicit `msg`, which must not be zero, is signed right away.
-        `commit` and `read` set `PROOF_COMMIT` and `PROOF_READ`. The
-        execution budget defaults to exactly what a verifier precompile
-        charges.
+        `commit` sets `PROOF_COMMIT`. The execution budget defaults to
+        exactly what a protocol verifier needs.
         """
         mode = overrides.setdefault("mode", FrameMode.PROOF)
         assert mode == FrameMode.PROOF, f"not a PROOF frame: mode {mode}"
@@ -549,19 +546,17 @@ class Frame(FrameGeneric[HexNumber]):
         flags = FrameFlag(int(overrides.get("flags", 0)))
         if commit:
             flags |= FrameFlag.PROOF_COMMIT
-        if read:
-            flags |= FrameFlag.PROOF_READ
         overrides["flags"] = flags
         overrides.setdefault("state_gas_limit", 0)
         target = overrides.get("target")
         if (
             "gas_limit" not in overrides
             and target is not None
-            and Address(target) in VERIFIER_PRECOMPILE_GAS
+            and Address(target) in PROTOCOL_VERIFIER_GAS
         ):
             overrides["gas_limit"] = (
-                PROOF_FRAME_PRECOMPILE_ENTRY_GAS
-                + VERIFIER_PRECOMPILE_GAS[Address(target)]
+                PROTOCOL_VERIFIER_ENTRY_GAS
+                + PROTOCOL_VERIFIER_GAS[Address(target)]
             )
         overrides["data"] = Bytes(claim_key + claim_msg + Bytes(proof))
         if sign_later:
@@ -713,22 +708,6 @@ class Frame(FrameGeneric[HexNumber]):
             state_gas_used=state_gas_used,
             logs=logs,
         )
-
-
-@cache
-def proof_verifier_input(verifier: Address) -> Bytes:
-    """
-    Return an input that the EIP-8141 verifier precompile at `verifier`
-    accepts: a claim `key || msg` and a valid proof of it.
-
-    For tests that call every precompile and need each call to succeed.
-    """
-    signers: Dict[Address, Signer] = {
-        SECP256K1_VERIFIER: EOA(key=1),
-        P256_VERIFIER: P256Signer(1),
-        LEANSPHINCS_VERIFIER: LeanSphincsKey(b"\x01" * 32),
-    }
-    return Frame.proof(signers[Address(verifier)], msg=Hash(1)).data
 
 
 class TransactionGeneric(BaseModel, Generic[NumberBoundTypeVar]):
@@ -1240,14 +1219,13 @@ class Transaction(
     def _prove_sender(self) -> None:
         """
         Prove the sender's signature in a leading proof frame, unless the
-        frames already hold a proof frame, and point every `VERIFY` frame
-        whose data is unset at the proof frame proving its resolved
-        target's signature over the canonical signature hash, as the
-        default code requires.
+        frames already hold a proof frame.
 
         A sender holding a key signs the canonical signature hash; the
         proof stays a placeholder until the transaction is signed.
         Contract senders authorize via their code, so no proof is added.
+        A `VERIFY` frame running the default code takes no data: the
+        default code tests for the claim that such a proof frame proves.
         """
         assert self.frames is not None and self.sender is not None
         has_proof = any(
@@ -1255,28 +1233,6 @@ class Transaction(
         )
         if not has_proof and self.prove_sender and self.sender.key is not None:
             self.frames = [Frame.proof(self.sender)] + list(self.frames)
-        for frame in self.frames:
-            if (
-                int(frame.mode) != FrameMode.VERIFY
-                or "data" in frame.model_fields_set
-            ):
-                continue
-            resolved = Address(
-                frame.target if frame.target is not None else self.sender
-            )
-            for index, proof in enumerate(self.frames):
-                if int(proof.mode) != FrameMode.PROOF:
-                    break
-                proof_target = (
-                    proof.target if proof.target is not None else self.sender
-                )
-                if (
-                    Address(proof_target) == SECP256K1_VERIFIER
-                    and proof.data[:32] == bytes(resolved).rjust(32, b"\x00")
-                    and proof.data[32:PROOF_CLAIM_LENGTH] == bytes(32)
-                ):
-                    frame.data = Bytes(bytes([index]))
-                    break
 
     def frame_settlement(
         self, fork: Fork, *, refund: int = 0
@@ -1337,7 +1293,8 @@ class Transaction(
         budgets they declare as deltas on their cost, and expect the
         receipt their outcomes follow from. A frame whose `warm` is unset
         is warm when its resolved target is the sender or a precompile; a
-        proof frame's own access sets hold only the precompiles.
+        proof frame's own access sets hold only the precompiles and the
+        protocol verifiers.
 
         Encoding the transaction, a frame's receipt and the transaction's
         gas settlement all require the frames to be resolved first.
@@ -1362,6 +1319,11 @@ class Transaction(
         initially_warm = set(precompiles)
         if self.sender is not None:
             initially_warm.add(Address(self.sender))
+        # A protocol verifier is warm only in a proof frame's own access
+        # sets, which hold neither the sender nor anything touched earlier.
+        proof_frame_warm = precompiles | {
+            Address(a) for a in fork.protocol_verifiers()
+        }
         for frame in self.frames:
             if "warm" in frame.model_fields_set:
                 continue
@@ -1369,7 +1331,7 @@ class Transaction(
                 frame.target if frame.target is not None else self.sender
             )
             warm_set = (
-                precompiles
+                proof_frame_warm
                 if int(frame.mode) == FrameMode.PROOF
                 else initially_warm
             )
@@ -1880,8 +1842,27 @@ class Transaction(
 
     @cached_property
     def hash(self) -> Hash:
-        """Returns hash of the transaction."""
-        return self.rlp().keccak256()
+        """
+        Returns hash of the transaction.
+
+        An EIP-8141 frame transaction is identified by its canonical
+        signature hash and the digest of each of its proofs, in frame
+        order, and not by the hash of its encoding.
+        """
+        if self.frames is None:
+            return self.rlp().keccak256()
+        self.sign()
+        proof_digests = b"".join(
+            keccak256(frame.proof_bytes)
+            for frame in self.frames
+            if int(frame.mode) == FrameMode.PROOF
+        )
+        signature_hash = self.rlp_signing_bytes().keccak256()
+        witness_hash = keccak256(proof_digests)
+        return Bytes(
+            self.get_rlp_prefix()
+            + eth_rlp.encode([signature_hash, witness_hash])
+        ).keccak256()
 
     @cached_property
     def serializable_list(self) -> Any:

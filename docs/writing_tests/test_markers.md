@@ -136,6 +136,28 @@ def test_something_with_all_precompiles(
 
 In this example, the test will be parameterized for parameter `precompile` with values `[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]` for fork Shanghai, but with values `[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]` for fork Cancun which introduced the [point evaluation precompile](https://eips.ethereum.org/EIPS/eip-4844#point-evaluation-precompile) defined in EIP-4844.
 
+### `@pytest.mark.with_all_protocol_verifiers`
+
+This marker is used to automatically parameterize a test with all protocol verifiers that are valid for the fork being tested. A protocol verifier is an address valid only as the verifier of a proof frame; it is not a precompile, so `with_all_precompiles` does not yield it.
+
+```python
+import pytest
+
+from execution_testing.tools import Alloc, StateTestFiller
+from execution_testing.base_types import Address
+
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.valid_from("Bogota")
+def test_something_with_all_protocol_verifiers(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    protocol_verifier: Address,
+):
+    pass
+```
+
+In this example, the test will be parameterized for parameter `protocol_verifier` with the three verifiers that [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) introduces in fork Bogota. Earlier forks have no protocol verifiers.
+
 ### `@pytest.mark.with_all_call_opcodes`
 
 This marker is used to automatically parameterize a test with all EVM call opcodes that are valid for the fork being tested.
