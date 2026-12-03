@@ -116,9 +116,8 @@ class PreAllocGroupBuilder(PreAllocGroupCommon):
     def add_test_alloc(self, test_id: str, new_pre: Alloc) -> None:
         """Adds a pre to this builder's pre."""
         assert self.pre.state_commitment() == new_pre.state_commitment()
-        # The same merge as `Alloc.merge` with `ALLOW_IDENTICAL_ACCOUNTS`,
-        # done in place: `Alloc.merge` deep-copies the whole group for each
-        # test, which makes building a group quadratic in its size.
+        # Merged in place, since `Alloc.merge` deep-copies the whole group
+        # for each test, which makes building a group quadratic in its size.
         group = self.pre
         for address in group.root.keys() & new_pre.root.keys():
             if group[address] != new_pre[address]:
