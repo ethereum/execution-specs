@@ -1577,6 +1577,12 @@ def test_sig_hash_covers_proof_claims(
             marks=pytest.mark.exception_test,
         ),
         pytest.param(
+            "ecrecover_verifier",
+            False,
+            id="ecrecover_verifier",
+            marks=pytest.mark.exception_test,
+        ),
+        pytest.param(
             "contract_verifier",
             False,
             id="contract_verifier",
@@ -1625,6 +1631,9 @@ def test_default_code_proof_index(
             data = b"\x00"
         case "p256_proof":
             first = Frame.proof(P256_SIGNER)
+            data = b"\x00"
+        case "ecrecover_verifier":
+            first = Frame.proof(sender, target=Address(0x01))
             data = b"\x00"
         case "contract_verifier":
             first = contract_proof(
