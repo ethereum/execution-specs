@@ -470,7 +470,7 @@ class NethermindExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             r"frame transaction must contain between 1 and 64 frames"
             r"|frame transaction sender must be set"
-            r"|frame mode must be DEFAULT, VERIFY, SENDER, or POST_TX"
+            r"|frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF"
             r"|POST_TX frames must form a trailing suffix of the frame list"
             r"|POST_TX frames are not enabled"
             r"|frame flags must not use reserved bits"
