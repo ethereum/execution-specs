@@ -2,12 +2,12 @@
 Smart accounts authorized by the claims of `PROOF` frames, under
 [EIP-8141: Frame Transaction](https://eips.ethereum.org/EIPS/eip-8141).
 
-An account's code reads a claim with `PROOFPARAM` and trusts it only when
-its verifier, key and `msg` are the ones it expects: its owner's key under
-the owner's verifier, over the canonical signature hash to approve a
-transaction, or over a hash bound to the account to attest it to a
-contract. The owner proves with any verifier: the secp256k1, P-256 and
-leanSPHINCS verifier precompiles, or a contract verifier.
+An account's code tests for a claim with `HASCLAIM`, naming the verifier,
+key and `msg` it expects: its owner's key under the owner's verifier, over
+the canonical signature hash to approve a transaction, or over a hash
+bound to the account to attest it to a contract. The owner proves with any
+verifier: the secp256k1, P-256 and leanSPHINCS protocol verifiers, or a
+contract verifier.
 """
 
 from dataclasses import dataclass
@@ -133,7 +133,7 @@ class Owner:
 
     @property
     def key(self) -> int:
-        """The claim key, as `PROOFPARAM` pushes it."""
+        """The claim key, as `HASCLAIM` takes it."""
         return int.from_bytes(bytes(self.signer), "big")
 
     def proof(self, msg: Optional[Hash] = None) -> Frame:
@@ -175,23 +175,12 @@ def make_owner(scheme: str, pre: Alloc, seed: int) -> Owner:
             raise ValueError(scheme)
 
 
-def claim_holds(
-    owner: Owner, index: Bytecode | int, msg: Bytecode | int
-) -> Bytecode:
+def claim_holds(owner: Owner, msg: Bytecode | int) -> Bytecode:
     """
-    Return code leaving whether proof frame `index` claims that `owner`'s
-    key authorizes `msg` under the owner's verifier.
+    Return code leaving whether the transaction proves that `owner`'s key
+    authorizes `msg` under the owner's verifier.
     """
-    return Op.AND(
-        Op.AND(
-            Op.EQ(
-                Op.PROOFPARAM(index, Spec.PROOFPARAM_VERIFIER),
-                owner.verifier,
-            ),
-            Op.EQ(Op.PROOFPARAM(index, Spec.PROOFPARAM_KEY), owner.key),
-        ),
-        Op.EQ(Op.PROOFPARAM(index, Spec.PROOFPARAM_MSG), msg),
-    )
+    return Op.HASCLAIM(owner.verifier, owner.key, msg)
 
 
 def account_code(
@@ -201,27 +190,22 @@ def account_code(
     Return the code of an account of `owner`.
 
     Without calldata, as a `VERIFY` frame calls it, it approves `scope`
-    when proof frame 0 is the owner's claim over the canonical signature
-    hash. With calldata, it answers `isValidSignature(hash, signature)`,
-    whose `signature` is the index of a proof frame: valid when that
-    frame is the owner's claim over `keccak256(ADDRESS || hash)`.
+    when the transaction proves the owner's claim over the canonical
+    signature hash. With calldata, it answers
+    `isValidSignature(hash, signature)`: valid when the transaction proves
+    the owner's claim over `keccak256(ADDRESS || hash)`. It ignores
+    `signature`, since the proof is in a proof frame.
     """
     approve = Conditional(
-        condition=claim_holds(owner, 0, 0),
+        condition=claim_holds(owner, Op.TXPARAM(Spec.TXPARAM_SIG_HASH)),
         if_true=Op.APPROVE(0, 0, scope),
         if_false=Op.REVERT(0, 0),
     )
-    # Calldata: selector, hash, offset and length of `signature`, index.
+    # Calldata: selector, hash, offset and length of `signature`.
     attest = (
         Op.MSTORE(0, Op.ADDRESS)
         + Op.MSTORE(32, Op.CALLDATALOAD(4))
-        + Op.MSTORE(
-            0,
-            Op.MUL(
-                claim_holds(owner, Op.CALLDATALOAD(100), Op.SHA3(12, 52)),
-                VALID,
-            ),
-        )
+        + Op.MSTORE(0, Op.MUL(claim_holds(owner, Op.SHA3(12, 52)), VALID))
         + Op.RETURN(0, 32)
     )
     return Conditional(
@@ -234,20 +218,17 @@ def attested_hash(account: Address, digest: Hash) -> Hash:
     return Hash(Bytes(bytes(account) + bytes(digest)).keccak256())
 
 
-def is_valid_signature_call(
-    account: Address, digest: Hash, index: int
-) -> Bytes:
+def is_valid_signature_call(account: Address, digest: Hash) -> Bytes:
     """
-    Return the checker's calldata asking `account` whether proof frame
-    `index` signs `digest`.
+    Return the checker's calldata asking `account` whether it attests
+    `digest`, with an empty `signature`.
     """
     return Bytes(
         bytes(account).rjust(32, b"\x00")
         + IS_VALID_SIGNATURE.to_bytes(4, "big")
         + bytes(digest)
         + (0x40).to_bytes(32, "big")
-        + (32).to_bytes(32, "big")
-        + index.to_bytes(32, "big")
+        + (0).to_bytes(32, "big")
     )
 
 
@@ -282,7 +263,8 @@ def test_account_deploys_itself(
     The address is the `CREATE2` address of code that embeds the owner's
     verifier and key, so an owner holding no secp256k1 key onboards with
     `[proof, deploy, self_verify]`. The proof frame runs before the
-    account has code, so its verifier is a precompile or another contract.
+    account has code, so its verifier is a protocol verifier or another
+    contract.
     Sponsored, the account has no prior balance and a payer's default
     code approves payment on its own proof frame.
     """
@@ -383,7 +365,6 @@ def test_account_rejects_other_claims(
                 "other_key",
                 "other_verifier",
                 "sig_hash_claim",
-                "not_a_proof_frame",
             ]
         ],
     ],
@@ -396,18 +377,17 @@ def test_account_attests_hash(
 ) -> None:
     """
     Attest a hash from an account, EIP-1271 style, to a contract that a
-    relayer's transaction calls: the account reads the claim of the proof
-    frame its `isValidSignature` names with `PROOFPARAM`, at call depth 1
-    of a `SENDER` frame.
+    relayer's transaction calls: the account tests for the claim its
+    `isValidSignature` asks about with `HASCLAIM`, at call depth 1 of a
+    `SENDER` frame.
 
     Only the owner's claim, under the owner's verifier, over the hash
     bound to the account is valid. A claim over the canonical signature
-    hash reads as a zero `msg`, and an index naming a frame that is not a
-    proof frame halts `PROOFPARAM`, failing the call.
+    hash is a claim over that hash, not over the attested one.
     """
     owner = make_owner(scheme, pre, 1)
     account = pre.deploy_contract(account_code(owner))
-    queried, asked, index = account, ATTESTED, 1
+    queried, asked = account, ATTESTED
     attestation_msg: Optional[Hash] = attested_hash(account, ATTESTED)
     signer = owner
     expected = {SLOT_CALL_SUCCESS: 1, SLOT_RESULT: 0}
@@ -422,9 +402,6 @@ def test_account_attests_hash(
             signer = make_owner(scheme, pre, 2)
         case "sig_hash_claim":
             attestation_msg = None
-        case "not_a_proof_frame":
-            index = 2
-            expected = {SLOT_CALL_SUCCESS: 0, SLOT_RESULT: 0}
         case "other_verifier":
             pass
         case _:
@@ -447,7 +424,7 @@ def test_account_attests_hash(
             Frame.verify(),
             Frame.sender(
                 target=checker,
-                data=is_valid_signature_call(queried, asked, index),
+                data=is_valid_signature_call(queried, asked),
             ),
         ],
     )

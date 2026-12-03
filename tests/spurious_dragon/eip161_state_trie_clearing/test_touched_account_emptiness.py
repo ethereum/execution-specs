@@ -12,9 +12,6 @@ bookkeeping leaked into BAL construction while state roots agreed.
 
 import pytest
 from execution_testing import (
-    LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
-    SECP256K1_VERIFIER,
     Account,
     Address,
     Alloc,
@@ -37,11 +34,9 @@ REFERENCE_SPEC_VERSION = ref_spec_161.version
 # Precompiles that reject empty input. A zero-value call to one of them
 # fails, so its touch rolls back with the frame: the same arm then covers
 # both a live touch and a reverted one.
-REJECTS_EMPTY_INPUT = (
-    {Address(0x09), Address(0x0A)}
-    | {Address(address) for address in range(0x0B, 0x12)}
-    | {SECP256K1_VERIFIER, P256_VERIFIER, LEANSPHINCS_VERIFIER}
-)
+REJECTS_EMPTY_INPUT = {Address(0x09), Address(0x0A)} | {
+    Address(address) for address in range(0x0B, 0x12)
+}
 
 
 def touch_code(precompile: Address, touch: str, storage: Storage) -> Bytecode:

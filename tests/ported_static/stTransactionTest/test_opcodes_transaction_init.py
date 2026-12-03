@@ -512,8 +512,8 @@ CASES: dict[Opcodes, Case] = {
         terminates=True,
         discarded=True,
     ),
-    Op.PROOFPARAM: Case(
-        Op.PROOFPARAM(frame_index=0x0, param=0x0),
+    Op.HASCLAIM: Case(
+        Op.HASCLAIM(verifier=0x0, key=0x0, msg=0x0),
         terminates=True,
         discarded=True,
     ),

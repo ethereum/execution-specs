@@ -430,17 +430,18 @@ def test_bal_proof_frame_accounts(
     fork: Fork,
 ) -> None:
     """
-    Record in the block access list the verifier each proof frame calls,
-    and a precompile a contract verifier `STATICCALL`s, but not the
-    `ecrecover` and `P256VERIFY` precompiles.
+    Record in the block access list the contract verifier a proof frame
+    calls, and a precompile that verifier `STATICCALL`s, but neither the
+    protocol verifiers nor the `ecrecover` and `P256VERIFY` precompiles.
 
-    A proof frame's verifier is accessed by the frame's call (EIP-7928),
-    whether a verifier precompile or a contract. The secp256k1 and P-256
-    verifier precompiles check their signatures themselves: they do not
-    call `ecrecover` or `P256VERIFY`, so neither is accessed by the
-    transaction. The distinction is invisible in state -- a precompile
-    has no storage, balance or nonce to change -- but the BAL is
-    committed to in the block header, so it alone shows the difference.
+    A contract verifier is accessed by the proof frame's call (EIP-7928).
+    Evaluating a protocol verifier reads no state, so it adds nothing to
+    the block access list. The secp256k1 and P-256 protocol verifiers
+    check their signatures themselves: they do not call `ecrecover` or
+    `P256VERIFY`, so neither is accessed by the transaction. The
+    distinction is invisible in state -- none of these addresses has
+    storage, balance or nonce to change -- but the BAL is committed to
+    in the block header, so it alone shows the difference.
     """
     sender = pre.fund_eoa()
     target = pre.deploy_contract(code=Op.STOP)
@@ -473,12 +474,12 @@ def test_bal_proof_frame_accounts(
         txs=[tx],
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
-                SECP256K1_VERIFIER: BalAccountExpectation.empty(),
-                P256_VERIFIER: BalAccountExpectation.empty(),
-                LEANSPHINCS_VERIFIER: BalAccountExpectation.empty(),
                 contract_verifier: BalAccountExpectation.empty(),
                 IDENTITY_ADDRESS: BalAccountExpectation.empty(),
                 # `None` asserts absence.
+                SECP256K1_VERIFIER: None,
+                P256_VERIFIER: None,
+                LEANSPHINCS_VERIFIER: None,
                 ECRECOVER_ADDRESS: None,
                 P256VERIFY_ADDRESS: None,
             },

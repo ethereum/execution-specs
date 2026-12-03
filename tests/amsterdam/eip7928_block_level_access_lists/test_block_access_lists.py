@@ -5,9 +5,6 @@ from typing import Callable
 import pytest
 from execution_testing import (
     EOA,
-    LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
-    SECP256K1_VERIFIER,
     AccessList,
     Account,
     Address,
@@ -46,7 +43,6 @@ from execution_testing import (
     compute_create_address,
     create_op,
     keccak256,
-    proof_verifier_input,
 )
 from execution_testing import Macros as Om
 
@@ -2004,12 +2000,6 @@ def test_bal_precompile_funded(
                 "A2EA83D9391E0EE42E0C650ACC7A1F842A7D385189485DDB4FD54ADE3D9FD50D608167DCA6C776AAD4B8AD5C20691BFE"
             )
         )
-    elif precompile in (
-        SECP256K1_VERIFIER,
-        P256_VERIFIER,
-        LEANSPHINCS_VERIFIER,
-    ):
-        tx_data = proof_verifier_input(precompile)
     else:
         precompile_min_input = {
             0x01: 128,  # ECRECOVER

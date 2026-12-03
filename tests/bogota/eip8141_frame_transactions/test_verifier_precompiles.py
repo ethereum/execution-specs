@@ -1,13 +1,12 @@
 """
-Tests calling the verifier precompiles of
+Tests calling the protocol verifiers of
 [EIP-8141: Frame Transaction](https://eips.ethereum.org/EIPS/eip-8141)
 from EVM code.
 
-Any contract can call a verifier precompile, outside a proof frame and
-outside a frame transaction. A call that succeeds consumes exactly the
-precompile's cost and returns the word 1; one that fails consumes all the
-gas given to it and returns nothing. A zero `msg` is verified as it is:
-only a proof frame's claim stands the canonical signature hash in for it.
+A protocol verifier is a claim-only address: it is valid only as the
+verifier of a proof frame. Any other message call to it halts
+exceptionally, inside a frame transaction and outside one, whatever its
+input and the gas given to it.
 """
 
 from typing import Dict
@@ -44,11 +43,8 @@ writes it."""
 SLOT_RETURNDATA_SIZE = 1
 """Storage slot of the call's return data size."""
 
-SLOT_RETURNDATA = 2
-"""Storage slot of the call's 32-byte return word, on success."""
-
 SURPLUS_GAS = 10_000
-"""Gas given to a call beyond the precompile's cost."""
+"""Gas given to a call beyond the verifier's cost."""
 
 VERIFIER_GAS = {
     Spec.SECP256K1_VERIFIER: Spec.SECP256K1_VERIFIER_GAS,
@@ -79,13 +75,12 @@ def test_verifier_precompile_evm_call(
     case: str,
 ) -> None:
     """
-    Call a verifier precompile from a contract: a call that succeeds
-    consumes exactly the precompile's cost, returning the rest, and
-    returns the word 1; one short of the cost, or given an invalid proof,
-    it consumes all its gas and returns nothing.
+    Call a protocol verifier from a contract: the call halts, consuming
+    all the gas given to it and returning nothing, and the caller carries
+    on. It halts alike with a valid proof and the verifier's cost or
+    more, one gas short of the cost, and with an invalid proof.
 
-    The `zero_msg` case proves a signature of the zero word itself, which
-    holds whether or not the transaction is a frame transaction.
+    The `zero_msg` case gives a valid signature of the zero word itself.
     """
     signers: Dict[Address, Signer] = {
         Spec.SECP256K1_VERIFIER: pre.fund_eoa(amount=0),
@@ -106,8 +101,9 @@ def test_verifier_precompile_evm_call(
     call_gas = {"exact": cost, "one_short": cost - 1}.get(
         case, cost + SURPLUS_GAS
     )
-    succeeds = case in ("exact", "surplus", "zero_msg")
 
+    # A protocol verifier is warm only in a proof frame's own access
+    # sets, so the call's access to it is cold.
     call = call_op(
         gas=call_gas,
         address=verifier,
@@ -115,7 +111,6 @@ def test_verifier_precompile_evm_call(
         args_size=len(verifier_input),
         ret_offset=0,
         ret_size=0,
-        address_warm=True,
     )
     code = (
         # The input is in memory before the measurement, so the call
@@ -123,21 +118,16 @@ def test_verifier_precompile_evm_call(
         Om.MSTORE(verifier_input)
         + CodeGasMeasure(
             code=call,
-            overhead_cost=call.gas_cost(fork),
             extra_stack_items=1,
             sstore_key=SLOT_GAS_USED,
         )
         + Op.SSTORE(SLOT_RETURNDATA_SIZE, Op.RETURNDATASIZE)
     )
     storage = {
-        SLOT_GAS_USED: cost if succeeds else call_gas,
-        SLOT_RETURNDATA_SIZE: 32 if succeeds else 0,
+        # The call's own cost, then all the gas given to it.
+        SLOT_GAS_USED: call.gas_cost(fork) + call_gas,
+        SLOT_RETURNDATA_SIZE: 0,
     }
-    if succeeds:
-        code += Op.RETURNDATACOPY(0, 0, 32) + Op.SSTORE(
-            SLOT_RETURNDATA, Op.MLOAD(0)
-        )
-        storage[SLOT_RETURNDATA] = 1
     caller = pre.deploy_contract(code=code + Op.STOP)
 
     state_test(

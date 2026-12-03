@@ -26,7 +26,7 @@ class ReferenceSpec:
 
 
 ref_spec_8141 = ReferenceSpec(
-    "EIPS/eip-8141.md", "34c100b527b88e46de9991478c48c3263c626bb1"
+    "EIPS/eip-8141.md", "a2db636f922dc54652c9f446136c8ced3aea2c5f"
 )
 
 
@@ -58,10 +58,9 @@ class Spec:
     )
     ATOMIC_BATCH_FLAG = FrameFlag.ATOMIC_BATCH
     PROOF_COMMIT_FLAG = FrameFlag.PROOF_COMMIT
-    PROOF_READ_FLAG = FrameFlag.PROOF_READ
 
-    # Proof verifier precompiles, at placeholder addresses, and their
-    # fixed costs.
+    # Protocol verifiers, at placeholder addresses, and their fixed
+    # costs.
     SECP256K1_VERIFIER = SECP256K1_VERIFIER
     P256_VERIFIER = P256_VERIFIER
     LEANSPHINCS_VERIFIER = LEANSPHINCS_VERIFIER
@@ -85,7 +84,6 @@ class Spec:
     TXPARAM_SIG_HASH = 0x08
     TXPARAM_FRAME_COUNT = 0x09
     TXPARAM_CURRENT_FRAME_INDEX = 0x0A
-    TXPARAM_PROOF_COUNT = 0x0B
     TXPARAM_STATE_GAS_LEFT = 0x0C
 
     # FRAMEPARAM selectors
@@ -101,11 +99,6 @@ class Spec:
     FRAMEPARAM_STATE_GAS_LIMIT = 0x09
     FRAMEPARAM_EXECUTION_GAS_USED = 0x0A
     FRAMEPARAM_STATE_GAS_USED = 0x0B
-
-    # PROOFPARAM selectors
-    PROOFPARAM_KEY = 0x00
-    PROOFPARAM_VERIFIER = 0x01
-    PROOFPARAM_MSG = 0x02
 
     # Public mempool
     MAX_VERIFY_GAS = 100_000

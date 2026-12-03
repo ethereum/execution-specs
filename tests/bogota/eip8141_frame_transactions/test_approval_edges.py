@@ -8,7 +8,7 @@ through a self-call and store the call's result plus one: 2 for
 success, 1 for a refusal, 0 if the call never ran.
 """
 
-from typing import Any, Dict, List
+from typing import Dict, List
 
 import pytest
 from execution_testing import (
@@ -610,15 +610,9 @@ def test_default_code_refuses_explicit_digest_proof(
     sender = pre.fund_eoa(amount=FUNDS)
     payer = pre.fund_eoa(amount=FUNDS)
 
-    def verify(flags: int, proof_index: int, **kwargs: Any) -> Frame:
-        """Return a `VERIFY` frame naming the proof at `proof_index`."""
-        return Frame.verify(
-            flags=flags, data=Bytes(bytes([proof_index])), **kwargs
-        )
-
     sponsored = [
-        verify(Spec.APPROVE_EXECUTION, 0),
-        verify(Spec.APPROVE_PAYMENT, 1, target=payer),
+        Frame.verify(flags=Spec.APPROVE_EXECUTION),
+        Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
     ]
     if scope == Spec.APPROVE_EXECUTION:
         frames = [
@@ -635,7 +629,7 @@ def test_default_code_refuses_explicit_digest_proof(
     elif scope == Spec.APPROVE_EXECUTION_AND_PAYMENT:
         frames = [
             Frame.proof(sender, msg=DIGEST),
-            verify(Spec.APPROVE_EXECUTION_AND_PAYMENT, 0),
+            Frame.verify(flags=Spec.APPROVE_EXECUTION_AND_PAYMENT),
         ]
     else:
         raise ValueError(f"unknown scope: {scope}")

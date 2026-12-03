@@ -105,8 +105,7 @@ def as_sent(sender: EOA | Address, frames: Sequence[Frame]) -> List[Frame]:
     """
     Return `frames` as `sender`'s transaction carries them: with the
     sender's leading proof frame when they hold none and the sender holds
-    a key, and every `VERIFY` frame with unset data pointing at the proof
-    proving its resolved target's signature.
+    a key.
     """
     tx = Transaction(
         sender=sender if isinstance(sender, EOA) else EOA(sender),

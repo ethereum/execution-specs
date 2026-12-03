@@ -13,9 +13,6 @@ Test gas costs with EIP-2780 for value-moving transactions to:
 
 import pytest
 from execution_testing import (
-    LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
-    SECP256K1_VERIFIER,
     AccessList,
     Account,
     Address,
@@ -31,7 +28,6 @@ from execution_testing import (
     TransactionReceipt,
     add_kzg_version,
     compute_create_address,
-    proof_verifier_input,
 )
 from execution_testing.checklists import EIPChecklist
 
@@ -419,9 +415,6 @@ def _precompile_calldata(precompile: Address) -> bytes:
                 "A2EA83D9391E0EE42E0C650ACC7A1F842A7D385189485DDB4FD54ADE3D9FD50D608167DCA6C776AAD4B8AD5C20691BFE"
             )
         )
-
-    if precompile in (SECP256K1_VERIFIER, P256_VERIFIER, LEANSPHINCS_VERIFIER):
-        return proof_verifier_input(precompile)
 
     precompile_min_input = {
         0x01: 128,  # ECRECOVER

@@ -87,7 +87,6 @@ def probe_transaction(sender: EOA, probe: Address) -> Transaction:
         pytest.param(Spec.TXPARAM_BLOB_COUNT, 0, id="blob_count"),
         pytest.param(Spec.TXPARAM_FRAME_COUNT, 3, id="frame_count"),
         pytest.param(Spec.TXPARAM_CURRENT_FRAME_INDEX, 2, id="frame_index"),
-        pytest.param(Spec.TXPARAM_PROOF_COUNT, 1, id="proof_count"),
     ],
 )
 def test_txparam(
@@ -194,7 +193,6 @@ def test_txparam_state_gas_left(
             Spec.APPROVE_EXECUTION_AND_PAYMENT,
             id="allowed_scope",
         ),
-        pytest.param(1, Spec.FRAMEPARAM_DATA_LENGTH, 1, id="proof_index_data"),
         pytest.param(
             1,
             Spec.FRAMEPARAM_EXECUTION_GAS_LIMIT,
@@ -527,7 +525,7 @@ def test_introspection_halts(
             id="tail_zero_padded",
         ),
         pytest.param(2, 64, 0, id="past_the_end"),
-        pytest.param(1, 0, 0, id="one_byte_frame_data"),
+        pytest.param(1, 0, 0, id="empty_frame_data"),
     ],
 )
 def test_framedataload(
