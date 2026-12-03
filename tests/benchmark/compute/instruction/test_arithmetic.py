@@ -344,7 +344,6 @@ def test_exp(
     pre: Alloc,
     fork: Fork,
     exponent_size: int,
-    gas_benchmark_value: int,
 ) -> None:
     """
     Benchmark EXP with the result of each EXP as the next exponent.
@@ -387,7 +386,6 @@ def test_exp(
     assert len(code) <= fork.max_code_size()
     tx = Transaction(
         to=pre.deploy_contract(code=code),
-        gas_limit=gas_benchmark_value,
         sender=pre.fund_eoa(),
     )
     benchmark_test(target_opcode=Op.EXP, tx=tx)
