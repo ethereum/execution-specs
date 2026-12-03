@@ -233,28 +233,26 @@ REDELIVERY_MODULE = textwrap.dedent(
     @pytest.mark.blockchain_test_engine_only
     @pytest.mark.exception_test
     def test_redelivered_then_extended(blockchain_test, pre) -> None:
-        # The first copy carries the wrong list under the canonical
-        # header, so both copies are one block.
-        tx =Transaction(to=0, value=1, sender=pre.fund_eoa())
-        wrong_list = BlockAccessListExpectation().modify_rlp(
-            lambda _: Bytes(b"\\xc0")
-        )
-        blockchain_test(
-            pre=pre,
-            post={},
-            blocks=[
-                Block(
-                    txs=[tx],
-                    expected_block_access_list=wrong_list,
-                    exception=[
-                        BlockException.INVALID_BLOCK_ACCESS_LIST,
-                        BlockException.INVALID_BLOCK_HASH,
-                    ],
+        # A rejected copy carries the wrong list under the canonical
+        # header, so every copy of a transaction's block is one block.
+        tx = Transaction(to=0, value=1, sender=pre.fund_eoa())
+        other_tx = Transaction(to=0, value=2, sender=pre.fund_eoa())
+
+        def rejected(tx: Transaction) -> Block:
+            return Block(
+                txs=[tx],
+                expected_block_access_list=(
+                    BlockAccessListExpectation().modify_rlp(
+                        lambda _: Bytes(b"\\xc0")
+                    )
                 ),
-                Block(txs=[tx]),
-                Block(),
-            ],
-        )
+                exception=[
+                    BlockException.INVALID_BLOCK_ACCESS_LIST,
+                    BlockException.INVALID_BLOCK_HASH,
+                ],
+            )
+
+        blockchain_test(pre=pre, post={}, blocks=BLOCKS)
     """
 )
 
@@ -653,6 +651,19 @@ def test_invalid_chains_carry_the_appended_block(
     )
 
 
+def fill_redelivery(pytester: pytest.Pytester, blocks: str) -> Dict[str, Any]:
+    """Fill the redelivery module with ``blocks`` as its chain."""
+    test_module = make_test_module(
+        pytester,
+        REDELIVERY_MODULE.replace("BLOCKS", blocks),
+        "test_redelivery.py",
+    )
+    output = fill(pytester, test_module, "--fork", "Amsterdam")
+    engine_x = fixtures_of_format(output, "blockchain_tests_engine_x")
+    (fixture,) = engine_x.values()
+    return fixture
+
+
 def test_redelivered_block_below_a_later_leaf_has_no_target(
     pytester: pytest.Pytester,
 ) -> None:
@@ -661,19 +672,33 @@ def test_redelivered_block_below_a_later_leaf_has_no_target(
     later leaf, keeps no target: the rejected copy's would build on the
     block's parent state, and the later leaf's target carries the block.
     """
-    test_module = make_test_module(
-        pytester, REDELIVERY_MODULE, "test_redelivery.py"
+    fixture = fill_redelivery(
+        pytester, "[rejected(tx), Block(txs=[tx]), Block()]"
     )
-    output = fill(pytester, test_module, "--fork", "Amsterdam")
-
-    engine_x = fixtures_of_format(output, "blockchain_tests_engine_x")
-    (fixture,) = engine_x.values()
     rejected, accepted, _ = fixture["engineNewPayloads"]
     assert (
         rejected["params"][0]["blockHash"]
         == accepted["params"][0]["blockHash"]
     ), "both copies are one block"
     assert_sync_payloads_above(fixture, blocks=3, leaf_indices=[2])
+
+
+def test_block_rejected_twice_keeps_its_first_target(
+    pytester: pytest.Pytester,
+) -> None:
+    """
+    A block rejected twice keeps one target, in the first copy's place
+    among the other rejected leaves.
+    """
+    fixture = fill_redelivery(
+        pytester, "[rejected(tx), rejected(other_tx), rejected(tx)]"
+    )
+    first, other, second = fixture["engineNewPayloads"]
+    assert (
+        first["params"][0]["blockHash"] == second["params"][0]["blockHash"]
+    ), "both copies are one block"
+    assert first["params"][0]["blockHash"] != other["params"][0]["blockHash"]
+    assert_sync_payloads_above(fixture, blocks=3, leaf_indices=[0, 1])
 
 
 def test_error_code_chain_keeps_its_announcement(

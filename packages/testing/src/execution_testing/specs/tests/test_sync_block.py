@@ -185,10 +185,12 @@ def head_with(**fields: Any) -> FixtureHeader:
     return FixtureHeader(**{**defaults, **fields})
 
 
-def leaf(number: int) -> BuiltBlock:
-    """Build a stand-in leaf whose hash depends only on ``number``."""
+def leaf(number: int, **header_fields: Any) -> BuiltBlock:
+    """Build a stand-in leaf whose hash depends only on its arguments."""
     # Only the header is read when recording a leaf.
-    fields: Dict[str, Any] = dict(header=head_with(number=number))
+    fields: Dict[str, Any] = dict(
+        header=head_with(number=number, **header_fields)
+    )
     return BuiltBlock.model_construct(**fields)
 
 
@@ -205,6 +207,20 @@ def test_a_rejected_leaf_authored_twice_keeps_one_target() -> None:
         )
     ((_, kept_alloc),) = candidates.values()
     assert kept_alloc is first_alloc
+
+
+def test_rejected_siblings_each_keep_a_target() -> None:
+    """Two different rejected blocks at one height are two leaves."""
+    candidates: Candidates = {}
+    for gas_used in (0, 1):
+        record_sync_payload_candidate(
+            candidates,
+            leaf(1, gas_used=gas_used),
+            Alloc(),
+            valid=False,
+            leaf=True,
+        )
+    assert len(candidates) == 2
 
 
 def test_an_accepted_leaf_replaces_its_rejected_copy() -> None:
