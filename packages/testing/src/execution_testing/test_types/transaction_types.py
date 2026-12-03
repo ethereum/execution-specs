@@ -515,9 +515,10 @@ class Frame(FrameGeneric[HexNumber]):
         stands for the canonical signature hash, which the signer signs
         when the transaction is signed; until then the proof is a
         placeholder of the signature's length, which prices the same.
-        An explicit `msg` is signed right away. `commit` and `read` set
-        `PROOF_COMMIT` and `PROOF_READ`. The execution budget defaults to
-        exactly what a verifier precompile charges.
+        An explicit `msg`, which must not be zero, is signed right away.
+        `commit` and `read` set `PROOF_COMMIT` and `PROOF_READ`. The
+        execution budget defaults to exactly what a verifier precompile
+        charges.
         """
         mode = overrides.setdefault("mode", FrameMode.PROOF)
         assert mode == FrameMode.PROOF, f"not a PROOF frame: mode {mode}"
@@ -539,6 +540,10 @@ class Frame(FrameGeneric[HexNumber]):
                 proof = bytes(signer.signature_length)
                 sign_later = True
             else:
+                assert claim_msg != bytes(32), (
+                    "a zero msg stands for the canonical signature hash: "
+                    "leave msg unset, or pass the proof explicitly"
+                )
                 proof = signer.sign_message(Hash(claim_msg))
 
         flags = FrameFlag(int(overrides.get("flags", 0)))
