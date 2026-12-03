@@ -1246,6 +1246,7 @@ def test_pure_context_opcodes(
     [
         pytest.param("identity", True, id="identity_precompile"),
         pytest.param("ecrecover", True, id="ecrecover_precompile"),
+        pytest.param("p256verify", True, id="p256verify_precompile"),
         pytest.param("secp256k1_verifier", True, id="verifier_precompile"),
         pytest.param(
             "contract", False, id="contract", marks=pytest.mark.exception_test
@@ -1285,6 +1286,8 @@ def test_pure_context_staticcall(
             address = Address(0x04)
         case "ecrecover":
             address = Address(0x01)
+        case "p256verify":
+            address = Address(0x100)
         case "secp256k1_verifier":
             address = Spec.SECP256K1_VERIFIER
         case "contract":
@@ -2162,6 +2165,7 @@ def test_proof_frames_in_one_block(
     [
         pytest.param(Address(0x01), True, id="ecrecover"),
         pytest.param(Address(0x04), True, id="identity"),
+        pytest.param(Address(0x100), True, id="p256verify"),
         pytest.param(
             Address(0x0A),
             False,
