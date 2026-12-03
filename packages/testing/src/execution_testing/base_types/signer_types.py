@@ -17,6 +17,9 @@ P256_VERIFIER = Address(0x81A2, label="P256_VERIFIER")
 LEANSPHINCS_VERIFIER = Address(0x81A3, label="LEANSPHINCS_VERIFIER")
 """Placeholder address of the EIP-8141 leanSPHINCS verifier precompile."""
 
+PROOF_CLAIM_LENGTH = 64
+"""Length of a proof frame's claim: `key (32 bytes) || msg (32 bytes)`."""
+
 
 @runtime_checkable
 class Signer(SupportsBytes, Protocol):

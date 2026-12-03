@@ -35,6 +35,7 @@ from spec256k1 import PrivateKey, PublicKey
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
     P256_VERIFIER,
+    PROOF_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     AccessList,
     Address,
@@ -294,9 +295,6 @@ Default execution gas budget of a frame, with ample headroom for the
 sender's default code, a value transfer, or a small call. Tests that
 are gas-sensitive should set `gas_limit` explicitly.
 """
-
-PROOF_CLAIM_LENGTH = 64
-"""Length of a proof frame's claim: `key (32 bytes) || msg (32 bytes)`."""
 
 VERIFIER_PRECOMPILE_GAS = {
     SECP256K1_VERIFIER: 3_000,
