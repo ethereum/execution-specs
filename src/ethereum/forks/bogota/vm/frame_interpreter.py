@@ -397,21 +397,14 @@ def verify_claim(
     frame: Frame,
 ) -> bool:
     """
-    Call a proof frame's verifier in the pure context, returning whether
-    its claim holds: whether the call succeeds, whatever it returns.
+    Call a proof frame's verifier in the pure context; its claim holds if
+    the call succeeds, whatever it returns.
 
-    The calldata is the frame's `key || msg || proof`, the canonical
-    signature hash standing in for a zero `msg`. The frame uses access
-    sets of its own, holding only the precompiles when it begins: its
-    entry access charge for the verifier is taken against them, so a
-    contract verifier is always charged as cold, and they are discarded
-    when the frame exits, so it warms nothing for later frames.
-
-    A verifier with no code reverts, as the default code does for a
-    proof frame: an account without code is not a verifier. A verifier
-    whose code is an EIP-7702 delegation indicator halts exceptionally,
-    since that code can change. The pure context restricts what the
-    verifier's code may execute (see `PURE_CONTEXT_ADMITTED_OPS`).
+    The calldata is `key || msg || proof`, the signature hash standing in
+    for a zero `msg`. The frame has its own access sets, holding only the
+    precompiles, so a contract verifier is always charged cold and nothing
+    stays warm for later frames. A verifier without code, or with a
+    delegation indicator, fails.
     """
     frame_context = tx_env.frame_context
     assert frame_context is not None
