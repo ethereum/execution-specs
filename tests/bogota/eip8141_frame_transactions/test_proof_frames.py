@@ -10,9 +10,10 @@ unless every claim holds, and each proof frame is charged its full
 execution budget.
 """
 
-from typing import Dict, List, Tuple
+from typing import Dict, Iterator, List, Tuple
 
 import pytest
+from _pytest.mark.structures import ParameterSet
 from execution_testing import (
     EOA,
     Account,
@@ -1148,34 +1149,15 @@ STATIC_CONTEXT_HALTING_OPS = [
     Op.SSTORE,
     Op.TSTORE,
     Op.LOG0,
+    Op.LOG1,
+    Op.LOG2,
+    Op.LOG3,
+    Op.LOG4,
     Op.CREATE,
     Op.CREATE2,
     Op.SELFDESTRUCT,
 ]
 """State writes, which halt as in any static call."""
-
-PURE_CONTEXT_ALLOWED_OPS = [
-    Op.CALLVALUE,
-    Op.CALLDATALOAD,
-    Op.CALLDATASIZE,
-    Op.CALLDATACOPY,
-    Op.CODESIZE,
-    Op.CODECOPY,
-    Op.RETURNDATASIZE,
-    Op.RETURNDATACOPY,
-    Op.SHA3,
-    Op.GAS,
-    Op.PC,
-    Op.MSIZE,
-    Op.MLOAD,
-    Op.MSTORE,
-    Op.MCOPY,
-    Op.CLZ,
-    Op.DUPN[17],
-    Op.SWAPN[17],
-    Op.EXCHANGE[1, 2],
-]
-"""Instructions that compute a function of the verifier's input."""
 
 
 def run_opcode(op: Opcode) -> Bytecode:
@@ -1189,21 +1171,52 @@ def run_opcode(op: Opcode) -> Bytecode:
     return code + Op.STOP
 
 
-@pytest.mark.parametrize(
-    "op,valid",
-    [
-        *[
-            pytest.param(
-                op, False, id=f"halts-{op}", marks=pytest.mark.exception_test
-            )
-            for op in PURE_CONTEXT_HALTING_OPS + STATIC_CONTEXT_HALTING_OPS
-        ],
-        *[
-            pytest.param(op, True, id=f"allowed-{op}")
-            for op in PURE_CONTEXT_ALLOWED_OPS
-        ],
-    ],
-)
+PURE_CONTEXT_ADMITTED_OP_CODE: Dict[Opcode, Bytecode] = {
+    Op.JUMP: Op.JUMP(3) + Op.JUMPDEST + Op.STOP,
+    Op.JUMPI: Op.JUMPI(5, 1) + Op.JUMPDEST + Op.STOP,
+    Op.DUPN: run_opcode(Op.DUPN[17]),
+    Op.SWAPN: run_opcode(Op.SWAPN[17]),
+    Op.EXCHANGE: run_opcode(Op.EXCHANGE[1, 2]),
+}
+"""Code running an admitted instruction that needs more than `run_opcode`."""
+
+PURE_CONTEXT_ADMITTED_ELSEWHERE = {Op.STATICCALL, Op.REVERT}
+"""
+Admitted instructions whose outcome depends on more than admission:
+`STATICCALL` on its callee (`test_pure_context_staticcall`), and
+`REVERT`, which fails the claim of itself
+(`test_contract_verifier_outcome`).
+"""
+
+
+def pure_context_verifier_code(op: Opcode) -> Bytecode:
+    """Return a contract verifier's code running `op`."""
+    if op in PURE_CONTEXT_ADMITTED_OP_CODE:
+        return PURE_CONTEXT_ADMITTED_OP_CODE[op]
+    if op.data_portion_length > 0:
+        op = op[0]
+    return run_opcode(op)
+
+
+def pure_context_opcode_cases(fork: Fork) -> Iterator[ParameterSet]:
+    """
+    Yield each instruction the pure context bans, which halts, and every
+    other instruction valid on `fork`, which it admits.
+    """
+    valid_opcodes = fork.valid_opcodes()
+    halting = PURE_CONTEXT_HALTING_OPS + STATIC_CONTEXT_HALTING_OPS
+    for op in halting:
+        assert op in valid_opcodes, f"{op} is not valid on {fork}"
+        yield pytest.param(
+            op, False, id=f"halts-{op}", marks=pytest.mark.exception_test
+        )
+    for op in valid_opcodes:
+        if op in halting or op in PURE_CONTEXT_ADMITTED_ELSEWHERE:
+            continue
+        yield pytest.param(op, True, id=f"allowed-{op}")
+
+
+@pytest.mark.parametrize_by_fork("op,valid", pure_context_opcode_cases)
 def test_pure_context_opcodes(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -1213,11 +1226,12 @@ def test_pure_context_opcodes(
 ) -> None:
     """
     Run each instruction the pure context bans in a contract verifier,
-    which fails the claim, and a sample of those it admits.
+    which fails the claim, and every other valid instruction, which it
+    admits.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
-    verifier = accepting_verifier(pre, run_opcode(op))
+    verifier = accepting_verifier(pre, pure_context_verifier_code(op))
     tx = proving_tx(
         sender,
         target,
