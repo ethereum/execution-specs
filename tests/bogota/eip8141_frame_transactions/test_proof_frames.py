@@ -1346,28 +1346,55 @@ def test_pure_context_call_to_precompile(
     expect_outcome(state_test, pre, fork, sender, target, tx, False)
 
 
+@pytest.mark.parametrize("verifier", ["secp256k1", "p256", "leansphincs"])
+@pytest.mark.parametrize(
+    "valid",
+    [
+        pytest.param(True, id="valid"),
+        pytest.param(False, id="broken", marks=pytest.mark.exception_test),
+    ],
+)
 def test_pure_context_precompile_result(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    verifier: str,
+    valid: bool,
 ) -> None:
     """
-    Let a contract verifier check a signature through a verifier
+    Let a contract verifier check a signature through each verifier
     precompile: the precompile's word 1 tells its success apart from a
-    call to an address without code.
+    call to an address without code, and a broken proof fails the claim
+    through the contract's own `REVERT`.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
-    signer = pre.fund_eoa(amount=0)
-    inner = Frame.proof(signer, msg=DIGEST)
-    # Forward the verifier's own calldata to the secp256k1 verifier and
+    match verifier, valid:
+        case "secp256k1", True:
+            inner = Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
+        case "secp256k1", False:
+            inner = secp256k1_invalid_proof(
+                pre.fund_eoa(amount=0), "other_msg"
+            )
+        case "p256", True:
+            inner = Frame.proof(P256_SIGNER, msg=DIGEST)
+        case "p256", False:
+            inner = p256_invalid_proof("other_msg")
+        case "leansphincs", True:
+            inner = leansphincs_proof()
+        case "leansphincs", False:
+            inner = leansphincs_invalid_proof("other_msg")
+        case _:
+            raise ValueError(verifier)
+    assert inner.target is not None
+    # Forward the verifier's own calldata to the verifier precompile and
     # require the word 1 back.
     code = (
         Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
         + Op.POP(
             Op.STATICCALL(
-                gas=10_000,
-                address=Spec.SECP256K1_VERIFIER,
+                gas=Op.GAS,
+                address=inner.target,
                 args_offset=0,
                 args_size=Op.CALLDATASIZE,
                 ret_offset=0,
@@ -1380,11 +1407,15 @@ def test_pure_context_precompile_result(
             if_false=Op.REVERT(0, 0),
         )
     )
-    verifier = accepting_verifier(pre, code)
-    proof = contract_proof(verifier)
+    proof = contract_proof(accepting_verifier(pre, code))
     proof.data = Bytes(inner.data)
-    tx = proving_tx(sender, target, [proof])
-    expect_outcome(state_test, pre, fork, sender, target, tx, True)
+    tx = proving_tx(
+        sender,
+        target,
+        [proof],
+        error=None if valid else INVALID_EXECUTION,
+    )
+    expect_outcome(state_test, pre, fork, sender, target, tx, valid)
 
 
 # --- The canonical signature hash -----------------------------------------
