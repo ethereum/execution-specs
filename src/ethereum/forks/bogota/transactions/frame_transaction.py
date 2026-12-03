@@ -25,6 +25,7 @@ from ethereum_types.numeric import U64, U256, Uint, ulen
 from ethereum.crypto.hash import Hash32, keccak256
 from ethereum.exceptions import NonceOverflowError
 from ethereum.state import Address
+from ethereum.utils.byte import left_pad_zero_bytes
 
 from ..exceptions import (
     BlobCountExceededError,
@@ -125,8 +126,9 @@ class FrameMode(UintEnum, boundary=STRICT):
     Prove a claim with the verifier at the frame's target.
 
     The frame's data holds the claim, `key || msg`, followed by the proof.
-    Its verifier executes in the pure context, and the transaction is
-    invalid unless the call succeeds. Proof frames lead the frame list.
+    A protocol verifier is evaluated natively and a contract verifier is
+    called in the pure context; the transaction is invalid unless the
+    claim holds. Proof frames lead the frame list.
     """
 
 
@@ -175,15 +177,6 @@ class FrameFlag(UintFlag, boundary=STRICT):
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
     """  # noqa: E501
 
-    PROOF_READ = Uint(16)
-    """
-    [`VERIFY`][v] frames may read the [`PROOF`][p] frame's data through
-    `FRAMEDATALOAD` and `FRAMEDATACOPY`.
-
-    [v]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.VERIFY
-    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-    """  # noqa: E501
-
 
 APPROVE_SCOPE_MASK: Final[FrameFlag] = (
     FrameFlag.APPROVE_PAYMENT | FrameFlag.APPROVE_EXECUTION
@@ -191,15 +184,6 @@ APPROVE_SCOPE_MASK: Final[FrameFlag] = (
 """
 The flag bits holding a frame's allowed approval scope.
 """
-
-PROOF_FLAGS_MASK: Final[FrameFlag] = (
-    FrameFlag.PROOF_COMMIT | FrameFlag.PROOF_READ
-)
-"""
-The flag bits valid on a [`PROOF`][p] frame.
-
-[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-"""  # noqa: E501
 
 
 @final
@@ -388,21 +372,6 @@ def resolve_frame_target(tx: FrameTransaction, frame: Frame) -> Address:
     return frame.to
 
 
-def count_proof_frames(tx: FrameTransaction) -> Uint:
-    """
-    Count the transaction's [`PROOF`][p] frames, which are its first
-    frames.
-
-    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-    """  # noqa: E501
-    count = Uint(0)
-    for frame in tx.frames:
-        if frame.mode != FrameMode.PROOF:
-            break
-        count += Uint(1)
-    return count
-
-
 def resolve_claim(
     frame: Frame, signature_hash: Hash32
 ) -> Tuple[Bytes32, Bytes32, Bytes]:
@@ -418,6 +387,44 @@ def resolve_claim(
     if msg == Bytes32(b"\x00" * 32):
         msg = signature_hash
     return key, msg, proof
+
+
+def proves_claim(
+    tx: FrameTransaction,
+    signature_hash: Hash32,
+    verifier: Bytes32,
+    key: Bytes32,
+    msg: Bytes32,
+) -> bool:
+    """
+    Check whether some [`PROOF`][p] frame of the transaction proves the
+    claim `(verifier, key, msg)`.
+
+    The three are compared as whole words with a proof frame's resolved
+    target, left-padded, and with the `key` and `msg` that
+    [`resolve_claim`][rc] returns for it. `msg` is thus the message the
+    verifier checked: a claim over the canonical signature hash is matched
+    by that hash, and a zero `msg` only by a claim over the digest zero.
+    The result depends on the set of claims the proof frames prove, not on
+    their order, on how many prove the same claim, or on their proofs.
+
+    A transaction is valid only if every claim holds, and the proof frames
+    run before any other frame, so code testing for a claim can treat it
+    as verified.
+
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [rc]: ref:ethereum.forks.bogota.transactions.frame_transaction.resolve_claim
+    """  # noqa: E501
+    for frame in tx.frames:
+        if frame.mode != FrameMode.PROOF:
+            continue
+        frame_verifier = left_pad_zero_bytes(
+            resolve_frame_target(tx, frame), 32
+        )
+        frame_key, frame_msg, _ = resolve_claim(frame, signature_hash)
+        if (verifier, key, msg) == (frame_verifier, frame_key, frame_msg):
+            return True
+    return False
 
 
 def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
@@ -464,6 +471,36 @@ def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
         tx.blob_versioned_hashes,
     )
     return keccak256(b"\x06" + rlp.encode(elided_tx))
+
+
+def compute_frame_transaction_hash(tx: FrameTransaction) -> Hash32:
+    """
+    Compute the identifying hash of a frame transaction, which binds its
+    canonical signature hash to the proofs of its [`PROOF`][p] frames.
+
+    Each proof frame contributes the keccak256 digest of its proof, in
+    frame order, whether or not the frame sets [`PROOF_COMMIT`][pc], and
+    the digests are hashed together into the witness hash. Replacing a
+    proof therefore changes this hash even where the canonical signature
+    hash does not commit to it, while a proof known only by its digest
+    still reproduces it.
+
+    This hash identifies the transaction outside of consensus. The
+    transactions trie stores the transaction's typed encoding, and
+    `TXPARAM` returns the canonical signature hash.
+
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [pc]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameFlag.PROOF_COMMIT
+    """  # noqa: E501
+    proof_digests = b""
+    for frame in tx.frames:
+        if frame.mode == FrameMode.PROOF:
+            proof_digests += keccak256(frame.data[PROOF_CLAIM_LENGTH:])
+    witness_hash = keccak256(proof_digests)
+
+    return keccak256(
+        b"\x06" + rlp.encode((compute_frame_signature_hash(tx), witness_hash))
+    )
 
 
 @final
@@ -513,7 +550,7 @@ def validate_proof_frame(tx: FrameTransaction, index: int) -> None:
     frame = tx.frames[index]
     if index > 0 and tx.frames[index - 1].mode != FrameMode.PROOF:
         raise InvalidFrameError("proof frames must lead the frame list")
-    if frame.flags & ~PROOF_FLAGS_MASK != FrameFlag(0):
+    if frame.flags & ~FrameFlag.PROOF_COMMIT != FrameFlag(0):
         raise InvalidFrameError("invalid flags for a proof frame")
     if frame.gas_limits.state != U64(0):
         raise InvalidFrameError("proof frame with state gas")

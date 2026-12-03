@@ -18,10 +18,9 @@ from ethereum.utils.numeric import ceil32
 from ...fork_types import ExecutionGas
 from ...transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
-    PROOF_CLAIM_LENGTH,
     FrameFlag,
     FrameMode,
-    count_proof_frames,
+    proves_claim,
     resolve_frame_target,
 )
 from ...vm.memory import buffer_read, memory_read_bytes, memory_write
@@ -46,7 +45,6 @@ class TransactionParameter(UintEnum):
     SIG_HASH = Uint(0x08)
     FRAME_COUNT = Uint(0x09)
     CURRENT_FRAME_INDEX = Uint(0x0A)
-    PROOF_COUNT = Uint(0x0B)
     STATE_GAS_LEFT = Uint(0x0C)
 
 
@@ -68,17 +66,6 @@ class FrameParameter(UintEnum):
     STATE_GAS_LIMIT = Uint(0x09)
     EXECUTION_GAS_USED = Uint(0x0A)
     STATE_GAS_USED = Uint(0x0B)
-
-
-@final
-class ProofParameter(UintEnum):
-    """
-    Values of the `PROOFPARAM` parameter operand.
-    """
-
-    KEY = Uint(0x00)
-    VERIFIER = Uint(0x01)
-    MSG = Uint(0x02)
 
 
 def frame_transaction_context(evm: Evm) -> FrameContext:
@@ -174,8 +161,6 @@ def txparam(evm: Evm) -> None:
         value = U256(len(tx.frames))
     elif param == TransactionParameter.CURRENT_FRAME_INDEX:
         value = U256(frame_context.current_frame_index)
-    elif param == TransactionParameter.PROOF_COUNT:
-        value = U256(count_proof_frames(tx))
     elif param == TransactionParameter.STATE_GAS_LEFT:
         # State gas remaining in the executing frame's pool.
         value = U256(frame_context.state_gas_left)
@@ -195,10 +180,9 @@ def readable_frame_data(
     Return the `data` of the chosen frame, or exceptionally halt when the
     executing frame may not read it.
 
-    The source is the frame's encoded `data`, not its verifier's calldata:
-    a zero `msg` stays zero. A proof frame reads no frame's data, and a
-    proof frame's data is readable only by a `VERIFY` frame, and only when
-    it sets `PROOF_READ`, so an unreadable proof never reaches execution.
+    A proof frame reads no frame's data, and no frame reads the data of a
+    proof frame: only its verifier receives the proof, so a proof never
+    reaches the execution of another frame.
     """
     tx = frame_context.tx
     current_frame = tx.frames[int(frame_context.current_frame_index)]
@@ -207,10 +191,7 @@ def readable_frame_data(
     if frame_index >= U256(len(tx.frames)):
         raise InvalidParameter("frame index out of bounds")
     frame = tx.frames[int(frame_index)]
-    if frame.mode == FrameMode.PROOF and not (
-        current_frame.mode == FrameMode.VERIFY
-        and FrameFlag.PROOF_READ in frame.flags
-    ):
+    if frame.mode == FrameMode.PROOF:
         raise InvalidParameter("proof frame data is not readable")
     return frame.data
 
@@ -354,41 +335,39 @@ def frameparam(evm: Evm) -> None:
     evm.pc += Uint(1)
 
 
-def proofparam(evm: Evm) -> None:
+def hasclaim(evm: Evm) -> None:
     """
-    Push a field of the claim of the chosen proof frame onto the stack,
-    selected by the parameter operand.
+    Push 1 onto the stack if the executing frame transaction proves the
+    claim given by the verifier, key, and message operands, and 0
+    otherwise.
 
-    A transaction is valid only if every claim holds, so code reading a
-    claim can treat it as verified. The proof frames are the first
-    frames, so an index below their count names one; any other index
-    results in an exceptional halt. The `msg` reads as zero for a claim
-    over the canonical signature hash.
+    The operands are compared as whole words with the claims of the
+    transaction's proof frames (see `proves_claim`): a verifier with any
+    of its upper 12 bytes set matches no claim, and a zero message is the
+    digest zero, not a stand-in for the canonical signature hash. A
+    transaction is valid only if every claim holds, so 1 means that the
+    verifier accepted a proof for the key and the message.
     """
     # STACK
-    frame_index = pop(evm.stack)
-    param = pop(evm.stack)
+    verifier = pop(evm.stack)
+    key = pop(evm.stack)
+    msg = pop(evm.stack)
 
     # GAS
-    charge_gas(evm, GasCosts.OPCODE_PROOFPARAM)
+    charge_gas(evm, GasCosts.OPCODE_HASCLAIM)
 
     # OPERATION
     frame_context = frame_transaction_context(evm)
-    tx = frame_context.tx
-    if frame_index >= U256(count_proof_frames(tx)):
-        raise InvalidParameter("not a proof frame")
-    frame = tx.frames[int(frame_index)]
-
-    if param == ProofParameter.KEY:
-        value = U256.from_be_bytes(frame.data[0:32])
-    elif param == ProofParameter.VERIFIER:
-        value = U256.from_be_bytes(resolve_frame_target(tx, frame))
-    elif param == ProofParameter.MSG:
-        value = U256.from_be_bytes(frame.data[32:PROOF_CLAIM_LENGTH])
+    if proves_claim(
+        frame_context.tx,
+        frame_context.signature_hash,
+        verifier.to_be_bytes32(),
+        key.to_be_bytes32(),
+        msg.to_be_bytes32(),
+    ):
+        push(evm.stack, U256(1))
     else:
-        raise InvalidParameter("undefined PROOFPARAM parameter")
-
-    push(evm.stack, value)
+        push(evm.stack, U256(0))
 
     # PROGRAM COUNTER
     evm.pc += Uint(1)

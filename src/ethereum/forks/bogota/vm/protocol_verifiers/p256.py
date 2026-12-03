@@ -1,5 +1,5 @@
 """
-The `P256_VERIFIER` precompile of [EIP-8141], which verifies a P-256
+The `P256_VERIFIER` protocol verifier of [EIP-8141], which verifies a P-256
 signature of `msg` by the public key whose address is `key`.
 
 [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
@@ -7,6 +7,7 @@ signature of `msg` by the public key whose address is `key`.
 
 from typing import Final
 
+from ethereum_types.bytes import Bytes
 from ethereum_types.numeric import U256
 
 from ethereum.crypto.elliptic_curve import (
@@ -18,10 +19,7 @@ from ethereum.crypto.elliptic_curve import (
 from ethereum.crypto.hash import Hash32, keccak256
 from ethereum.exceptions import InvalidSignatureError
 
-from ....vm import Evm
-from ....vm.gas import GasCosts, charge_gas
-from ...exceptions import InvalidProof
-from . import address_key, succeed
+from . import address_key
 
 P256_PROOF_LENGTH: Final[int] = 128
 """
@@ -29,24 +27,18 @@ Length of a `P256_VERIFIER` proof: `r || s || qx || qy`.
 """
 
 
-def p256_verifier(evm: Evm) -> None:
+def p256_verifier(data: Bytes) -> bool:
     """
-    Verify a P-256 signature of `msg` by the public key whose address is
-    `key`.
+    Check whether the proof in `data`, the input `key || msg || proof`, is
+    a P-256 signature of `msg` by the public key whose address is `key`.
 
     The proof is `r || s || qx || qy`, and the address of the public key
     is `keccak256(qx || qy)[12:]`. `r` and `s` must be canonical, with low
     `s`, so each signature has one encoding; the signature must otherwise
     pass `P256VERIFY`.
     """
-    data = evm.call_data
-
-    # GAS
-    charge_gas(evm, GasCosts.PRECOMPILE_P256_VERIFIER)
-
-    # OPERATION
     if len(data) != 64 + P256_PROOF_LENGTH:
-        raise InvalidProof("malformed p256 verifier input")
+        return False
     key = data[0:32]
     msg = Hash32(data[32:64])
     r = U256.from_be_bytes(data[64:96])
@@ -57,22 +49,23 @@ def p256_verifier(evm: Evm) -> None:
     # P256VERIFY accepts a high `s`, so the low-`s` rule that gives each
     # signature one encoding is checked here.
     if r == U256(0) or r >= SECP256R1N:
-        raise InvalidProof("bad r")
+        return False
     if s == U256(0) or s > SECP256R1N // U256(2):
-        raise InvalidProof("bad s")
+        return False
     if key != address_key(keccak256(data[128:192])[12:32]):
-        raise InvalidProof("public key does not match key")
+        return False
 
     # The checks of P256VERIFY on the public key.
     if qx >= SECP256R1P or qy >= SECP256R1P:
-        raise InvalidProof("public key coordinate out of range")
+        return False
     if qx == U256(0) and qy == U256(0):
-        raise InvalidProof("public key at infinity")
+        return False
     if not is_on_curve_secp256r1(qx, qy):
-        raise InvalidProof("public key not on curve")
+        return False
+
     try:
         secp256r1_verify(r, s, qx, qy, msg)
-    except InvalidSignatureError as e:
-        raise InvalidProof("invalid p256 signature") from e
+    except InvalidSignatureError:
+        return False
 
-    succeed(evm)
+    return True

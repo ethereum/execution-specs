@@ -32,12 +32,11 @@ from ..state_tracker import (
 )
 from ..transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
-    PROOF_CLAIM_LENGTH,
     Frame,
     FrameFlag,
     FrameMode,
     FrameStatus,
-    count_proof_frames,
+    proves_claim,
     resolve_claim,
     resolve_frame_target,
 )
@@ -61,8 +60,9 @@ from .gas import (
     charge_gas_from_meter,
 )
 from .interpreter import TransactionOutput, process_call
-from .precompiled_contracts import SECP256K1_VERIFIER_ADDRESS
 from .precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
+from .protocol_verifiers import SECP256K1_VERIFIER_ADDRESS, address_key
+from .protocol_verifiers.mapping import PROTOCOL_VERIFIERS
 from .runtime import get_valid_jump_destinations
 
 
@@ -325,34 +325,27 @@ def proves_default_code_signature(
     frame: Frame,
 ) -> bool:
     """
-    Check whether a `VERIFY` frame's data names a proof frame that
-    proves its resolved target's secp256k1 signature over the canonical
-    signature hash.
+    Check whether the transaction proves the secp256k1 signature of a
+    `VERIFY` frame's resolved target over the canonical signature hash.
 
-    The data must be exactly one byte, `proof_index`, the index of a
-    proof frame whose verifier is the secp256k1 verifier precompile,
-    whose `key` is the frame's resolved target, left-padded to 32 bytes,
-    and whose `msg` is zero. Every claim holds by the time a non-proof
-    frame runs, so only the claim's shape is checked.
+    The frame's data must be empty, and the transaction must prove the
+    claim of the secp256k1 protocol verifier, for the resolved target as
+    `key` and the canonical signature hash as `msg`, as `HASCLAIM` tests
+    it (see `proves_claim`).
     """
     frame_context = tx_env.frame_context
     assert frame_context is not None
     tx = frame_context.tx
 
-    if len(frame.data) != 1:
+    if len(frame.data) != 0:
         return False
-    proof_index = frame.data[0]
-    if Uint(proof_index) >= count_proof_frames(tx):
-        return False
-    proof_frame = tx.frames[proof_index]
 
-    key = proof_frame.data[0:32]
-    msg = proof_frame.data[32:PROOF_CLAIM_LENGTH]
-    resolved_target = resolve_frame_target(tx, frame)
-    return (
-        resolve_frame_target(tx, proof_frame) == SECP256K1_VERIFIER_ADDRESS
-        and key == resolved_target.rjust(32, b"\x00")
-        and msg == b"\x00" * 32
+    return proves_claim(
+        tx,
+        frame_context.signature_hash,
+        verifier=Bytes32(address_key(SECP256K1_VERIFIER_ADDRESS)),
+        key=Bytes32(address_key(resolve_frame_target(tx, frame))),
+        msg=frame_context.signature_hash,
     )
 
 
@@ -372,8 +365,8 @@ def execute_default_verify_code(
     frame exceptionally.
 
     The default code approves the scope allowed by the frame's flags,
-    provided the frame's data names a proof frame proving the resolved
-    target's secp256k1 signature over the canonical signature hash (see
+    provided the transaction proves the resolved target's secp256k1
+    signature over the canonical signature hash (see
     `proves_default_code_signature`). Anything else reverts the frame —
     which, for a `VERIFY` frame, invalidates the transaction.
     """
@@ -397,14 +390,19 @@ def verify_claim(
     frame: Frame,
 ) -> bool:
     """
-    Call a proof frame's verifier in the pure context; its claim holds if
-    the call succeeds, whatever it returns.
+    Evaluate a proof frame's verifier, returning whether its claim holds.
 
-    The calldata is `key || msg || proof`, the signature hash standing in
-    for a zero `msg`. The frame has its own access sets, holding only the
-    precompiles, so a contract verifier is always charged cold and nothing
-    stays warm for later frames. A verifier without code, or with a
-    delegation indicator, fails.
+    The input is `key || msg || proof`, the signature hash standing in
+    for a zero `msg`. A protocol verifier is evaluated natively: its claim
+    holds if the proof is valid and the frame's gas covers the verifier's
+    cost, and it does not enter the block access list. Any other verifier
+    is called in the pure context; its claim holds if the call succeeds,
+    whatever it returns.
+
+    The frame has its own access sets, holding only the precompiles and
+    the protocol verifiers, so a contract verifier is always charged cold
+    and nothing stays warm for later frames. A verifier that is a
+    precompile, has no code, or has a delegation indicator, fails.
     """
     frame_context = tx_env.frame_context
     assert frame_context is not None
@@ -416,6 +414,7 @@ def verify_claim(
         reservoir=None,
     )
     accessed_addresses: Set[Address] = set(PRE_COMPILED_CONTRACTS.keys())
+    accessed_addresses.update(PROTOCOL_VERIFIERS.keys())
     accessed_storage_keys: Set[Tuple[Address, Bytes32]] = set()
 
     try:
@@ -427,16 +426,26 @@ def verify_claim(
     except ExceptionalHalt:
         return False
 
+    key, msg, proof = resolve_claim(frame, frame_context.signature_hash)
+
+    if verifier in PROTOCOL_VERIFIERS:
+        protocol_verifier = PROTOCOL_VERIFIERS[verifier]
+        try:
+            charge_gas_from_meter(gas_meter, protocol_verifier.gas_cost)
+        except ExceptionalHalt:
+            return False
+        return protocol_verifier.verify(key + msg + proof)
+
+    if verifier in PRE_COMPILED_CONTRACTS:
+        return False
+
     code = get_code(
         tx_env.state, get_account(tx_env.state, verifier).code_hash
     )
-    if verifier not in PRE_COMPILED_CONTRACTS:
-        if len(code) == 0:
-            return False
-        if is_valid_delegation(code):
-            return False
-
-    key, msg, proof = resolve_claim(frame, frame_context.signature_hash)
+    if len(code) == 0:
+        return False
+    if is_valid_delegation(code):
+        return False
 
     evm = Evm(
         # Context
@@ -491,9 +500,11 @@ def execute_frame(
     dispatches the frame. A `VERIFY` frame whose resolved target has
     no code then runs the protocol default code instead of an EVM,
     unless that target is a precompile, which dispatches in every
-    mode. As with an ordinary `CALL`, a caller that cannot cover the
-    transferred value reverts the frame, consuming the gas charged so
-    far.
+    mode, or a protocol verifier, which halts the frame exceptionally
+    in every mode: only a proof frame, which `verify_claim` evaluates
+    instead, may target one. As with an ordinary `CALL`, a caller that
+    cannot cover the transferred value reverts the frame, consuming the
+    gas charged so far.
 
     The frame's receipt reports its usage of both gas dimensions at
     frame exit: the execution gas its meter consumed — the whole
@@ -556,6 +567,7 @@ def execute_frame(
     target_account = get_account(tx_state, resolved_target)
     if (
         frame.mode == FrameMode.VERIFY
+        and resolved_target not in PROTOCOL_VERIFIERS
         and resolved_target not in PRE_COMPILED_CONTRACTS
         and target_account.code_hash == EMPTY_CODE_HASH
     ):
@@ -690,8 +702,8 @@ def process_frames(
     rollback or a later frame's refill removed from a receipt counts
     as unused without further accounting.
 
-    A `PROOF` frame calls its verifier in the pure context through
-    `verify_claim`, and is charged its full execution budget.
+    A `PROOF` frame evaluates its verifier through `verify_claim`, and
+    is charged its full execution budget.
 
     Unlike `process_top_level`, this flow can invalidate the whole
     transaction: a proof frame's claim not holding, a `VERIFY` frame

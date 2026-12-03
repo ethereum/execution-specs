@@ -187,29 +187,28 @@ class GasCosts:
     """  # noqa: E501
 
     # Frames
-    PRECOMPILE_SECP256K1_VERIFIER: Final[ExecutionGas] = ExecutionGas(
-        Uint(3000)
-    )
+    PROTOCOL_VERIFIER_SECP256K1: Final[ExecutionGas] = ExecutionGas(Uint(3000))
     """
-    Cost of the [`secp256k1_verifier`][v] precompile on every input.
+    Cost of the [`secp256k1_verifier`][v] protocol verifier on every input.
 
-    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.secp256k1.secp256k1_verifier
+    [v]: ref:ethereum.forks.bogota.vm.protocol_verifiers.secp256k1.secp256k1_verifier
     """  # noqa: E501
 
-    PRECOMPILE_P256_VERIFIER: Final[ExecutionGas] = ExecutionGas(Uint(6900))
+    PROTOCOL_VERIFIER_P256: Final[ExecutionGas] = ExecutionGas(Uint(6900))
     """
-    Cost of the [`p256_verifier`][v] precompile on every input.
+    Cost of the [`p256_verifier`][v] protocol verifier on every input.
 
-    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.p256.p256_verifier
-    """  # noqa: E501
+    [v]: ref:ethereum.forks.bogota.vm.protocol_verifiers.p256.p256_verifier
+    """
 
-    PRECOMPILE_LEANSPHINCS_VERIFIER: Final[ExecutionGas] = ExecutionGas(
+    PROTOCOL_VERIFIER_LEANSPHINCS: Final[ExecutionGas] = ExecutionGas(
         Uint(13200)
     )
     """
-    Cost of the [`leansphincs_verifier`][v] precompile on every input.
+    Cost of the [`leansphincs_verifier`][v] protocol verifier on every
+    input.
 
-    [v]: ref:ethereum.forks.bogota.vm.precompiled_contracts.proof_verifiers.leansphincs.leansphincs_verifier
+    [v]: ref:ethereum.forks.bogota.vm.protocol_verifiers.leansphincs.leansphincs_verifier
     """  # noqa: E501
 
     # Block
@@ -282,7 +281,7 @@ class GasCosts:
     OPCODE_TXPARAM: Final[ExecutionGas] = BASE
     OPCODE_FRAMEDATALOAD: Final[ExecutionGas] = VERY_LOW
     OPCODE_FRAMEPARAM: Final[ExecutionGas] = BASE
-    OPCODE_PROOFPARAM: Final[ExecutionGas] = BASE
+    OPCODE_HASCLAIM: Final[ExecutionGas] = VERY_LOW
 
     # Dynamic Opcode Components
     OPCODE_FRAMEDATACOPY_BASE: Final[ExecutionGas] = VERY_LOW

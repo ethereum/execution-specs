@@ -139,9 +139,10 @@ class KZGProofError(ExceptionalHalt):
     pass
 
 
-class InvalidProof(ExceptionalHalt):
+class CallToProtocolVerifier(ExceptionalHalt):
     """
-    Raised when a proof verifier precompile rejects its input.
+    Raised when a message call targets a protocol verifier, a claim-only
+    address that is valid only as the verifier of a proof frame.
     """
 
     pass
