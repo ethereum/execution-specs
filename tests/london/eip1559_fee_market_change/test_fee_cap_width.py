@@ -151,37 +151,36 @@ def test_fee_cap_at_balance_limit(
         gas_limit=GAS_LIMIT,
         max_priority_fee_per_gas=max_priority_fee_per_gas,
     )
-    # The value and any blob fee, which the fee cap does not scale.
-    other_costs = tx.copy(max_fee_per_gas=0).signer_minimum_balance(fork=fork)
-    largest_fee_cap = (MAX_BALANCE - other_costs) // tx.gas_limit
+    # What the sender owes at a zero fee cap: the value and any blob fee.
+    fixed_costs = tx.copy(max_fee_per_gas=0).signer_minimum_balance(fork=fork)
+    largest_fee_cap = (MAX_BALANCE - fixed_costs) // GAS_LIMIT
 
     if above_largest:
+        fee_cap = largest_fee_cap + 1
         # No balance covers this cost, so a client may reject it as an
         # overflow before it reads the balance.
-        tx = tx.copy(
-            max_fee_per_gas=largest_fee_cap + 1,
-            error=[
-                TransactionException.INSUFFICIENT_ACCOUNT_FUNDS,
-                TransactionException.GASLIMIT_PRICE_PRODUCT_OVERFLOW,
-            ],
-        )
-        assert tx.signer_minimum_balance(fork=fork) > MAX_BALANCE
-        pre.fund_address(sender, MAX_BALANCE)
+        error = [
+            TransactionException.INSUFFICIENT_ACCOUNT_FUNDS,
+            TransactionException.GASLIMIT_PRICE_PRODUCT_OVERFLOW,
+        ]
         post = {
             witness: Account(storage={}),
             sender: Account(nonce=tx.nonce),
         }
     else:
-        tx = tx.copy(max_fee_per_gas=largest_fee_cap)
-        upfront_cost = tx.signer_minimum_balance(fork=fork)
-        assert upfront_cost <= MAX_BALANCE
-        pre.fund_address(sender, upfront_cost)
+        fee_cap = largest_fee_cap
+        error = None
         post = {
             witness: Account(
                 storage={0: BASE_FEE_PER_GAS + max_priority_fee_per_gas}
             ),
             sender: Account(nonce=tx.nonce + 1),
         }
+
+    tx = tx.copy(max_fee_per_gas=fee_cap, error=error)
+    upfront_cost = tx.signer_minimum_balance(fork=fork)
+    assert (upfront_cost > MAX_BALANCE) == above_largest
+    pre.fund_address(sender, min(upfront_cost, MAX_BALANCE))
 
     state_test(
         env=Environment(base_fee_per_gas=BASE_FEE_PER_GAS),

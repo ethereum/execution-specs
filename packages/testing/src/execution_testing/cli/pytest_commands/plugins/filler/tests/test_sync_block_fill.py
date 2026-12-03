@@ -216,6 +216,48 @@ INVALID_MODULE = textwrap.dedent(
     """
 )
 
+REDELIVERY_MODULE = textwrap.dedent(
+    """\
+    import pytest
+
+    from execution_testing import (
+        Block,
+        BlockAccessListExpectation,
+        BlockException,
+        Bytes,
+        Transaction,
+    )
+
+
+    @pytest.mark.valid_from("Amsterdam")
+    @pytest.mark.blockchain_test_engine_only
+    @pytest.mark.exception_test
+    def test_redelivered_then_extended(blockchain_test, pre) -> None:
+        # The first copy carries the wrong list under the canonical
+        # header, so both copies are one block.
+        tx =Transaction(to=0, value=1, sender=pre.fund_eoa())
+        wrong_list = BlockAccessListExpectation().modify_rlp(
+            lambda _: Bytes(b"\\xc0")
+        )
+        blockchain_test(
+            pre=pre,
+            post={},
+            blocks=[
+                Block(
+                    txs=[tx],
+                    expected_block_access_list=wrong_list,
+                    exception=[
+                        BlockException.INVALID_BLOCK_ACCESS_LIST,
+                        BlockException.INVALID_BLOCK_HASH,
+                    ],
+                ),
+                Block(txs=[tx]),
+                Block(),
+            ],
+        )
+    """
+)
+
 ERROR_CODE_MODULE = textwrap.dedent(
     """\
     import pytest
@@ -609,6 +651,29 @@ def test_invalid_chains_carry_the_appended_block(
         "no sync block can be derived above a head whose pinned blob "
         "fields overflow the child's excess derivation"
     )
+
+
+def test_redelivered_block_below_a_later_leaf_has_no_target(
+    pytester: pytest.Pytester,
+) -> None:
+    """
+    A block first rejected for its delivered list, then accepted below a
+    later leaf, keeps no target: the rejected copy's would build on the
+    block's parent state, and the later leaf's target carries the block.
+    """
+    test_module = make_test_module(
+        pytester, REDELIVERY_MODULE, "test_redelivery.py"
+    )
+    output = fill(pytester, test_module, "--fork", "Amsterdam")
+
+    engine_x = fixtures_of_format(output, "blockchain_tests_engine_x")
+    (fixture,) = engine_x.values()
+    rejected, accepted, _ = fixture["engineNewPayloads"]
+    assert (
+        rejected["params"][0]["blockHash"]
+        == accepted["params"][0]["blockHash"]
+    ), "both copies are one block"
+    assert_sync_payloads_above(fixture, blocks=3, leaf_indices=[2])
 
 
 def test_error_code_chain_keeps_its_announcement(
