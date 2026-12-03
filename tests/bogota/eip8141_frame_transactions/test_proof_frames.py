@@ -725,25 +725,58 @@ def test_verifier_precompile_gas(
 
 
 @pytest.mark.parametrize(
-    "msg_zero", [pytest.param(True, id="sig_hash"), pytest.param(False)]
+    "msg_zero,signs_sig_hash",
+    [
+        pytest.param(True, True, id="sig_hash"),
+        pytest.param(False, False, id="msg"),
+        pytest.param(
+            True,
+            False,
+            id="zero_msg_proof_over_zero_digest",
+            marks=pytest.mark.exception_test,
+        ),
+        pytest.param(
+            False,
+            True,
+            id="msg_proof_over_sig_hash",
+            marks=pytest.mark.exception_test,
+        ),
+    ],
 )
 def test_secp256k1_proof_of_another_account(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     msg_zero: bool,
+    signs_sig_hash: bool,
 ) -> None:
     """
     Prove a claim by an account other than the sender, over the
     canonical signature hash or an explicit digest: the verifier checks
-    the key, not the sender.
+    the key, not the sender. A proof signing the other digest than the
+    claim names fails: a zero `msg` never stands for the zero digest.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
     other = pre.fund_eoa(amount=0)
-    proof = Frame.proof(other, msg=None if msg_zero else DIGEST)
-    tx = proving_tx(sender, target, [proof])
-    expect_outcome(state_test, pre, fork, sender, target, tx, True)
+    match msg_zero, signs_sig_hash:
+        case True, False:
+            proof = Frame.proof(other, proof=other.sign_message(Hash(0)))
+        case False, True:
+            proof = Frame.proof(other, msg=DIGEST)
+            # Signing the transaction fills in a signature of the
+            # canonical signature hash, while the claim names `DIGEST`.
+            proof.signed_by = other
+        case _:
+            proof = Frame.proof(other, msg=None if msg_zero else DIGEST)
+    valid = msg_zero == signs_sig_hash
+    tx = proving_tx(
+        sender,
+        target,
+        [proof],
+        error=None if valid else INVALID_EXECUTION,
+    )
+    expect_outcome(state_test, pre, fork, sender, target, tx, valid)
 
 
 # --- Contract verifiers ----------------------------------------------------
