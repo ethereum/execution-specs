@@ -34,12 +34,14 @@ from execution_testing import (
     LeanSphincsKey,
     Op,
     P256Signer,
+    StateTestFiller,
     Transaction,
 )
 
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
 from tests.osaka.eip7951_p256verify_precompiles.spec import Spec as Spec7951
 
+from .proof_helpers import DIGEST, protocol_verifier_proof
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -490,4 +492,190 @@ def test_bal_proof_frame_accounts(
         pre=pre,
         blocks=[block],
         post={sender: Account(nonce=1)},
+    )
+
+
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.parametrize(
+    "touch",
+    [
+        "evaluated_only",
+        "staticcall",
+        "call_in_reverting_frame",
+        "frame_target",
+        "balance",
+        "extcodehash",
+    ],
+)
+def test_bal_protocol_verifier_touched(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    touch: str,
+) -> None:
+    """
+    List a protocol verifier in the block access list once anything but
+    a proof frame's evaluation touches it, in a transaction whose proof
+    frame also evaluates it.
+
+    Only the evaluation is exempt (EIP-8141 protocol verifiers). A call
+    to the verifier or a frame that targets it halts, and a reverting
+    frame discards its accesses, yet each still read the account
+    (EIP-7928 exceptional halts).
+    """
+    sender = pre.fund_eoa()
+    proofs = [Frame.proof(sender)]
+    if protocol_verifier != sender.proof_verifier:
+        # The default code needs the sender's own proof besides.
+        proofs.append(
+            protocol_verifier_proof(protocol_verifier, sender, msg=DIGEST)
+        )
+
+    written = Op.SSTORE(
+        SLOT,
+        WRITTEN_VALUE,
+        key_warm=False,
+        original_value=0,
+        current_value=0,
+        new_value=WRITTEN_VALUE,
+    )
+    outcome = FrameOutcome.SUCCESS
+    if touch == "evaluated_only":
+        code = written
+    elif touch == "staticcall":
+        code = (
+            Op.POP(
+                Op.STATICCALL(
+                    gas=0, address=protocol_verifier, address_warm=False
+                )
+            )
+            + written
+        )
+    elif touch == "call_in_reverting_frame":
+        code = (
+            Op.POP(
+                Op.CALL(gas=0, address=protocol_verifier, address_warm=False)
+            )
+            + written
+            + Op.REVERT(0, 0)
+        )
+        outcome = FrameOutcome.REVERT
+    elif touch == "frame_target":
+        code = written
+    elif touch == "balance":
+        code = (
+            Op.POP(Op.BALANCE(address=protocol_verifier, address_warm=False))
+            + written
+        )
+    elif touch == "extcodehash":
+        code = (
+            Op.POP(
+                Op.EXTCODEHASH(address=protocol_verifier, address_warm=False)
+            )
+            + written
+        )
+    else:
+        raise ValueError(f"unknown touch: {touch}")
+    toucher = pre.deploy_contract(code=code)
+
+    frames = [
+        *proofs,
+        Frame.verify(),
+        Frame.sender(
+            target=toucher,
+            code=code,
+            gas_limit=WRITE_FRAME_GAS,
+            outcome=outcome,
+        ),
+    ]
+    if touch == "frame_target":
+        frames.append(
+            Frame.default(target=protocol_verifier, outcome=FrameOutcome.HALT)
+        )
+    tx = Transaction(sender=sender, frames=frames).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            toucher: Account(
+                storage={
+                    SLOT: WRITTEN_VALUE
+                    if outcome is FrameOutcome.SUCCESS
+                    else 0
+                }
+            ),
+        },
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                protocol_verifier: (
+                    None
+                    if touch == "evaluated_only"
+                    else BalAccountExpectation.empty()
+                ),
+            },
+        ),
+    )
+
+
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.parametrize(
+    "budget",
+    ["warm_access", "one_gas_short_of_cold_access", "cold_access"],
+)
+def test_bal_protocol_verifier_target_entry_charge(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    budget: str,
+) -> None:
+    """
+    List the protocol verifier a frame targets in the block access list
+    only when the frame's gas covers the verifier's cold access.
+
+    The frame halts and forfeits its budget at every budget, so its
+    receipt cannot tell a halt on the access charge from the halt on the
+    claim-only target: the block access list alone shows that outside a
+    proof frame a protocol verifier is not warm.
+    """
+    sender = pre.fund_eoa()
+
+    entry_gas = fork.frame_entry_gas_calculator()
+    if budget == "warm_access":
+        gas_limit = entry_gas(target_warm=True)
+    elif budget == "one_gas_short_of_cold_access":
+        gas_limit = entry_gas(target_warm=False) - 1
+    elif budget == "cold_access":
+        gas_limit = entry_gas(target_warm=False)
+    else:
+        raise ValueError(f"unknown budget: {budget}")
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame.default(
+                target=protocol_verifier,
+                gas_limit=gas_limit,
+                outcome=FrameOutcome.HALT,
+            ),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce=1)},
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                protocol_verifier: (
+                    BalAccountExpectation.empty()
+                    if budget == "cold_access"
+                    else None
+                ),
+            },
+        ),
     )

@@ -199,3 +199,62 @@ def test_value_transfer_exceeding_balance_to_precompile_delegate(
             }
         ),
     )
+
+
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.parametrize(
+    "affordable",
+    [
+        pytest.param(True, id="affordable"),
+        pytest.param(False, id="exceeding_balance"),
+    ],
+)
+def test_value_transfer_to_protocol_verifier(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    affordable: bool,
+) -> None:
+    """
+    Transfer value to a protocol verifier from a `SENDER` frame, with a
+    sponsor paying.
+
+    A protocol verifier is claim-only, so the frame halts and forfeits
+    its whole budget, and the value stays with the sender. The balance
+    check comes first: a value the sender cannot cover reverts the frame
+    for its target's access alone, as it does for any other target.
+    """
+    sender = pre.fund_eoa(amount=TRANSFER_VALUE)
+    payer = pre.fund_eoa()
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
+            Frame.verify(flags=Spec.APPROVE_EXECUTION),
+            Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
+            Frame.sender(
+                target=protocol_verifier,
+                value=TRANSFER_VALUE if affordable else TRANSFER_VALUE + 1,
+                outcome=FrameOutcome.HALT
+                if affordable
+                else FrameOutcome.REVERT,
+            ),
+        ],
+    ).resolve_frames(fork, payer=payer)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1, balance=TRANSFER_VALUE),
+            protocol_verifier: Account.NONEXISTENT,
+        },
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                protocol_verifier: BalAccountExpectation.empty(),
+            }
+        ),
+    )

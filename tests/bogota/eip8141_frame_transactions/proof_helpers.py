@@ -6,6 +6,7 @@ from typing import Any, Optional, Tuple
 from cryptography.hazmat.primitives.asymmetric import ec
 from execution_testing import (
     EOA,
+    Address,
     Bytes,
     Frame,
     Hash,
@@ -175,3 +176,38 @@ def p256_half_order_proof() -> Bytes:
     r = _p256_public_point(k)[0] % SECP256R1N
     d = _half_order_private_key(r, k, SECP256R1N)
     return p256_proof(r, SECP256R1N // 2, *_p256_public_point(d))
+
+
+def protocol_verifier_proof(
+    verifier: Address, secp256k1_signer: EOA, **overrides: Any
+) -> Frame:
+    """
+    Return a proof frame with a proof the protocol verifier `verifier`
+    accepts: by `secp256k1_signer` for the secp256k1 verifier, and by the
+    fixed key of these helpers for each other scheme. Keyword arguments
+    are those of `Frame.proof`.
+    """
+    for signer in (secp256k1_signer, P256_SIGNER, LEANSPHINCS_KEY):
+        if signer.proof_verifier == verifier:
+            return Frame.proof(signer, **overrides)
+    raise ValueError(f"no signer for the protocol verifier {verifier}")
+
+
+def secp256k1_proof_with_nonce(signer: EOA, nonce: int) -> Bytes:
+    """
+    Return `signer`'s valid secp256k1 proof `v || r || s` of `DIGEST`
+    made with the ECDSA nonce `nonce`, so not the proof its
+    deterministic signing gives.
+    """
+    assert signer.key is not None
+    nonce_point = PrivateKey(nonce.to_bytes(32, "big")).public_key
+    compressed = nonce_point.format(compressed=True)
+    r = int.from_bytes(compressed[1:], "big")
+    v = compressed[0] - 2
+    z = int.from_bytes(DIGEST, "big")
+    d = int.from_bytes(signer.key, "big")
+    s = pow(nonce, -1, SECP256K1N) * (z + r * d) % SECP256K1N
+    if s > SECP256K1N // 2:
+        # The low-`s` form of the same signature.
+        s, v = SECP256K1N - s, v ^ 1
+    return Bytes(bytes([v]) + r.to_bytes(32, "big") + s.to_bytes(32, "big"))

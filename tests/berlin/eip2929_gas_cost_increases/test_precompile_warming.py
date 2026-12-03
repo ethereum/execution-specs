@@ -73,9 +73,17 @@ def precompile_addresses_in_predecessor_successor(
         for i in range(highest_in_range + 1, highest_in_range + extra_range)
     }
     extra_precompiles_outside_range = {Address(highest_overall + 1)}
+    # EIP-8141 protocol verifiers are not precompiles: nothing warms
+    # them, before or after the fork that introduces them.
+    protocol_verifiers = set(
+        get_transition_fork_predecessor(fork).protocol_verifiers()
+    ) | set(get_transition_fork_successor(fork).protocol_verifiers())
 
     all_precompiles = (
-        all_precompiles | extra_precompiles | extra_precompiles_outside_range
+        all_precompiles
+        | extra_precompiles
+        | extra_precompiles_outside_range
+        | protocol_verifiers
     )
 
     for address in sorted(all_precompiles):
@@ -115,6 +123,8 @@ def test_precompile_warming(
         gas cost).
     2. New precompiles added in a fork are "cold" before the fork and become
         "warm" after.
+    3. The EIP-8141 protocol verifiers of either fork, which are not
+        precompiles, are "cold" before and after the fork.
     """
     sender = pre.fund_eoa()
     call_cost_slot = 0

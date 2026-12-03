@@ -9,6 +9,9 @@ own gas. A successful frame commits everything it accessed to the warm
 journal shared across frames; a reverting or halting frame discards
 its accesses, so nothing it touched stays warm.
 
+A protocol verifier is no precompile: outside a proof frame it starts
+cold, and becomes warm as any other address does.
+
 The tests observe warmth in two ways: by measuring the gas of a
 `BALANCE` on a subject address inside a frame, and by declaring a
 frame's target warm or cold, which the frame receipt's `gas_used`
@@ -19,6 +22,7 @@ from typing import Any
 
 import pytest
 from execution_testing import (
+    AccessList,
     Account,
     Address,
     Alloc,
@@ -30,6 +34,7 @@ from execution_testing import (
     FrameOutcome,
     Op,
     StateTestFiller,
+    Storage,
     Transaction,
 )
 
@@ -91,6 +96,16 @@ def outcome_tail(outcome: FrameOutcome) -> Bytecode:
             return Op.INVALID
         case _:
             raise ValueError(f"no code ends a frame as {outcome}")
+
+
+def account_read(opcode: Op, subject: Address, *, warm: bool) -> Bytecode:
+    """
+    Return code reading `subject`'s account with `opcode` and leaving
+    nothing on the stack, priced as a warm or a cold access.
+    """
+    if opcode == Op.EXTCODECOPY:
+        return Op.EXTCODECOPY(address=subject, size=0, address_warm=warm)
+    return Op.POP(opcode(address=subject, address_warm=warm))
 
 
 def test_sender_is_warm(
@@ -459,3 +474,274 @@ def test_warmth_from_inner_call(
             probe.address: probe.post_account,
         },
     )
+
+
+@pytest.mark.with_all_precompiles
+def test_precompile_is_warm(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    precompile: int,
+) -> None:
+    """
+    Measure a `BALANCE` of each precompile from a `DEFAULT` frame: the
+    precompiles are warm at the entry of every frame.
+    """
+    sender = pre.fund_eoa()
+    probe = BalanceProbe(pre, Address(precompile), fork, warm=True)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            probe.measure_frame(),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            probe.address: probe.post_account,
+        },
+    )
+
+
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.parametrize(
+    "opcode", [Op.BALANCE, Op.EXTCODESIZE, Op.EXTCODEHASH, Op.EXTCODECOPY]
+)
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(Spec.MODE_DEFAULT, id="default_frame"),
+        pytest.param(Spec.MODE_VERIFY, id="verify_frame"),
+        pytest.param(Spec.MODE_SENDER, id="sender_frame"),
+    ],
+)
+def test_protocol_verifier_is_cold(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    opcode: Op,
+    mode: int,
+) -> None:
+    """
+    Read a protocol verifier's account twice in a frame of each mode,
+    after the sender's own proof frame evaluated the secp256k1 verifier.
+
+    A protocol verifier is warm only in a proof frame's own access sets,
+    so the first read is cold and the second warm. The frame receipt
+    pins the gas, which keeps the code free of state writes and so able
+    to run in a `VERIFY` frame.
+    """
+    sender = pre.fund_eoa()
+    code = (
+        account_read(opcode, protocol_verifier, warm=False)
+        + account_read(opcode, protocol_verifier, warm=True)
+        + Op.STOP
+    )
+    reader = pre.deploy_contract(code=code)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame(
+                target=reader,
+                mode=mode,
+                code=code,
+                gas_limit=TOUCH_FRAME_GAS,
+            ),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
+
+
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.with_all_call_opcodes
+def test_verifier_call_access_charge(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    call_opcode: Op,
+) -> None:
+    """
+    Measure two calls to a protocol verifier, then a `BALANCE` of it,
+    in one frame.
+
+    Each call fails, but only after its access to the verifier is
+    charged and recorded: the first call pays the cold access, and the
+    second call and the `BALANCE` pay the warm one.
+    """
+    sender = pre.fund_eoa()
+    cold_call = call_opcode(gas=0, address=protocol_verifier)
+    warm_call = call_opcode(
+        gas=0, address=protocol_verifier, address_warm=True
+    )
+    balance = Op.BALANCE(address=protocol_verifier, address_warm=True)
+
+    storage = Storage()
+    code = Bytecode()
+    for measured in (cold_call, warm_call, balance):
+        code += CodeGasMeasure(
+            code=measured,
+            extra_stack_items=1,
+            sstore_key=storage.store_next(measured.gas_cost(fork)),
+        )
+    caller = pre.deploy_contract(code=code)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame.default(target=caller, code=code),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            caller: Account(storage=storage),
+        },
+    )
+
+
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.with_all_call_opcodes
+@pytest.mark.parametrize(
+    "child_outcome,frame_outcome,carries",
+    [
+        pytest.param(None, FrameOutcome.SUCCESS, True, id="frame_succeeds"),
+        pytest.param(
+            FrameOutcome.REVERT,
+            FrameOutcome.SUCCESS,
+            False,
+            id="child_reverts",
+        ),
+        pytest.param(None, FrameOutcome.REVERT, False, id="frame_reverts"),
+    ],
+)
+def test_warmth_from_failed_verifier_call(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    call_opcode: Op,
+    child_outcome: FrameOutcome | None,
+    frame_outcome: FrameOutcome,
+    carries: bool,
+) -> None:
+    """
+    Call a protocol verifier in one frame and measure a `BALANCE` of it
+    in the next.
+
+    The failed call leaves the verifier accessed in the context that
+    made the call, so its warmth follows that context like any other
+    access: a successful frame carries it to the next frame, and a
+    reverting child call or frame discards it. Without a child, the
+    frame's own code makes the call.
+    """
+    sender = pre.fund_eoa()
+    calling_code = Op.POP(call_opcode(gas=0, address=protocol_verifier))
+    if child_outcome is None:
+        frame_code = calling_code + outcome_tail(frame_outcome)
+        execution_gas = frame_code.execution_cost(fork)
+    else:
+        child_code = calling_code + outcome_tail(child_outcome)
+        child = pre.deploy_contract(code=child_code)
+        frame_code = Op.POP(Op.CALL(gas=Op.GAS, address=child)) + outcome_tail(
+            frame_outcome
+        )
+        execution_gas = frame_code.execution_cost(
+            fork
+        ) + child_code.execution_cost(fork)
+    target = pre.deploy_contract(code=frame_code)
+    probe = BalanceProbe(pre, protocol_verifier, fork, warm=carries)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame.default(
+                target=target,
+                gas_limit=TOUCH_FRAME_GAS,
+                outcome=frame_outcome,
+                execution_gas=execution_gas,
+            ),
+            probe.measure_frame(),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            probe.address: probe.post_account,
+        },
+    )
+
+
+@pytest.mark.with_all_protocol_verifiers
+def test_protocol_verifier_as_coinbase_is_warm(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+) -> None:
+    """
+    Measure a `BALANCE` of a protocol verifier that is the block's
+    coinbase: the coinbase is warm in every frame, whatever its address.
+    """
+    sender = pre.fund_eoa()
+    probe = BalanceProbe(pre, protocol_verifier, fork, warm=True)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            probe.measure_frame(),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        env=Environment(fee_recipient=protocol_verifier),
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            probe.address: probe.post_account,
+        },
+    )
+
+
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.with_all_tx_types(selector=lambda tx_type: tx_type in (1, 2))
+def test_protocol_verifier_in_access_list_is_warm(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    tx_type: int,
+) -> None:
+    """
+    Measure a `BALANCE` of a protocol verifier that the transaction's
+    access list names: the access list warms it like any other address.
+    """
+    probe = BalanceProbe(pre, protocol_verifier, fork, warm=True)
+
+    tx = Transaction(
+        ty=tx_type,
+        sender=pre.fund_eoa(),
+        to=probe.address,
+        access_list=[AccessList(address=protocol_verifier, storage_keys=[])],
+    )
+
+    state_test(pre=pre, tx=tx, post={probe.address: probe.post_account})

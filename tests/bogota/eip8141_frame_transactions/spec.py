@@ -58,6 +58,9 @@ class Spec:
     )
     ATOMIC_BATCH_FLAG = FrameFlag.ATOMIC_BATCH
     PROOF_COMMIT_FLAG = FrameFlag.PROOF_COMMIT
+    # Flag bit 4, the lowest reserved bit: no frame of any mode may set
+    # it. It is no `FrameFlag` member, since it has no meaning.
+    RESERVED_FLAG = 0x10
 
     # Protocol verifiers, at placeholder addresses, and their fixed
     # costs.

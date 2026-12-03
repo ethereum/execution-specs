@@ -11,7 +11,7 @@ contract verifier.
 """
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import List, Optional
 
 import pytest
 from execution_testing import (
@@ -497,3 +497,254 @@ def test_eoa_migrates_to_account(
             target: Account(storage={SLOT_EXECUTED: 1} if valid else {}),
         },
     )
+
+
+THRESHOLD = 2
+"""Signers a threshold account needs, of the three it trusts."""
+
+
+def threshold_account_code(owners: List[Owner]) -> Bytecode:
+    """
+    Return the code of an account that approves when at least `THRESHOLD`
+    of `owners` prove their claim over the canonical signature hash.
+
+    It tests for each owner's claim once, so it counts signers and not
+    proof frames.
+    """
+    signers = Bytecode()
+    for position, owner in enumerate(owners):
+        signers += claim_holds(owner, Op.TXPARAM(Spec.TXPARAM_SIG_HASH))
+        if position:
+            signers += Op.ADD
+    return Conditional(
+        condition=Op.GT(signers, THRESHOLD - 1),
+        if_true=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT),
+        if_false=Op.REVERT(0, 0),
+    )
+
+
+@pytest.mark.parametrize(
+    "signers",
+    [
+        pytest.param([0, 1], id="two_signers"),
+        pytest.param([2, 0], id="two_other_signers"),
+        pytest.param([0, 1, 2], id="three_signers"),
+        pytest.param([1], id="one_signer", marks=pytest.mark.exception_test),
+        pytest.param(
+            [1, 1], id="one_signer_twice", marks=pytest.mark.exception_test
+        ),
+    ],
+)
+def test_threshold_account_counts_signers(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    signers: List[int],
+) -> None:
+    """
+    Authorize a 2-of-3 account that tests for each owner's claim with
+    `HASCLAIM`: two owners' proof frames meet the threshold, and two
+    proof frames of the same owner do not, since they prove one claim.
+    """
+    owners = [
+        make_owner(scheme, pre, 1)
+        for scheme in ("secp256k1", "p256", "contract")
+    ]
+    sender = pre.deploy_contract(
+        threshold_account_code(owners), balance=10**18
+    )
+    target = pre.deploy_contract(BODY_CODE)
+    valid = len(set(signers)) >= THRESHOLD
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[
+            *[owners[signer].proof() for signer in signers],
+            Frame.verify(),
+            Frame.sender(target=target),
+        ],
+        error=None if valid else INVALID_EXECUTION,
+    )
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=2 if valid else 1),
+            target: Account(storage={SLOT_EXECUTED: 1} if valid else {}),
+        },
+    )
+
+
+SLOT_PAYMASTER_OWNER = 0
+"""Storage slot of the paymaster holding its owner's address."""
+
+INVALID_PROOF = 0x09BDE339
+"""Selector of the `InvalidProof()` error the pay helper reverts with."""
+
+PAY_HELPER_CODE = Conditional(
+    # The word pushed first is a placeholder for the helper's own
+    # address, which its constructor writes.
+    condition=Op.EQ(Op.ADDRESS, Op.PUSH32(0)),
+    if_true=Op.REVERT(0, 0),
+    if_false=Conditional(
+        condition=Op.EQ(Op.CALLDATASIZE, 64),
+        if_true=Conditional(
+            condition=Op.HASCLAIM(
+                Op.CALLDATALOAD(32),
+                Op.CALLDATALOAD(0),
+                Op.TXPARAM(Spec.TXPARAM_SIG_HASH),
+            ),
+            if_true=Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT),
+            if_false=Op.MSTORE(0, Op.SHL(224, INVALID_PROOF))
+            + Op.REVERT(0, 4),
+        ),
+        if_false=Op.REVERT(0, 0),
+    ),
+)
+"""
+The pay path of the EIP's reference paymaster, the logic of
+`assets/eip-8141/CanonicalPaymasterPay.yul`: called through
+`DELEGATECALL` with `owner || verifier`, it approves the calling paymaster
+as payer when the transaction proves the owner's claim over the canonical
+signature hash, and it refuses a direct call.
+"""
+
+SELF_PLACEHOLDER = slice(1, 33)
+"""Where `PAY_HELPER_CODE` holds the helper's own address."""
+
+assert bytes(PAY_HELPER_CODE)[0] == Op.PUSH32.int()
+assert bytes(PAY_HELPER_CODE)[SELF_PLACEHOLDER] == bytes(32)
+
+
+def pay_helper_initcode() -> Bytes:
+    """
+    Return the pay helper's initcode: its constructor writes the address
+    it is deployed at over the placeholder, as the Yul's `setimmutable`
+    does.
+    """
+    runtime = bytes(PAY_HELPER_CODE)
+
+    def constructor(runtime_offset: int) -> Bytecode:
+        return (
+            Op.CODECOPY(0, runtime_offset, len(runtime))
+            + Op.MSTORE(SELF_PLACEHOLDER.start, Op.ADDRESS)
+            + Op.RETURN(0, len(runtime))
+        )
+
+    runtime_offset = len(constructor(0xFF))
+    assert len(constructor(runtime_offset)) == runtime_offset
+    return Bytes(bytes(constructor(runtime_offset)) + runtime)
+
+
+def paymaster_code(pay_helper: Address) -> Bytecode:
+    """
+    Return the code of a paymaster as the `receive` function of
+    `assets/eip-8141/CanonicalPaymaster.sol` behaves: a call with value
+    deposits, and a call without is the pay frame, passed on to
+    `pay_helper` with the stored owner and the secp256k1 verifier.
+    """
+    pay = (
+        Op.MSTORE(0, Op.SLOAD(SLOT_PAYMASTER_OWNER))
+        + Op.MSTORE(32, Spec.SECP256K1_VERIFIER)
+        + Conditional(
+            condition=Op.DELEGATECALL(
+                gas=Op.GAS, address=pay_helper, args_offset=0, args_size=64
+            ),
+            if_true=Op.STOP,
+            if_false=Op.RETURNDATACOPY(0, 0, Op.RETURNDATASIZE)
+            + Op.REVERT(0, Op.RETURNDATASIZE),
+        )
+    )
+    return Conditional(condition=Op.CALLVALUE, if_true=Op.STOP, if_false=pay)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param("owner_proof"),
+        pytest.param("no_owner_proof", marks=pytest.mark.exception_test),
+        pytest.param("other_key", marks=pytest.mark.exception_test),
+        pytest.param("other_msg", marks=pytest.mark.exception_test),
+        pytest.param("other_verifier", marks=pytest.mark.exception_test),
+        pytest.param("direct_call", marks=pytest.mark.exception_test),
+    ],
+)
+def test_reference_paymaster_pay_path(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    case: str,
+) -> None:
+    """
+    Sponsor a transaction through the pay path of the EIP's reference
+    paymaster, which approves payment on its owner's secp256k1 claim
+    over the canonical signature hash and on nothing else.
+
+    The transaction deploys the pay helper, so the helper's constructor
+    runs. The helper holds a balance of its own, which a pay frame
+    calling it directly cannot spend.
+    """
+    owner = make_owner("secp256k1", pre, 1)
+    initcode = pay_helper_initcode()
+    factory = fork.deterministic_factory_contract_address()
+    assert factory is not None
+    pay_helper = compute_create2_address(factory, SALT, initcode)
+    pre.fund_address(pay_helper, 10**18)
+    paymaster = pre.deploy_contract(
+        paymaster_code(pay_helper),
+        storage={SLOT_PAYMASTER_OWNER: owner.signer},
+        balance=10**18,
+    )
+    sender = pre.fund_eoa()
+    target = pre.deploy_contract(BODY_CODE)
+
+    pay = Frame.verify(flags=Spec.APPROVE_PAYMENT, target=paymaster)
+    owner_proofs = [owner.proof()]
+    match case:
+        case "owner_proof":
+            pass
+        case "no_owner_proof":
+            owner_proofs = []
+        case "other_key":
+            owner_proofs = [make_owner("secp256k1", pre, 2).proof()]
+        case "other_msg":
+            owner_proofs = [owner.proof(ATTESTED)]
+        case "other_verifier":
+            owner_proofs = [forged_claim(owner, pre, None)]
+        case "direct_call":
+            pay = Frame.verify(
+                flags=Spec.APPROVE_PAYMENT,
+                target=pay_helper,
+                data=bytes(Hash(owner.key))
+                + bytes(Hash(Spec.SECP256K1_VERIFIER, left_padding=True)),
+            )
+        case _:
+            raise ValueError(case)
+    valid = case == "owner_proof"
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            *owner_proofs,
+            Frame.default(
+                target=factory,
+                data=bytes(SALT) + bytes(initcode),
+                **DEPLOY_GAS,
+            ),
+            Frame.verify(flags=Spec.APPROVE_EXECUTION),
+            pay,
+            Frame.sender(target=target),
+        ],
+        error=None if valid else INVALID_EXECUTION,
+    )
+    deployed = bytearray(bytes(PAY_HELPER_CODE))
+    deployed[SELF_PLACEHOLDER] = Hash(pay_helper, left_padding=True)
+    post = {
+        sender: Account(nonce=int(valid), balance_change=0),
+        target: Account(storage={SLOT_EXECUTED: 1} if valid else {}),
+        # Neither the sender nor the helper paid, so the paymaster did.
+        pay_helper: Account(
+            code=bytes(deployed) if valid else b"", balance=10**18
+        ),
+    }
+    state_test(pre=pre, tx=tx, post=post)

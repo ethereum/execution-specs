@@ -651,6 +651,80 @@ def test_default_code_refuses_explicit_digest_proof(
 
 
 @pytest.mark.parametrize(
+    "payment_target,proven,valid",
+    [
+        pytest.param(
+            "sender", ["sender"], True, id="sender_pays_on_one_proof"
+        ),
+        pytest.param(
+            "payer", ["sender", "payer"], True, id="payer_pays_on_own_proof"
+        ),
+        pytest.param(
+            "payer",
+            ["sender"],
+            False,
+            id="payer_without_proof",
+            marks=pytest.mark.exception_test,
+        ),
+        pytest.param(
+            "payer",
+            ["payer"],
+            False,
+            id="sender_without_proof",
+            marks=pytest.mark.exception_test,
+        ),
+    ],
+)
+def test_default_code_claim_of_frame_target(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    payment_target: str,
+    proven: List[str],
+    valid: bool,
+) -> None:
+    """
+    Test that the default code of each `VERIFY` frame tests for the
+    secp256k1 claim of that frame's resolved target: a sponsor's frame
+    needs the sponsor's proof and the sender's frame the sender's,
+    while one proof serves both frames of a sender that pays for itself.
+    """
+    accounts = {
+        "sender": pre.fund_eoa(amount=FUNDS),
+        "payer": pre.fund_eoa(amount=FUNDS),
+    }
+    sender, payer = accounts["sender"], accounts[payment_target]
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            *[Frame.proof(accounts[account]) for account in proven],
+            Frame.verify(flags=Spec.APPROVE_EXECUTION),
+            Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
+        ],
+        error=(
+            None
+            if valid
+            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
+        ),
+    ).resolve_frames(fork, payer=payer)
+
+    # Only the payer's balance changes, by the fee of a valid transaction.
+    fee = (
+        GasFee(tx, gas=tx.frame_settlement(fork).payer_gas_used())
+        if valid
+        else 0
+    )
+    post = {
+        account: Account(
+            nonce=int(valid and account == sender),
+            balance_change=-fee if account == payer else 0,
+        )
+        for account in accounts.values()
+    }
+    state_test(pre=pre, tx=tx, post=post)
+
+
+@pytest.mark.parametrize(
     "granted",
     [
         pytest.param(True, id="granted_returns_memory"),
@@ -853,6 +927,53 @@ def test_default_code_approves_only_in_verify_frame(
         pre=pre,
         tx=tx,
         post={sender: Account(nonce=1 if approves else 0)},
+    )
+
+
+@pytest.mark.parametrize(
+    "mode,value",
+    [
+        pytest.param(Spec.MODE_DEFAULT, 0, id="default_frame"),
+        pytest.param(Spec.MODE_SENDER, 0, id="sender_frame"),
+        pytest.param(Spec.MODE_SENDER, 1, id="sender_frame_with_value"),
+    ],
+)
+def test_default_code_takes_data_outside_verify_frame(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    mode: int,
+    value: int,
+) -> None:
+    """
+    Test that a `DEFAULT` or `SENDER` frame carrying data to a codeless
+    account succeeds, as a call to empty code does: only a `VERIFY`
+    frame's default code requires empty data.
+    """
+    sender = pre.fund_eoa()
+    recipient = pre.fund_eoa(amount=1)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame(
+                mode=mode,
+                target=recipient,
+                value=value,
+                data=Bytes(b"\x01"),
+                gas_limit_delta=0,
+            ),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            recipient: Account(balance=1 + value),
+        },
     )
 
 
