@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from spec256k1 import PublicKey
 
 from execution_testing.base_types import (
+    LEANSPHINCS_VERIFIER,
     P256_VERIFIER,
     SECP256K1_VERIFIER,
     AccessList,
@@ -646,10 +647,27 @@ def test_proof_frame_defaults_to_signer_verifier(signer: Any) -> None:
     assert frame.data[32:64] == bytes(32)
     assert len(frame.proof_bytes) == signer.signature_length
     assert int(frame.state_gas_limit) == 0
-    assert int(frame.gas_limit) == 100 + (
-        3_000 if signer.proof_verifier == SECP256K1_VERIFIER else 6_900
+    assert int(frame.gas_limit) == (
+        transaction_types.PROOF_FRAME_PRECOMPILE_ENTRY_GAS
+        + transaction_types.VERIFIER_PRECOMPILE_GAS[signer.proof_verifier]
     )
     assert frame.signed_by is signer
+
+
+def test_proof_frame_gas_matches_fork() -> None:
+    """
+    The verifier costs and the entry charge `Frame.proof` budgets match
+    the fork's: each verifier precompile's fixed cost, and a warm access.
+    """
+    gas_costs = Bogota.gas_costs()
+    assert transaction_types.VERIFIER_PRECOMPILE_GAS == {
+        SECP256K1_VERIFIER: gas_costs.PRECOMPILE_SECP256K1_VERIFIER,
+        P256_VERIFIER: gas_costs.PRECOMPILE_P256_VERIFIER,
+        LEANSPHINCS_VERIFIER: gas_costs.PRECOMPILE_LEANSPHINCS_VERIFIER,
+    }
+    assert transaction_types.PROOF_FRAME_PRECOMPILE_ENTRY_GAS == (
+        Bogota.frame_entry_gas_calculator()(target_warm=True)
+    )
 
 
 @pytest.mark.parametrize("signer", SIGNERS)

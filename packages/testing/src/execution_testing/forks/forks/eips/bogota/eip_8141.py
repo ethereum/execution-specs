@@ -10,7 +10,14 @@ https://eips.ethereum.org/EIPS/eip-8141
 from dataclasses import replace
 from typing import Callable, Dict, List, Mapping, Sequence
 
-from execution_testing.base_types import Address, Bytes
+from execution_testing.base_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    PROOF_CLAIM_LENGTH,
+    SECP256K1_VERIFIER,
+    Address,
+    Bytes,
+)
 from execution_testing.base_types.conversions import BytesConvertible
 from execution_testing.vm import OpcodeBase, Opcodes
 
@@ -28,14 +35,7 @@ EXPIRY_VERIFIER_BYTECODE = bytes.fromhex(
     "60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd"
 )
 
-# The verifier precompiles' addresses are to be assigned by the EIP; these
-# are placeholders within the EIP-1352 precompile range.
-SECP256K1_VERIFIER_ADDRESS = 0x81A1
-P256_VERIFIER_ADDRESS = 0x81A2
-LEANSPHINCS_VERIFIER_ADDRESS = 0x81A3
-
 PROOF_FRAME_MODE = 4
-PROOF_CLAIM_LENGTH = 64
 
 
 class _DatalessFrame:
@@ -79,11 +79,9 @@ class EIP8141(BaseFork):
     def precompiles(cls) -> List[Address]:
         """Add the proof verifier precompiles."""
         return [
-            Address(SECP256K1_VERIFIER_ADDRESS, label="SECP256K1_VERIFIER"),
-            Address(P256_VERIFIER_ADDRESS, label="P256_VERIFIER"),
-            Address(
-                LEANSPHINCS_VERIFIER_ADDRESS, label="LEANSPHINCS_VERIFIER"
-            ),
+            SECP256K1_VERIFIER,
+            P256_VERIFIER,
+            LEANSPHINCS_VERIFIER,
         ] + super(EIP8141, cls).precompiles()
 
     @classmethod

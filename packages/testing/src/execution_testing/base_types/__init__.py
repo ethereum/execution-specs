@@ -54,6 +54,7 @@ from .serialization import (
 from .signer_types import (
     LEANSPHINCS_VERIFIER,
     P256_VERIFIER,
+    PROOF_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     Signer,
 )
@@ -81,6 +82,7 @@ __all__ = (
     "FixedSizeBytes",
     "LEANSPHINCS_VERIFIER",
     "P256_VERIFIER",
+    "PROOF_CLAIM_LENGTH",
     "SECP256K1_VERIFIER",
     "ForkBlobSchedule",
     "ForkHash",
