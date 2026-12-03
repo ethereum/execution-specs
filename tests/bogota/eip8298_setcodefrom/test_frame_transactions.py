@@ -17,6 +17,8 @@ from execution_testing import (
     Alloc,
     BalAccountAbsentValues,
     BalAccountExpectation,
+    BalCodeChange,
+    BalNonceChange,
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
@@ -315,5 +317,78 @@ def test_frame2_adoption_and_bal(
                 code=final_code,
                 storage={RESULT_SLOT: 1, 1: 1},
             )
+        },
+    )
+
+
+def test_created_account_last_write_decides_bal_form(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Verify the BAL form of an account created in a frame transaction is
+    decided by the last write to its code hash:
+    - Frame 1 creates the account with code `X`.
+    - Frame 2 adopts `Y`, which is written when the frame ends.
+    - Frame 3 adopts a pre-existing twin of `X`. The write restores `X`, but
+      the last write is an adoption, so the BAL records the hash-only form
+      `[idx, b"", keccak(X)]` and not the creation form `[idx, X]`.
+    """
+    x_code = Op.SSTORE(0, Op.SETCODEFROM(Op.CALLDATALOAD(0))) + Op.STOP
+    y_code = Op.SSTORE(1, Op.SETCODEFROM(Op.CALLDATALOAD(0))) + Op.STOP
+    twin_x = pre.deploy_contract(x_code)
+    template_y = pre.deploy_contract(y_code)
+    initcode = Initcode(deploy_code=x_code)
+    factory = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.POP(Op.CREATE(0, 0, Op.CALLDATASIZE))
+        + Op.STOP
+    )
+    created = compute_create_address(address=factory, nonce=1)
+    sender = pre.deploy_contract(approve_then(Op.STOP), balance=10**18)
+
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[
+            Frame.verify(),
+            Frame.default(target=factory, data=initcode),
+            Frame.default(target=created, data=word(template_y)),
+            Frame.default(target=created, data=word(twin_x)),
+        ],
+    )
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[tx],
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        created: BalAccountExpectation(
+                            nonce_changes=[
+                                BalNonceChange(
+                                    block_access_index=1, post_nonce=1
+                                )
+                            ],
+                            code_changes=adoption(1, x_code),
+                            absent_values=BalAccountAbsentValues(
+                                code_changes=[
+                                    BalCodeChange(
+                                        block_access_index=1,
+                                        new_code=x_code,
+                                    ),
+                                    *adoption(1, y_code),
+                                ]
+                            ),
+                        ),
+                    }
+                ),
+            )
+        ],
+        post={
+            created: Account(code=x_code, nonce=1, storage={0: 1, 1: 1}),
+            twin_x: Account(code=x_code, storage={}),
+            template_y: Account(code=y_code, storage={}),
         },
     )
