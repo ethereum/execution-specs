@@ -8,6 +8,7 @@ from execution_testing import (
     Account,
     Alloc,
     Environment,
+    Fork,
     Op,
     StateTestFiller,
     Transaction,
@@ -24,30 +25,40 @@ pytestmark = [pytest.mark.valid_at("EIP7843"), pytest.mark.mainnet]
 def test_slotnum_mainnet(
     state_test: StateTestFiller,
     pre: Alloc,
+    fork: Fork,
 ) -> None:
     """
-    Test that SLOTNUM executes and pushes one stack item.
+    Test that SLOTNUM pushes a nonzero slot number.
 
-    Asserts on `POP(SLOTNUM)` followed by a storage write rather than
-    on the slot value itself, so the test remains valid when
-    `execute`-ed against a live network, where the slot number is
-    whatever the consensus layer transmits and cannot be controlled by
-    the test.
+    Stores `ISZERO(ISZERO(SLOTNUM))` rather than the slot value itself,
+    so the test remains valid when `execute`-ed against a live network,
+    where the slot number is whatever the consensus layer transmits and
+    cannot be controlled by the test, but is never zero.
     """
+    code = Op.SSTORE(
+        0,
+        Op.ISZERO(Op.ISZERO(Op.SLOTNUM)),
+        # gas accounting
+        original_value=0xDEADBEEF,
+    )
     contract = pre.deploy_contract(
-        code=Op.POP(Op.SLOTNUM) + Op.SSTORE(0, 1),
+        code=code,
         storage={"0x00": "0xdeadbeef"},
     )
+
+    gas_limit = fork.transaction_intrinsic_cost_calculator()() + code.gas_cost(
+        fork
+    )
+
     tx = Transaction(
-        ty=0x02,
         to=contract,
         sender=pre.fund_eoa(),
-        gas_limit=200_000,
+        gas_limit=gas_limit,
     )
     post = {contract: Account(storage={"0x00": 1})}
 
     state_test(
-        env=Environment(),
+        env=Environment(slot_number=1),
         pre=pre,
         tx=tx,
         post=post,
