@@ -1735,6 +1735,33 @@ def test_proofparam(
     )
 
 
+def test_proofparam_gas(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    Charge `PROOFPARAM` its fork price, which the frame's receipt gas,
+    derived from its code, pins.
+    """
+    sender = pre.fund_eoa()
+    code = Op.SSTORE(0, Op.PROOFPARAM(0, Spec.PROOFPARAM_VERIFIER)) + Op.STOP
+    recorder = pre.deploy_contract(code=code)
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            Frame.verify(),
+            Frame.sender(target=recorder, code=code),
+        ],
+    ).resolve_frames(fork)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={recorder: Account(storage={0: Spec.SECP256K1_VERIFIER})},
+    )
+
+
 @pytest.mark.parametrize(
     "frame_index,param",
     [
