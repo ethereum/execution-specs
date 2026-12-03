@@ -30,8 +30,9 @@ MAX_BALANCE = 2**256 - 1
 
 pytestmark = [
     pytest.mark.valid_from("London"),
+    # A frame transaction (type 6) has no `to` and cannot be copied.
     pytest.mark.with_all_typed_transactions(
-        selector=lambda tx_type: tx_type >= 2,
+        selector=lambda tx_type: tx_type >= 2 and tx_type != 6,
     ),
     pytest.mark.execute(
         pytest.mark.skip(reason="Needs balances above any live chain's supply")
