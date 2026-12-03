@@ -14,6 +14,7 @@ Supported Opcodes:
 """
 
 import random
+from typing import Callable
 
 import pytest
 from execution_testing import (
@@ -102,10 +103,14 @@ def test_not_op(
     )
 
 
-SHIFT_FUNCTIONS = {Op.SHL: shl, Op.SHR: shr, Op.SAR: sar}
-
-
-@pytest.mark.parametrize("opcode", list(SHIFT_FUNCTIONS))
+@pytest.mark.parametrize(
+    "opcode,shift_fn",
+    [
+        pytest.param(Op.SHL, shl, id="opcode_SHL"),
+        pytest.param(Op.SHR, shr, id="opcode_SHR"),
+        pytest.param(Op.SAR, sar, id="opcode_SAR"),
+    ],
+)
 @pytest.mark.parametrize(
     "shift_amounts",
     [
@@ -125,6 +130,7 @@ def test_shifts(
     pre: Alloc,
     fork: Fork,
     opcode: Op,
+    shift_fn: Callable[[int, int], int],
     shift_amounts: list[int],
     gas_benchmark_value: int,
 ) -> None:
@@ -145,21 +151,20 @@ def test_shifts(
     code_prefix = setup + Op.JUMPDEST
     code_suffix = Op.JUMP(len(setup))
     room = fork.max_code_size() - len(code_prefix) - len(code_suffix)
+    block_size = len(Op.PUSH32[0]) + 2 * len(pool) + len(Op.POP)
     body = Bytecode()
-    while True:
+
+    for _ in range(room // block_size):
         value = rng.getrandbits(256)
-        block: Bytecode = Op.PUSH32[value]
+        body += Op.PUSH32[value]
         # A new order for every value, so the instruction sequence does
         # not repeat.
         for dup, amount in rng.sample(pool, len(pool)):
-            block += dup + opcode
+            body += dup + opcode
             if amount < 256:
-                value = SHIFT_FUNCTIONS[opcode](value, amount)
+                value = shift_fn(value, amount)
                 assert value not in (0, 2**256 - 1)
-        block += Op.POP
-        if len(body) + len(block) > room:
-            break
-        body += block
+        body += Op.POP
 
     tx = Transaction(
         to=pre.deploy_contract(code=code_prefix + body + code_suffix),
