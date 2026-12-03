@@ -683,6 +683,18 @@ def test_proof_frame_explicit_msg_signed_at_once(signer: Any) -> None:
     assert frame.proof_bytes == signer.sign_message(msg)
 
 
+@pytest.mark.parametrize("signer", SIGNERS)
+def test_proof_frame_rejects_zero_msg_to_sign(signer: Any) -> None:
+    """
+    A zero `msg` stands for the canonical signature hash, so the helper
+    refuses to sign the zero digest for it; an explicit proof is kept.
+    """
+    with pytest.raises(AssertionError, match="zero msg"):
+        Frame.proof(signer, msg=Hash(0))
+    proof = signer.sign_message(Hash(0))
+    assert Frame.proof(signer, proof=proof).proof_bytes == proof
+
+
 @pytest.mark.parametrize(
     "commit,read,flags",
     [

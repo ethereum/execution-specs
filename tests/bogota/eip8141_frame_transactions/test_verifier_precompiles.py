@@ -93,7 +93,10 @@ def test_verifier_precompile_evm_call(
         Spec.LEANSPHINCS_VERIFIER: LEANSPHINCS_KEY,
     }
     msg = Hash(0) if case == "zero_msg" else DIGEST
-    verifier_input = Frame.proof(signers[verifier], msg=msg).data
+    signer = signers[verifier]
+    verifier_input = Frame.proof(
+        signer, msg=msg, proof=signer.sign_message(msg)
+    ).data
     if case == "invalid_proof":
         verifier_input = Bytes(
             verifier_input[:-1] + bytes([verifier_input[-1] ^ 1])
