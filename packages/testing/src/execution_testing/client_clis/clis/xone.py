@@ -22,13 +22,15 @@ class XoneExceptionMapper(ExceptionMapper):
         BlockException.BLOCK_ACCESS_LIST_GAS_LIMIT_EXCEEDED: (
             "block access list exceeds size constraint"
         ),
-        # xone reports a block access list hash mismatch as "access list
-        # hash: header Some(..), executed Some(..)". Its short text "invalid
-        # block access list" (a payload whose block access list is not valid
-        # RLP) is deliberately not mapped: four INCORRECT_BLOCK_FORMAT
-        # fixtures return that same string. Do not map INCORRECT_BLOCK_FORMAT
-        # here until a complete run shows it is safe.
-        BlockException.INVALID_BLOCK_ACCESS_LIST: "access list hash: header",
+        # xone returns this short text from engine newPayload when the
+        # payload's blockAccessList is present but is not canonical RLP:
+        # decode fails, or a round-trip re-encode differs. That covers
+        # malformed RLP and non-minimal scalar encodings
+        # (INVALID_BLOCK_ACCESS_LIST), and also a duplicate or
+        # mis-ordered account list (INCORRECT_BLOCK_FORMAT). A hash
+        # mismatch uses a different string, mapped by regex below.
+        BlockException.INVALID_BLOCK_ACCESS_LIST: "invalid block access list",
+        BlockException.INCORRECT_BLOCK_FORMAT: "invalid block access list",
         BlockException.INVALID_BLOCK_HASH: "blockhash mismatch",
         BlockException.INVALID_BAL_HASH: "blockhash mismatch",
     }
@@ -37,7 +39,8 @@ class XoneExceptionMapper(ExceptionMapper):
             r"gas floor \(.+\) exceeds the gas limit \(.+\)"
         ),
         TransactionException.INTRINSIC_GAS_TOO_LOW: (
-            r"call gas cost \(.+\) exceeds the gas limit \(.+\)"
+            r"call gas cost \(.+\) exceeds the gas limit \(.+\)|"
+            r"gas floor \(.+\) exceeds the gas limit \(.+\)"
         ),
         TransactionException.INSUFFICIENT_ACCOUNT_FUNDS: (
             r"lack of funds \(.+\) for max fee \(.+\)"

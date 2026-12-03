@@ -25,6 +25,11 @@ XONE_MESSAGES: List[Tuple[str, ExceptionBase]] = [
         TransactionException.INTRINSIC_GAS_BELOW_FLOOR_GAS_COST,
     ),
     (
+        "transaction 0: transaction validation error: gas floor (16777240) "
+        "exceeds the gas limit (16777216)",
+        TransactionException.INTRINSIC_GAS_TOO_LOW,
+    ),
+    (
         "transaction 0: transaction validation error: call gas cost (1) "
         "exceeds the gas limit (0)",
         TransactionException.INTRINSIC_GAS_TOO_LOW,
@@ -51,9 +56,11 @@ def test_message_maps_to_exception(
     assert expected in result
 
 
-def test_short_block_access_list_text_is_not_mapped() -> None:
-    """The short text shared with INCORRECT_BLOCK_FORMAT stays unmapped."""
+def test_short_block_access_list_text_is_mapped() -> None:
+    """The short text for a non-canonical block access list is mapped."""
     result = XoneExceptionMapper().message_to_exception(
         "invalid block access list"
     )
-    assert isinstance(result, UndefinedException)
+    assert not isinstance(result, UndefinedException)
+    assert BlockException.INVALID_BLOCK_ACCESS_LIST in result
+    assert BlockException.INCORRECT_BLOCK_FORMAT in result
