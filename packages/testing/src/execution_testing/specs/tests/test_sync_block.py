@@ -30,7 +30,7 @@ from execution_testing.specs.blockchain import (
     Block,
     BlockchainTest,
     BuiltBlock,
-    record_sync_payload_leaf,
+    record_sync_payload_candidate,
     sync_block_context_unavailable,
 )
 from execution_testing.test_types import Alloc, Environment
@@ -192,28 +192,60 @@ def leaf(number: int) -> BuiltBlock:
     return BuiltBlock.model_construct(**fields)
 
 
+Candidates = Dict[Hash, Tuple[BuiltBlock, Alloc | LazyAlloc]]
+
+
 def test_a_rejected_leaf_authored_twice_keeps_one_target() -> None:
     """Two rejected copies of one block share the first copy's target."""
     first_alloc, second_alloc = Alloc(), Alloc()
-    candidates: List[Tuple[BuiltBlock, Alloc | LazyAlloc]] = []
-    record_sync_payload_leaf(candidates, leaf(1), first_alloc, valid=False)
-    record_sync_payload_leaf(candidates, leaf(1), second_alloc, valid=False)
-    assert len(candidates) == 1
-    assert candidates[0][1] is first_alloc
+    candidates: Candidates = {}
+    for alloc in (first_alloc, second_alloc):
+        record_sync_payload_candidate(
+            candidates, leaf(1), alloc, valid=False, leaf=True
+        )
+    ((_, kept_alloc),) = candidates.values()
+    assert kept_alloc is first_alloc
 
 
-def test_an_accepted_copy_replaces_the_rejected_leaf() -> None:
+def test_an_accepted_leaf_replaces_its_rejected_copy() -> None:
     """
-    A block rejected for its delivered payload and later accepted gets
-    one target, built on the accepted copy's post-state and placed last.
+    A block rejected for its delivered payload and later accepted as a
+    leaf gets one target, built on the accepted copy's post-state and
+    placed last.
     """
     rejected_alloc, other_alloc, accepted_alloc = Alloc(), Alloc(), Alloc()
-    candidates: List[Tuple[BuiltBlock, Alloc | LazyAlloc]] = []
-    record_sync_payload_leaf(candidates, leaf(1), rejected_alloc, valid=False)
-    record_sync_payload_leaf(candidates, leaf(2), other_alloc, valid=False)
-    record_sync_payload_leaf(candidates, leaf(1), accepted_alloc, valid=True)
-    assert [c.header.number for c, _ in candidates] == [2, 1]
-    assert candidates[-1][1] is accepted_alloc
+    candidates: Candidates = {}
+    record_sync_payload_candidate(
+        candidates, leaf(1), rejected_alloc, valid=False, leaf=True
+    )
+    record_sync_payload_candidate(
+        candidates, leaf(2), other_alloc, valid=False, leaf=True
+    )
+    record_sync_payload_candidate(
+        candidates, leaf(1), accepted_alloc, valid=True, leaf=True
+    )
+    targets = list(candidates.values())
+    assert [head.header.number for head, _ in targets] == [2, 1]
+    assert targets[-1][1] is accepted_alloc
+
+
+def test_an_accepted_block_below_a_leaf_drops_its_rejected_copy() -> None:
+    """
+    A block rejected for its delivered payload and later accepted below
+    another leaf keeps no target of its own.
+    """
+    candidates: Candidates = {}
+    record_sync_payload_candidate(
+        candidates, leaf(1), Alloc(), valid=False, leaf=True
+    )
+    record_sync_payload_candidate(
+        candidates, leaf(1), Alloc(), valid=True, leaf=False
+    )
+    assert not candidates
+    record_sync_payload_candidate(
+        candidates, leaf(2), Alloc(), valid=True, leaf=True
+    )
+    assert [head.header.number for head, _ in candidates.values()] == [2]
 
 
 # A distinguishing substring of each clause's reason, so every refused
