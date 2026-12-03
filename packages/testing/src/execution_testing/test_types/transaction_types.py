@@ -1435,6 +1435,8 @@ class Transaction(
             frame.data = Bytes(
                 frame.proof_claim + signer.sign_message(sig_hash)
             )
+            # `signed_by` marks a frame still to be signed, so a later
+            # `sign()` leaves this one alone.
             frame.signed_by = None
 
     def sign(self: "Transaction") -> None:
