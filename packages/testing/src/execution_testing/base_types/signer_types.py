@@ -6,17 +6,17 @@ from .base_types import Address, Bytes, Hash
 
 SECP256K1_VERIFIER = Address(0x81A1, label="SECP256K1_VERIFIER")
 """
-Placeholder address of the
+Provisional address of the
 [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) secp256k1 protocol
-verifier, whose address the EIP leaves to be assigned. A protocol
-verifier is valid only as the verifier of a proof frame.
+verifier, which the EIP assigns for devnets. A protocol verifier is
+valid only as the verifier of a proof frame.
 """
 
 P256_VERIFIER = Address(0x81A2, label="P256_VERIFIER")
-"""Placeholder address of the EIP-8141 P-256 protocol verifier."""
+"""Provisional address of the EIP-8141 P-256 protocol verifier."""
 
 LEANSPHINCS_VERIFIER = Address(0x81A3, label="LEANSPHINCS_VERIFIER")
-"""Placeholder address of the EIP-8141 leanSPHINCS protocol verifier."""
+"""Provisional address of the EIP-8141 leanSPHINCS protocol verifier."""
 
 PROOF_CLAIM_LENGTH = 64
 """Length of a proof frame's claim: `key (32 bytes) || msg (32 bytes)`."""

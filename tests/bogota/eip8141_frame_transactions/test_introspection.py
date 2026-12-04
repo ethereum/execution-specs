@@ -472,11 +472,11 @@ def test_frameparam_halts(
             Op.POP(Op.TXPARAM(0x06)),
             id="txparam_removed_max_cost",
         ),
-        # The transaction no longer reports how many proof frames it
-        # has: code tests for a claim with `HASCLAIM` instead.
+        # The state gas selector moved down to `0x0B`, which leaves the
+        # selector it had undefined.
         pytest.param(
-            Op.POP(Op.TXPARAM(0x0B)),
-            id="txparam_removed_proof_count",
+            Op.POP(Op.TXPARAM(0x0C)),
+            id="txparam_former_state_gas_left",
         ),
         # `HASCLAIM` takes a verifier, a key and a message, so two
         # operands underflow the stack.

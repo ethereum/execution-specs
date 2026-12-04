@@ -45,7 +45,7 @@ class TransactionParameter(UintEnum):
     SIG_HASH = Uint(0x08)
     FRAME_COUNT = Uint(0x09)
     CURRENT_FRAME_INDEX = Uint(0x0A)
-    STATE_GAS_LEFT = Uint(0x0C)
+    STATE_GAS_LEFT = Uint(0x0B)
 
 
 @final

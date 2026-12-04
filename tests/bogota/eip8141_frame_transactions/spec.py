@@ -26,7 +26,7 @@ class ReferenceSpec:
 
 
 ref_spec_8141 = ReferenceSpec(
-    "EIPS/eip-8141.md", "a2db636f922dc54652c9f446136c8ced3aea2c5f"
+    "EIPS/eip-8141.md", "83dfd67e34e009355dce4788145b396433381593"
 )
 
 
@@ -62,8 +62,8 @@ class Spec:
     # it. It is no `FrameFlag` member, since it has no meaning.
     RESERVED_FLAG = 0x10
 
-    # Protocol verifiers, at placeholder addresses, and their fixed
-    # costs.
+    # Protocol verifiers, at the EIP's provisional devnet addresses,
+    # and their fixed costs.
     SECP256K1_VERIFIER = SECP256K1_VERIFIER
     P256_VERIFIER = P256_VERIFIER
     LEANSPHINCS_VERIFIER = LEANSPHINCS_VERIFIER
@@ -87,7 +87,7 @@ class Spec:
     TXPARAM_SIG_HASH = 0x08
     TXPARAM_FRAME_COUNT = 0x09
     TXPARAM_CURRENT_FRAME_INDEX = 0x0A
-    TXPARAM_STATE_GAS_LEFT = 0x0C
+    TXPARAM_STATE_GAS_LEFT = 0x0B
 
     # FRAMEPARAM selectors
     FRAMEPARAM_RESOLVED_TARGET = 0x00

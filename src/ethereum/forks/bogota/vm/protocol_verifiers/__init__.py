@@ -22,10 +22,10 @@ from ethereum.utils.byte import left_pad_zero_bytes
 
 from ...utils.hexadecimal import hex_to_address
 
-# The EIP leaves the addresses of its protocol verifiers to be assigned:
-# these are placeholders within the range EIP-1352 reserves for
-# precompiles, outside the active precompiles and the range EIP-7587
-# reserves for RIPs.
+# The EIP assigns these addresses provisionally, for devnets. Final
+# addresses must lie within the range EIP-1352 reserves for precompiles,
+# outside the active precompiles and the range EIP-7587 reserves for
+# RIPs.
 SECP256K1_VERIFIER_ADDRESS = hex_to_address("0x81a1")
 P256_VERIFIER_ADDRESS = hex_to_address("0x81a2")
 LEANSPHINCS_VERIFIER_ADDRESS = hex_to_address("0x81a3")

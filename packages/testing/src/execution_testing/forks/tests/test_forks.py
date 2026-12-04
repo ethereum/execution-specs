@@ -438,9 +438,9 @@ def test_protocol_verifiers() -> None:
 def test_protocol_verifier_addresses() -> None:
     """
     Each protocol verifier has an address of its own where EIP-8141 says
-    the addresses are to be assigned: inside the range EIP-1352 reserves
-    for precompiles and outside the range EIP-7587 reserves for RIPs.
-    The fork lists the verifiers that the specification evaluates.
+    the final addresses must lie: inside the range EIP-1352 reserves for
+    precompiles and outside the range EIP-7587 reserves for RIPs. The
+    fork lists the verifiers that the specification evaluates.
     """
     verifiers = Bogota.protocol_verifiers()
     assert len(set(verifiers)) == len(verifiers)

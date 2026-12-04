@@ -6028,7 +6028,7 @@ class Opcodes(Opcode, Enum):
 
     Inputs
     ----
-    - param: parameter selector (0x00-0x04, 0x07-0x0A, 0x0C)
+    - param: parameter selector (0x00-0x04, 0x07-0x0B)
 
     Outputs
     ----
