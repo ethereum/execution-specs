@@ -13,9 +13,6 @@ CLAUDE.local.md
 mb/
 .devcontainer
 
-# Benchmark fixed opcode counts
-.fixed_opcode_counts.json
-
 # C extensions
 *.so
 
@@ -106,3 +103,4 @@ docs/tests/
 docs/getting_started/contributing.md
 docs/getting_started/security.md
 docs/filling_tests/filling_tests_command_line_options.md
+docs/running_tests/consume/client_runner_schemas.md

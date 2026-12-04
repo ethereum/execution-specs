@@ -63,6 +63,7 @@ from ..vm.gas import (
     tx_state_gas_used,
 )
 from ..vm.precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
+from ..vm.protocol_verifiers.mapping import PROTOCOL_VERIFIERS
 from . import (
     BlockEnvironment,
     Evm,
@@ -70,19 +71,22 @@ from . import (
     TransactionEnvironment,
     copy_frame_context,
     emit_transfer_log,
+    is_pure_context,
     restore_frame_context,
 )
 from .eoa_delegation import resolve_delegated_code_address, set_delegation
 from .exceptions import (
     AddressCollision,
+    CallToProtocolVerifier,
     ExceptionalHalt,
     InvalidContractPrefix,
+    InvalidInPureContext,
     InvalidOpcode,
     OutOfGasError,
     Revert,
     StackDepthLimitError,
 )
-from .instructions import Ops, op_implementation
+from .instructions import PURE_CONTEXT_ADMITTED_OPS, Ops, op_implementation
 from .runtime import get_valid_jump_destinations
 
 STACK_DEPTH_LIMIT = Uint(1024)
@@ -464,7 +468,14 @@ def process_call(evm: Evm) -> Evm:
                     evm.current_target,
                     evm.value,
                 )
-        if evm.code_address in PRE_COMPILED_CONTRACTS:
+        if evm.code_address in PROTOCOL_VERIFIERS:
+            # A protocol verifier is claim-only: a proof frame evaluates
+            # it without a message call, so every message call to it
+            # halts. A call to an account that delegates to one is not a
+            # call to it, and executes nothing, as for a precompile.
+            if not evm.disable_precompiles:
+                raise CallToProtocolVerifier(evm.code_address)
+        elif evm.code_address in PRE_COMPILED_CONTRACTS:
             if not evm.disable_precompiles:
                 evm_trace(evm, PrecompileStart(evm.code_address))
                 PRE_COMPILED_CONTRACTS[evm.code_address](evm)
@@ -477,6 +488,10 @@ def process_call(evm: Evm) -> Evm:
                     raise InvalidOpcode(evm.code[evm.pc]) from e
 
                 evm_trace(evm, OpStart(op))
+                if op not in PURE_CONTEXT_ADMITTED_OPS and is_pure_context(
+                    evm.tx_env
+                ):
+                    raise InvalidInPureContext(op)
                 op_implementation[op](evm)
                 evm_trace(evm, OpEnd())
 

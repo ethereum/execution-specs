@@ -6,11 +6,20 @@ from typing import Any, Dict, Iterator, List, Tuple, Type
 import pytest
 from ethereum.forks.bogota.keyed_nonces import nonce_slot
 from ethereum.forks.bogota.transactions.frame_transaction import NONCE_MANAGER
+from ethereum.forks.bogota.vm.protocol_verifiers.mapping import (
+    PROTOCOL_VERIFIERS,
+)
 from ethereum_types.bytes import Bytes20
 from ethereum_types.numeric import U256
 from pydantic import BaseModel
 
-from execution_testing.base_types import Address, BlobSchedule
+from execution_testing.base_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    SECP256K1_VERIFIER,
+    Address,
+    BlobSchedule,
+)
 from execution_testing.vm import Opcodes
 
 from ..base_fork import BaseFork, BaseForkMeta, GasDimension, SystemCallPhase
@@ -34,6 +43,7 @@ from ..forks.forks import (
     Paris,
     Prague,
     Shanghai,
+    TangerineWhistle,
     add_bpo_scenarios,
     first_free_bpo_slot,
 )
@@ -416,6 +426,38 @@ def test_precompiles() -> None:  # noqa: D103
     assert sorted(Cancun.precompiles()) == list(range(1, 11))
 
 
+def test_protocol_verifiers() -> None:
+    """
+    The protocol verifiers arrive with EIP-8141, and none of them is a
+    precompile.
+    """
+    assert Amsterdam.protocol_verifiers() == []
+    assert Bogota.protocol_verifiers() == [
+        SECP256K1_VERIFIER,
+        P256_VERIFIER,
+        LEANSPHINCS_VERIFIER,
+    ]
+    assert not set(Bogota.protocol_verifiers()) & set(Bogota.precompiles())
+
+
+def test_protocol_verifier_addresses() -> None:
+    """
+    Each protocol verifier has an address of its own where EIP-8141 says
+    the final addresses must lie: inside the range EIP-1352 reserves for
+    precompiles and outside the range EIP-7587 reserves for RIPs. The
+    fork lists the verifiers that the specification evaluates.
+    """
+    verifiers = Bogota.protocol_verifiers()
+    assert len(set(verifiers)) == len(verifiers)
+    for verifier in verifiers:
+        address = int.from_bytes(verifier, "big")
+        assert 0 < address <= 0xFFFF
+        assert address not in range(0x100, 0x200)
+    assert {bytes(verifier) for verifier in verifiers} == {
+        bytes(verifier) for verifier in PROTOCOL_VERIFIERS
+    }
+
+
 @pytest.mark.parametrize("fork", sorted(ALL_FORKS, key=str), ids=str)
 def test_system_contract_request_types(fork: Fork) -> None:
     """
@@ -449,12 +491,12 @@ def test_system_contract_call_phases(fork: Fork) -> None:
 
 def test_frame_mode_count() -> None:
     """
-    Count no frame modes before frame transactions, the three EIP-8141
+    Count no frame modes before frame transactions, the four EIP-8141
     modes, and EIP-7906's `ASSERT` on top of them.
     """
     assert Osaka.frame_mode_count() == 0
     assert Amsterdam.frame_mode_count() == 0
-    assert Bogota.frame_mode_count() == 4
+    assert Bogota.frame_mode_count() == 5
 
 
 def test_tx_types() -> None:  # noqa: D103
@@ -1366,3 +1408,47 @@ def test_bpo_scenarios_are_selected_with_their_fork(
         single_fork={forks_until}, forks_from=set(), forks_until=set()
     )
     assert scenarios_in(single) == set()
+
+
+@pytest.mark.parametrize("fork", [Frontier, Homestead], ids=str)
+@pytest.mark.parametrize("available_gas", [0, 63, 64, 100_000])
+def test_max_call_gas_forwarded_before_eip150(
+    fork: Type[BaseFork], available_gas: int
+) -> None:
+    """Test that a call can forward all the available gas before EIP-150."""
+    assert fork.max_call_gas_forwarded(available_gas) == available_gas
+
+
+@pytest.mark.parametrize(
+    "fork", [TangerineWhistle, Berlin, Osaka, Bogota], ids=str
+)
+@pytest.mark.parametrize(
+    "available_gas, forwarded",
+    [
+        (0, 0),
+        (63, 63),
+        (64, 63),
+        (127, 126),
+        (128, 126),
+        # `available - available // 64`, not `available * 63 // 64`, which
+        # is one less whenever `available` is not a multiple of 64.
+        (100_000, 98_438),
+    ],
+)
+def test_max_call_gas_forwarded_from_eip150(
+    fork: Type[BaseFork], available_gas: int, forwarded: int
+) -> None:
+    """Test that a call withholds one 64th of the gas from EIP-150 on."""
+    assert fork.max_call_gas_forwarded(available_gas) == forwarded
+
+
+@pytest.mark.parametrize(
+    "fork", [Frontier, Homestead, TangerineWhistle, Berlin, Bogota], ids=str
+)
+@pytest.mark.parametrize("gas", [0, 1, 62, 63, 64, 2300, 98_438, 1_000_003])
+def test_min_gas_for_call_forward(fork: Type[BaseFork], gas: int) -> None:
+    """Test that the least gas forwarding `gas` is exactly the boundary."""
+    available_gas = fork.min_gas_for_call_forward(gas)
+    assert fork.max_call_gas_forwarded(available_gas) >= gas
+    if available_gas > 0:
+        assert fork.max_call_gas_forwarded(available_gas - 1) < gas

@@ -209,43 +209,11 @@ class FrameGasInfo(Protocol):
         """Return the frame's target, deciding the value transfer cost."""
         ...
 
-
-class FrameSignatureGasInfo(Protocol):
-    """
-    Structural view of an EIP-8141 signature entry's contribution to
-    the transaction's intrinsic gas. The test ``FrameSignature``
-    satisfies it via its ``scheme``, ``signer``, ``msg``, and
-    ``signature`` fields.
-    """
-
     @property
-    def scheme(self) -> int:
-        """Return the signature scheme, charged per its verification."""
-        ...
-
-    @property
-    def signer(self) -> BytesConvertible:
-        """Return the signer bytes, priced as calldata."""
-        ...
-
-    @property
-    def msg(self) -> BytesConvertible:
-        """Return the message bytes, priced as calldata."""
-        ...
-
-    @property
-    def signature(self) -> BytesConvertible:
+    def mode(self) -> int:
         """
-        Return the raw signature bytes, priced as calldata when `msg` is
-        not empty.
-        """
-        ...
-
-    @property
-    def signature_length(self) -> int:
-        """
-        Return the length of the raw signature bytes, which prices an
-        empty-`msg` entry and is known before the entry is signed.
+        Return the frame's mode: the proof in a `PROOF` frame's data is
+        priced by its length alone.
         """
         ...
 
@@ -261,7 +229,6 @@ class FrameTransactionIntrinsicCostCalculator(Protocol):
         self,
         *,
         frames: Sequence[FrameGasInfo] | int,
-        signatures: Sequence[FrameSignatureGasInfo] = (),
         sender: BytesConvertible | None = None,
         nonce_keys: Sequence[int] = (),
         nonce_seq: int = 0,
@@ -269,7 +236,7 @@ class FrameTransactionIntrinsicCostCalculator(Protocol):
     ) -> int:
         """
         Return the intrinsic gas cost of a frame transaction given its
-        frames and signature entries.
+        frames.
 
         Args:
           frames: The transaction's frames; their `data` is priced as
@@ -279,10 +246,6 @@ class FrameTransactionIntrinsicCostCalculator(Protocol):
                   An integer stands for that many frames carrying no
                   data, no value and, for the derived gas limit, no
                   frame gas.
-          signatures: The transaction's signature entries as included
-                      on the wire. For an exact cost the raw
-                      `signature` bytes must already be filled in, so
-                      sign the transaction first.
           sender: The transaction's sender; a value-bearing frame is
                   charged the value transfer cost only when its
                   explicit target differs from the sender. May be
@@ -327,15 +290,13 @@ class FrameTransactionDataFloorCostCalculator(Protocol):
         self,
         *,
         frames: Sequence[FrameGasInfo] | int,
-        signatures: Sequence[FrameSignatureGasInfo] = (),
         sender: BytesConvertible | None = None,
         nonce_keys: Sequence[int] = (),
         nonce_seq: int = 0,
     ) -> int:
         """
         Return the calldata floor anchor of a frame transaction given
-        its frames and signature entries: every charged byte — frame
-        `data` and signature entry bytes — is counted uniformly at the
+        its frames: every byte of frame `data` is counted uniformly at the
         floor price on top of the costs the transaction always pays
         regardless of execution, including the value transfer cost of
         each value-bearing frame whose explicit target differs from
@@ -1194,6 +1155,38 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         return cls.gas_costs().CALL_STIPEND
 
     @classmethod
+    def max_call_gas_forwarded(cls, available_gas: int) -> int:
+        """
+        Return the most gas a CALL-family or CREATE opcode can pass to its
+        child frame.
+
+        `available_gas` is the gas left in the calling frame after the
+        opcode's own cost (including memory expansion) is charged. Before
+        EIP-150 all of it can be forwarded, and a CALL asking for more
+        halts the caller instead of being capped.
+        """
+        return available_gas
+
+    @classmethod
+    def min_gas_for_call_forward(cls, gas: int) -> int:
+        """
+        Return the least available gas that lets a CALL-family or CREATE
+        opcode forward `gas` to its child frame.
+
+        The inverse of `max_call_gas_forwarded`: the smallest
+        `available_gas` for which it returns at least `gas`, where
+        `available_gas` is measured after the opcode's own cost.
+        """
+        low, high = gas, 2 * gas + 64
+        while low < high:
+            middle = (low + high) // 2
+            if cls.max_call_gas_forwarded(middle) >= gas:
+                high = middle
+            else:
+                low = middle + 1
+        return low
+
+    @classmethod
     def system_call_gas_limit(cls) -> int:
         """
         Return the total gas budget the system transaction grants the
@@ -1414,6 +1407,15 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
     @abstractmethod
     def precompiles(cls) -> List[Address]:
         """Return list of precompiles supported by the fork."""
+        pass
+
+    @classmethod
+    @abstractmethod
+    def protocol_verifiers(cls) -> List[Address]:
+        """
+        Return list of protocol verifiers supported by the fork: the
+        addresses valid only as the verifier of a proof frame.
+        """
         pass
 
     @classmethod

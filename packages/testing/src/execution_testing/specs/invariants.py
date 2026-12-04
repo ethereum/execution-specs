@@ -330,11 +330,13 @@ def check_bal_against_state_diff(
     if block_access_list is None:
         return
     entries = {entry.address: entry for entry in block_access_list.root}
-    # Sorted so the same block always fails on the same violation: a set
-    # of addresses iterates in a per-process hash order.
-    addresses = sorted(
-        pre_alloc.root.keys() | post_alloc.root.keys() | entries.keys()
-    )
+
+    # Only what the block changed can disagree with the BAL, plus whatever
+    # the BAL lists.
+    changed = post_alloc.calculate_diff(pre_alloc).root.keys()
+
+    # Sorted so the same block always fails on the same violation
+    addresses = sorted(changed | entries.keys())
     for address in addresses:
         pre = pre_alloc.root.get(address) or Account()
         post = post_alloc.root.get(address) or Account()

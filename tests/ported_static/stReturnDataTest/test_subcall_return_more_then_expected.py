@@ -9,7 +9,6 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
-    Bytes,
     StateTestFiller,
     Transaction,
 )
@@ -201,12 +200,7 @@ def test_subcall_return_more_then_expected(
         balance=0xDE0B6B3A7640000,
     )
 
-    tx = Transaction(
-        sender=sender,
-        to=target,
-        data=Bytes(""),
-        value=1,
-    )
+    tx = Transaction(sender=sender, to=target, value=1)
 
     post = {
         target: Account(

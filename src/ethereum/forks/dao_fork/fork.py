@@ -733,10 +733,10 @@ def check_gas_limit(gas_limit: Uint, parent_gas_limit: Uint) -> bool:
     through as a parameter is greater than or equal to the *sum* of the
     parent's gas and the adjustment delta then the limit for gas is too high
     and fails this function's check. Similarly, if the limit is less than or
-    equal to the *difference* of the parent's gas and the adjustment delta *or*
-    the predefined ``LIMIT_MINIMUM`` then this function's check fails because
-    the gas limit doesn't allow for a sufficient or reasonable amount of gas to
-    be used on a block.
+    equal to the *difference* of the parent's gas and the adjustment delta,
+    *or* less than the predefined ``LIMIT_MINIMUM``, then this function's
+    check fails because the gas limit doesn't allow for a sufficient or
+    reasonable amount of gas to be used on a block.
 
     Parameters
     ----------

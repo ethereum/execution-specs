@@ -5,7 +5,8 @@ The expiry verifier is an ordinary contract that is part of the genesis
 allocation in every EIP-8141 test, so EIP-8141's activation writes no
 state. These tests cover what the first post-fork block accepts: a
 frame transaction carrying an expiry frame executes in the block that
-activates the fork.
+activates the fork, and the protocol verifier addresses become
+claim-only in that block.
 
 The pre-fork blocks run under the `amsterdam` spec module, which has no
 frame transactions, and the post-fork blocks under `bogota`, so the
@@ -13,9 +14,13 @@ transition tool applies each side's own rules. A frame transaction being
 rejected before the fork is not covered here yet.
 """
 
+from typing import List
+
 import pytest
+from _pytest.mark import ParameterSet
 from execution_testing import (
     Account,
+    Address,
     Alloc,
     BalAccountExpectation,
     Block,
@@ -25,11 +30,14 @@ from execution_testing import (
     Frame,
     Op,
     Transaction,
+    keccak256,
 )
 
 from .helpers import (
+    CALL_VALUE,
     expiry_verifier_gas,
 )
+from .proof_helpers import DIGEST, protocol_verifier_proof
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -42,6 +50,15 @@ FORK_TIMESTAMP = 15_000
 
 SLOT_EXECUTED = 0x01
 """Storage slot used by target contracts to record execution."""
+
+SLOT_CALL_SUCCEEDED = 0x02
+"""Storage slot a calling contract writes its call's result to."""
+
+SLOT_BALANCE = 0x03
+"""Storage slot a calling contract writes its callee's balance to."""
+
+SLOT_CODE_HASH = 0x04
+"""Storage slot a calling contract writes its callee's code hash to."""
 
 VERIFIER_WITHOUT_CODE_CHANGE = BlockAccessListExpectation(
     account_expectations={
@@ -93,3 +110,99 @@ def test_expiry_frame_in_first_post_fork_block(
     }
 
     blockchain_test(pre=pre, blocks=blocks, post=post)
+
+
+def protocol_verifiers_after_the_fork(fork: Fork) -> List[ParameterSet]:
+    """Return the protocol verifiers of the fork transitioned to."""
+    return [
+        pytest.param(verifier, id=f"protocol_verifier_{verifier}")
+        for verifier in fork.transitions_to().protocol_verifiers()
+    ]
+
+
+@pytest.mark.parametrize_by_fork(
+    "protocol_verifier", protocol_verifiers_after_the_fork
+)
+def test_protocol_verifier_address_across_the_fork(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+) -> None:
+    """
+    Send value to a protocol verifier's address by `CALL` in the last
+    block before the fork and in the block that activates it.
+
+    Before the fork the address is an ordinary account and keeps the
+    value. From the activation block on the call halts, although the
+    account now exists, while a proof frame of the same block evaluates
+    the verifier; the block's access list holds the address for the
+    call, with no balance change.
+    """
+    post_fork = fork.transitions_to()
+
+    caller_code = (
+        Op.SSTORE(
+            SLOT_CALL_SUCCEEDED,
+            Op.CALL(gas=0, address=protocol_verifier, value=CALL_VALUE),
+        )
+        + Op.SSTORE(SLOT_BALANCE, Op.BALANCE(protocol_verifier))
+        + Op.SSTORE(SLOT_CODE_HASH, Op.EXTCODEHASH(protocol_verifier))
+    )
+    caller_before = pre.deploy_contract(code=caller_code, balance=CALL_VALUE)
+    caller_after = pre.deploy_contract(code=caller_code, balance=CALL_VALUE)
+
+    sender = pre.fund_eoa()
+    target_code = Op.SSTORE(SLOT_EXECUTED, 1) + Op.STOP
+    target = pre.deploy_contract(code=target_code)
+    frame_tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            protocol_verifier_proof(protocol_verifier, sender, msg=DIGEST),
+            Frame.verify(),
+            Frame.sender(target=target, code=target_code),
+        ],
+    ).resolve_frames(post_fork)
+
+    blocks = [
+        Block(
+            timestamp=FORK_TIMESTAMP - 1,
+            txs=[Transaction(sender=pre.fund_eoa(), to=caller_before)],
+        ),
+        Block(
+            timestamp=FORK_TIMESTAMP,
+            txs=[
+                frame_tx,
+                Transaction(sender=pre.fund_eoa(), to=caller_after),
+            ],
+            expected_block_access_list=BlockAccessListExpectation(
+                account_expectations={
+                    protocol_verifier: BalAccountExpectation.empty(),
+                }
+            ),
+        ),
+    ]
+
+    # The account the first call created has no code, whose hash a
+    # contract reads as the hash of empty code.
+    callee_state = {
+        SLOT_BALANCE: CALL_VALUE,
+        SLOT_CODE_HASH: keccak256(b""),
+    }
+    blockchain_test(
+        pre=pre,
+        blocks=blocks,
+        post={
+            caller_before: Account(
+                balance=0,
+                storage={SLOT_CALL_SUCCEEDED: 1, **callee_state},
+            ),
+            caller_after: Account(
+                balance=CALL_VALUE,
+                storage={SLOT_CALL_SUCCEEDED: 0, **callee_state},
+            ),
+            protocol_verifier: Account(balance=CALL_VALUE),
+            target: Account(storage={SLOT_EXECUTED: 1}),
+        },
+    )

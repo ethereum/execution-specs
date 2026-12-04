@@ -1101,6 +1101,11 @@ class Frontier(BaseFork):
         ]
 
     @classmethod
+    def protocol_verifiers(cls) -> List[Address]:
+        """At Genesis, no protocol verifiers are present."""
+        return []
+
+    @classmethod
     def system_contracts(cls) -> List[Address]:
         """At Genesis, no system contracts are present."""
         return []

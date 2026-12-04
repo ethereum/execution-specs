@@ -12,12 +12,17 @@ from execution_testing import (
     Address,
     Alloc,
     Block,
+    BlockAccessListExpectation,
     BlockchainTestFiller,
     Fork,
+    Frame,
     GasFee,
     Hash,
+    LeanSphincsKey,
     Op,
+    P256Signer,
     RecipientType,
+    Signer,
     Transaction,
     TransactionException,
     Withdrawal,
@@ -801,4 +806,77 @@ def test_withdrawing_to_precompiles(
             ],
         ),
     ]
+    blockchain_test(pre=pre, post=post, blocks=blocks)
+
+
+@pytest.mark.parametrize("amount", [0, 1])
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.valid_from("Bogota")
+def test_withdrawing_to_protocol_verifiers(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    amount: int,
+) -> None:
+    """
+    Test withdrawing to all EIP-8141 protocol verifiers for a given fork.
+
+    The withdrawal credits the claim-only address like any other, and a
+    proof frame of the next block still evaluates the verifier, which
+    leaves it out of that block's access list.
+    """
+    sender = pre.fund_eoa()
+    signers: List[Signer] = [
+        sender,
+        P256Signer(1),
+        LeanSphincsKey(b"\x01" * 32),
+    ]
+    proofs = [
+        Frame.proof(signer, msg=Hash(1))
+        for signer in signers
+        if signer.proof_verifier == protocol_verifier
+    ]
+    assert len(proofs) == 1
+    target_code = Op.SSTORE(0, 1)
+    target = pre.deploy_contract(code=target_code)
+
+    blocks = [
+        # First block performs the withdrawal
+        Block(
+            withdrawals=[
+                Withdrawal(
+                    index=0,
+                    validator_index=0,
+                    address=protocol_verifier,
+                    amount=amount,
+                )
+            ]
+        ),
+        # Second block evaluates the protocol verifier in a proof frame
+        Block(
+            txs=[
+                Transaction(
+                    sender=sender,
+                    frames=[
+                        Frame.proof(sender),
+                        *proofs,
+                        Frame.verify(),
+                        Frame.sender(target=target, code=target_code),
+                    ],
+                ).resolve_frames(fork),
+            ],
+            expected_block_access_list=BlockAccessListExpectation(
+                account_expectations={protocol_verifier: None}
+            ),
+        ),
+    ]
+    post = {
+        protocol_verifier: (
+            Account(balance=amount * ONE_GWEI)
+            if amount
+            else Account.NONEXISTENT
+        ),
+        target: Account(storage={0: 1}),
+    }
     blockchain_test(pre=pre, post=post, blocks=blocks)

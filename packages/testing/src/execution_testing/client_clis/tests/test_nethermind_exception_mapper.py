@@ -14,16 +14,18 @@ from execution_testing.exceptions import (
 )
 
 FORMAT = TransactionException.TYPE_6_INVALID_FRAME_FORMAT
-SIGNATURE = TransactionException.TYPE_6_INVALID_SIGNATURE
 EXECUTION = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
-TYPE_6 = {FORMAT, SIGNATURE, EXECUTION}
+TYPE_6 = {FORMAT, EXECUTION}
 
 # One client wording per rule, verbatim from the client's own rejection
 # message constants.
 FRAME_MESSAGES: List[Tuple[str, TransactionException]] = [
     ("frame transaction must contain between 1 and 64 frames", FORMAT),
     ("frame transaction sender must be set", FORMAT),
-    ("frame mode must be DEFAULT, VERIFY, SENDER, or POST_TX", FORMAT),
+    (
+        "frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF",
+        FORMAT,
+    ),
     ("POST_TX frames must form a trailing suffix of the frame list", FORMAT),
     ("POST_TX frames are not enabled", FORMAT),
     ("frame flags must not use reserved bits", FORMAT),
@@ -45,6 +47,11 @@ FRAME_MESSAGES: List[Tuple[str, TransactionException]] = [
         FORMAT,
     ),
     ("at most one expiry verifier frame is allowed", FORMAT),
+    ("PROOF frames must precede every other frame", FORMAT),
+    ("PROOF frames must have a zero state gas limit", FORMAT),
+    ("PROOF frame data must start with a 64-byte claim", FORMAT),
+    ("PROOF frame key must not be zero", FORMAT),
+    ("a committed PROOF frame must name an explicit msg", FORMAT),
     ("unknown signature scheme", FORMAT),
     ("ARBITRARY signatures must not name a signer", FORMAT),
     ("signature msg must be empty or a 32-byte digest", FORMAT),
@@ -64,23 +71,8 @@ FRAME_MESSAGES: List[Tuple[str, TransactionException]] = [
         FORMAT,
     ),
     ("frame transaction P256 signer does not match the public key", FORMAT),
-    ("frame transaction has an invalid signature", SIGNATURE),
-    ("frame transaction signature has the wrong length", SIGNATURE),
-    (
-        "frame transaction signature must use a 0/1 recovery id and a "
-        "canonical low s value",
-        SIGNATURE,
-    ),
-    (
-        "frame transaction P256 signature must be canonical with a low s "
-        "value",
-        SIGNATURE,
-    ),
-    (
-        "frame transaction P256 signatures require the secp256r1 precompile",
-        SIGNATURE,
-    ),
     ("VERIFY frame reverted", EXECUTION),
+    ("PROOF frame claim does not hold", EXECUTION),
     ("validation prefix frame reverted", EXECUTION),
     ("SENDER frame before execution approval", EXECUTION),
     ("frame transaction never set a payer", EXECUTION),
@@ -116,12 +108,12 @@ def test_frame_message_maps_to_exactly_one_type_6_exception(
     message: str, expected: TransactionException, wrapped: bool
 ) -> None:
     """
-    Each client wording maps to its own label and to neither of the other two.
+    Each client wording maps to its own label and not to the other.
 
     A fixture naming one label has to fail when the client rejected for
-    another, so the format, signature and execution sets must stay pairwise
-    disjoint under the mapper's substring and regex matching. `wrapped` covers
-    the `Transaction <n> is not valid: <cause>` form the client uses for
+    the other, so the format and execution sets must stay disjoint under
+    the mapper's substring and regex matching. `wrapped` covers the
+    `Transaction <n> is not valid: <cause>` form the client uses for
     payload transactions.
     """
     if wrapped:

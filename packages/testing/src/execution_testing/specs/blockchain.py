@@ -622,6 +622,7 @@ class BuiltBlock(CamelModel):
             base_fee_per_gas=self.header.base_fee_per_gas,
             excess_blob_gas=self.header.excess_blob_gas,
             fee_recipient=self.header.fee_recipient,
+            block_reward=self.fork.get_reward(),
         )
 
     def cumulative_gas_used(self) -> int:
@@ -1240,7 +1241,7 @@ class BlockchainTest(BaseTest):
                 )
                 for tx in txs
             ]
-        txs = [tx.with_signature_and_sender() for tx in txs]
+        txs = [tx.with_signature_and_sender(fork=fork) for tx in txs]
 
         if (failing_tx_count := len([tx for tx in txs if tx.error])) > 0:
             if failing_tx_count > 1:

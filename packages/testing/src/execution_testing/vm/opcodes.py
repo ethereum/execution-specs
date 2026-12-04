@@ -6023,12 +6023,12 @@ class Opcodes(Opcode, Enum):
     ----
     Push transaction-scoped information of the executing EIP-8141 frame
     transaction (type, nonce, sender, max priority fee per gas, max fee,
-    blob count, signature hash, frame count, current frame index,
-    signature count, state gas left).
+    blob count, signature hash, frame count, current frame index, state
+    gas left).
 
     Inputs
     ----
-    - param: parameter selector (0x00-0x0C)
+    - param: parameter selector (0x00-0x04, 0x07-0x0B)
 
     Outputs
     ----
@@ -6140,71 +6140,39 @@ class Opcodes(Opcode, Enum):
     Gas: 2
     """
 
-    SIGPARAM = Opcode(
+    HASCLAIM = Opcode(
         0xB4,
-        popped_stack_items=2,
+        popped_stack_items=3,
         pushed_stack_items=1,
-        kwargs=["signature_index", "param"],
+        kwargs=["verifier", "key", "msg"],
     )
     """
-    SIGPARAM(signature_index, param)
+    HASCLAIM(verifier, key, msg)
     ----
 
     Description
     ----
-    Push signature-scoped metadata of the chosen signature entry of the
-    executing EIP-8141 frame transaction (effective signer, scheme,
-    msg, signature length — the last for ARBITRARY entries only).
+    Test whether a proof frame of the executing EIP-8141 frame
+    transaction proves the claim `(verifier, key, msg)`. The operands are
+    compared as whole 32-byte words, and `msg` against the resolved
+    message of each claim: the canonical signature hash where the frame
+    encodes a zero `msg`.
 
     Inputs
     ----
-    - signature_index: index of the signature entry
-    - param: parameter selector (0x00-0x03)
+    - verifier: the claim's verifier, an address left-padded to 32 bytes
+    - key: the claim's key
+    - msg: the claim's resolved message
 
     Outputs
     ----
-    - value: the requested signature parameter
+    - proven: 1 if some proof frame proves the claim, 0 otherwise
 
     Fork
     ----
     Bogota
 
-    Gas: 2
-    """
-
-    SIGDATACOPY = Opcode(
-        0xB5,
-        popped_stack_items=4,
-        pushed_stack_items=0,
-        kwargs=["dest_offset", "offset", "size", "signature_index"],
-        metadata={"data_size": 0, "new_memory_size": 0, "old_memory_size": 0},
-    )
-    """
-    SIGDATACOPY(dest_offset, offset, size, signature_index)
-    ----
-
-    Description
-    ----
-    Copy an ARBITRARY signature entry's raw signature bytes into memory
-    with CALLDATACOPY semantics (EIP-8141). Exceptionally halts for a
-    protocol-validated entry or an out-of-bounds index.
-
-    Inputs
-    ----
-    - dest_offset: byte offset in memory to copy to
-    - offset: byte offset in the signature bytes to copy from
-    - size: number of bytes to copy
-    - signature_index: index of the signature entry
-
-    Outputs
-    ----
-    None
-
-    Fork
-    ----
-    Bogota
-
-    Gas: 3 + 3 * ceil(size / 32) (plus memory expansion)
+    Gas: 3
     """
 
     TXTRACE = Opcode(

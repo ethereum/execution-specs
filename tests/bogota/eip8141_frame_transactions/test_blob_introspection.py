@@ -4,7 +4,8 @@ Blob introspection in frame transactions, for
 
 `BLOBHASH` returns `tx.blob_versioned_hashes[index]` in every frame, and
 `TXPARAM` reports the blob count and the `max_fee` budget, which also pays
-for the blob gas at the blob base fee.
+for the blob gas at the blob base fee. A contract verifier cannot read
+the blobs: `BLOBHASH` halts in the pure context.
 """
 
 from functools import reduce
@@ -23,6 +24,7 @@ from execution_testing import (
     Op,
     StateTestFiller,
     Transaction,
+    TransactionException,
     add_kzg_version,
 )
 
@@ -59,6 +61,7 @@ the storage slot the probe creates per read would exhaust."""
 SLOT_BLOB_COUNT = 0x01
 SLOT_MAX_FEE = 0x02
 SLOT_ESCROW = 0x03
+SLOT_SIG_HASH = 0x04
 SLOT_FIRST_BLOBHASH = 0x10
 """`BLOBHASH(i)` is stored at `SLOT_FIRST_BLOBHASH + i`, one index past
 the last blob included."""
@@ -187,3 +190,75 @@ def test_blob_introspection_in_verify_frame(
     )
 
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=2)})
+
+
+@pytest.mark.parametrize(
+    "verifier_code",
+    [
+        pytest.param(Op.STOP, id="no_blob_read"),
+        pytest.param(
+            Op.POP(Op.BLOBHASH(0)) + Op.STOP,
+            id="blobhash",
+            marks=pytest.mark.exception_test,
+        ),
+    ],
+)
+def test_blob_transaction_with_contract_verifier(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    verifier_code: Bytecode,
+) -> None:
+    """
+    Carry blobs in a transaction whose proof frame calls a contract
+    verifier: the canonical signature hash, which the sender's proof
+    signs, covers the blob versioned hashes, and `BLOBHASH` halts the
+    verifier in the pure context although there is a blob to read.
+    """
+    hashes = blob_versioned_hashes(BLOB_COUNT)
+    verifier = pre.deploy_contract(code=verifier_code)
+    recorder = pre.deploy_contract(
+        code=Op.SSTORE(SLOT_SIG_HASH, Op.TXPARAM(Spec.TXPARAM_SIG_HASH))
+        + Op.STOP
+    )
+    sender = pre.fund_eoa()
+    valid = verifier_code == Op.STOP
+
+    def build(blob_hashes: List[Hash]) -> Transaction:
+        return Transaction(
+            sender=sender,
+            nonce=0,
+            max_fee=MAX_FEE,
+            blob_versioned_hashes=blob_hashes,
+            frames=[
+                Frame.proof(sender),
+                Frame.proof(
+                    key=Hash(1),
+                    msg=Hash(1),
+                    proof=b"",
+                    target=verifier,
+                    gas_limit=100_000,
+                ),
+                Frame.verify(),
+                Frame.sender(target=recorder),
+            ],
+            error=(
+                None
+                if valid
+                else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
+            ),
+        )
+
+    tx = build(hashes)
+    sig_hash = tx.rlp_signing_bytes().keccak256()
+    assert sig_hash != build(hashes[:1]).rlp_signing_bytes().keccak256()
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1 if valid else 0),
+            recorder: Account(
+                storage={SLOT_SIG_HASH: sig_hash} if valid else {}
+            ),
+        },
+    )

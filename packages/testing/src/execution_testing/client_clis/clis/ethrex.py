@@ -67,9 +67,6 @@ class EthrexExceptionMapper(ExceptionMapper):
         BlockException.INVALID_BASEFEE_PER_GAS: (
             "Base fee per gas is incorrect"
         ),
-        TransactionException.TYPE_6_INVALID_SIGNATURE: (
-            "Invalid frame transaction: signature validation failed"
-        ),
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             "Invalid frame transaction: VERIFY frame did not call APPROVE "
             "or payer not approved"
@@ -77,14 +74,16 @@ class EthrexExceptionMapper(ExceptionMapper):
         # EIP-8141 permits fee fields up to 2**256, so a fixture testing
         # overflow encodes more than 256 bits and ethrex rejects it while
         # decoding the field rather than while validating the transaction.
-        TransactionException.GASPRICE_OVERFLOW: (
-            "Error decoding field 'max_fee_per_gas'"
-        ),
         TransactionException.PRIORITY_OVERFLOW: (
             "Error decoding field 'max_priority_fee_per_gas'"
         ),
     }
     mapping_regex = {
+        # The frame transaction names its fee cap `max_fee`, the other
+        # transaction types `max_fee_per_gas`.
+        TransactionException.GASPRICE_OVERFLOW: (
+            r"Error decoding field 'max_fee(_per_gas)?'"
+        ),
         TransactionException.INVALID_SIGNATURE_VRS: (
             r"Couldn't recover addresses with error: "
             r"(invalid signature|recovery failed)|"

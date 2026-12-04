@@ -2,6 +2,8 @@
 
 import pytest
 
+from execution_testing.forks import Bogota
+
 
 @pytest.mark.parametrize(
     "test_function,outcomes,error_string",
@@ -513,6 +515,32 @@ def test_fork_covariant_markers(
     if outcomes.get("errors"):
         assert error_string is not None
         assert error_string in "\n".join(result.stdout.lines)
+
+
+def test_with_all_protocol_verifiers(pytester: pytest.Pytester) -> None:
+    """
+    Test that `with_all_protocol_verifiers` yields one case for each
+    protocol verifier of the fork, and none of the fork's precompiles.
+    """
+    pytester.makepyfile(
+        """
+        import pytest
+        @pytest.mark.with_all_protocol_verifiers()
+        @pytest.mark.valid_from("Bogota")
+        @pytest.mark.valid_until("Bogota")
+        @pytest.mark.state_test_only
+        def test_case(state_test, fork, protocol_verifier):
+            assert protocol_verifier in fork.protocol_verifiers()
+            assert protocol_verifier not in fork.precompiles()
+        """
+    )
+    pytester.copy_example(
+        name="src/execution_testing/cli/pytest_commands/pytest_ini_files/pytest-fill.ini"
+    )
+    result = pytester.runpytest("-c", "pytest-fill.ini", "--fork", "Bogota")
+    # `--fork Bogota` also selects the transition fork into Bogota, which
+    # is parametrized with the same verifiers.
+    result.assert_outcomes(passed=2 * len(Bogota.protocol_verifiers()))
 
 
 # -- filter_combinations marker tests --
