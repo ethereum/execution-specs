@@ -180,6 +180,7 @@ def test_diff_gas_boundary(
             frame_receipts=[
                 FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                 FrameReceipt(status=Spec8141.STATUS_SUCCESS),
+                FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                 FrameReceipt(
                     status=Spec8141.STATUS_FAILURE
                     if shortfall
