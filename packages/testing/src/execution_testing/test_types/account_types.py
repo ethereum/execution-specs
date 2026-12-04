@@ -1,6 +1,7 @@
 """Account-related types for Ethereum tests."""
 
 import copy
+import functools
 import hashlib
 import json
 from collections.abc import Sequence
@@ -220,9 +221,7 @@ class LeanSphincsKey(Hash, Signer):
     def __new__(cls, seed: FixedSizeBytesConvertible) -> "LeanSphincsKey":
         """Derive the key's public key from `seed`."""
         secret = Hash(seed)
-        public_key = py_lean_pq.SphincsSecretKey.from_seed(
-            bytes(secret)
-        ).public_key
+        public_key = _lean_sphincs_secret_key(bytes(secret)).public_key
         instance = super(LeanSphincsKey, cls).__new__(cls, public_key)
         instance.seed = secret
         return instance
@@ -236,8 +235,20 @@ class LeanSphincsKey(Hash, Signer):
 
     def sign_message(self, message: Hash) -> Bytes:
         """Sign `message`; leanSPHINCS signing is deterministic."""
-        secret_key = py_lean_pq.SphincsSecretKey.from_seed(bytes(self.seed))
+        secret_key = _lean_sphincs_secret_key(bytes(self.seed))
         return Bytes(secret_key.sign(bytes(message)))
+
+
+@functools.lru_cache(maxsize=None)
+def _lean_sphincs_secret_key(seed: bytes) -> py_lean_pq.SphincsSecretKey:
+    """
+    Return the leanSPHINCS secret key grown from `seed`.
+
+    Growing the key is slow, and a `LeanSphincsKey` needs it when it is
+    built, each time it is copied and each time it signs, so the keys are
+    cached by seed.
+    """
+    return py_lean_pq.SphincsSecretKey.from_seed(seed)
 
 
 def _p256_public_key(key: Hash) -> Bytes:

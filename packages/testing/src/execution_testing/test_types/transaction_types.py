@@ -524,9 +524,8 @@ class Frame(FrameGeneric[HexNumber]):
             if key is None:
                 key = bytes(signer)
         assert key is not None, "a proof frame needs a key or a signer"
-        claim_key = Bytes(bytes(Bytes(key)).rjust(32, b"\x00"))
-        claim_msg = Bytes(b"\x00" * 32 if msg is None else Bytes(msg))
-        assert len(claim_key) == 32 and len(claim_msg) == 32
+        claim_key = Hash(key, left_padding=True)
+        claim_msg = Hash(bytes(32) if msg is None else msg)
 
         sign_later = False
         if proof is None:
@@ -541,7 +540,7 @@ class Frame(FrameGeneric[HexNumber]):
                     "a zero msg stands for the canonical signature hash: "
                     "leave msg unset, or pass the proof explicitly"
                 )
-                proof = signer.sign_message(Hash(claim_msg))
+                proof = signer.sign_message(claim_msg)
 
         flags = FrameFlag(int(overrides.get("flags", 0)))
         if commit:
@@ -1851,6 +1850,9 @@ class Transaction(
         """
         if self.frames is None:
             return self.rlp().keccak256()
+        # `self.rlp()` signs the transaction in the branch above. Nothing
+        # below encodes the whole transaction, so sign it here before
+        # reading the proofs.
         self.sign()
         proof_digests = b"".join(
             keccak256(frame.proof_bytes)
