@@ -35,7 +35,7 @@ EXPIRY_VERIFIER_BYTECODE = bytes.fromhex(
     "60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd"
 )
 
-PROOF_FRAME_MODE = 4
+PROOF_FRAME_MODE = 3
 
 
 class _DatalessFrame:
