@@ -4,9 +4,17 @@ import dataclasses
 from typing import Any, Dict, Iterator, List, Tuple, Type
 
 import pytest
+from ethereum.forks.bogota.vm.protocol_verifiers.mapping import (
+    PROTOCOL_VERIFIERS,
+)
 from pydantic import BaseModel
 
-from execution_testing.base_types import BlobSchedule
+from execution_testing.base_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    SECP256K1_VERIFIER,
+    BlobSchedule,
+)
 from execution_testing.vm import Opcodes
 
 from ..base_fork import BaseFork, BaseForkMeta, GasDimension, SystemCallPhase
@@ -411,6 +419,38 @@ def test_pre_alloc() -> None:  # noqa: D103
 
 def test_precompiles() -> None:  # noqa: D103
     assert sorted(Cancun.precompiles()) == list(range(1, 11))
+
+
+def test_protocol_verifiers() -> None:
+    """
+    The protocol verifiers arrive with EIP-8141, and none of them is a
+    precompile.
+    """
+    assert Amsterdam.protocol_verifiers() == []
+    assert Bogota.protocol_verifiers() == [
+        SECP256K1_VERIFIER,
+        P256_VERIFIER,
+        LEANSPHINCS_VERIFIER,
+    ]
+    assert not set(Bogota.protocol_verifiers()) & set(Bogota.precompiles())
+
+
+def test_protocol_verifier_addresses() -> None:
+    """
+    Each protocol verifier has an address of its own where EIP-8141 says
+    the final addresses must lie: inside the range EIP-1352 reserves for
+    precompiles and outside the range EIP-7587 reserves for RIPs. The
+    fork lists the verifiers that the specification evaluates.
+    """
+    verifiers = Bogota.protocol_verifiers()
+    assert len(set(verifiers)) == len(verifiers)
+    for verifier in verifiers:
+        address = int.from_bytes(verifier, "big")
+        assert 0 < address <= 0xFFFF
+        assert address not in range(0x100, 0x200)
+    assert {bytes(verifier) for verifier in verifiers} == {
+        bytes(verifier) for verifier in PROTOCOL_VERIFIERS
+    }
 
 
 @pytest.mark.parametrize("fork", sorted(ALL_FORKS, key=str), ids=str)

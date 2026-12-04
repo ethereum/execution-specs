@@ -12,7 +12,6 @@ from typing import Dict, List
 
 import pytest
 from execution_testing import (
-    EOA,
     Account,
     Alloc,
     Bytes,
@@ -21,7 +20,6 @@ from execution_testing import (
     Environment,
     Fork,
     Frame,
-    FrameSignature,
     GasFee,
     Op,
     Opcode,
@@ -36,7 +34,7 @@ from .helpers import (
     PRIORITY_FEE,
     fee_budget,
 )
-from .signature_helpers import canonical_entry, signed_digest_entry
+from .proof_helpers import DIGEST
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -49,14 +47,6 @@ FUNDS = 10**18
 
 FRAME_GAS = 400_000
 """Execution gas budget of the frames whose code makes nested calls."""
-
-PLACEHOLDER_ENTRY = FrameSignature(
-    scheme=Spec.SCHEME_ARBITRARY, signature=Bytes(b"\x01")
-)
-"""
-Entry 0 of a contract sender's sponsored transaction: only the payer's
-entry 1 is read, and an `ARBITRARY` entry needs no validation.
-"""
 
 
 @pytest.mark.parametrize(
@@ -220,6 +210,10 @@ def test_split_approval_order(
     payer = pre.fund_eoa(amount=FUNDS)
 
     frames: List[Frame] = [
+        # Both cases carry the payer's proof, so only the approval order
+        # differs; `execution_then_payment` has no sponsor frame and
+        # never reads it.
+        Frame.proof(payer),
         Frame.default(
             flags=Spec.APPROVE_EXECUTION_AND_PAYMENT,
             target=sender,
@@ -235,10 +229,6 @@ def test_split_approval_order(
         sender=sender,
         nonce=1,
         frames=frames,
-        # Both cases carry the same entries, so only the approval order
-        # differs; `execution_then_payment` has no sponsor frame and
-        # never reads entry 1.
-        signatures=[PLACEHOLDER_ENTRY, canonical_entry(payer)],
     ).resolve_frames(fork, payer=sender if execution_first else payer)
 
     state_test(
@@ -289,13 +279,13 @@ def test_second_payment_approval_refused(
         state_gas_used=record.state_cost(fork),
     )
 
-    signatures = [canonical_entry(sender)]
     if sponsor_pays_first:
         # A codeless sponsor approves through default code, which reads
-        # the entry at index 1.
+        # its own proof frame.
         first_payer = pre.fund_eoa(amount=FUNDS)
-        signatures.append(canonical_entry(first_payer))
         frames = [
+            Frame.proof(sender),
+            Frame.proof(first_payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=first_payer),
             sponsor_frame,
@@ -307,7 +297,6 @@ def test_second_payment_approval_refused(
     tx = Transaction(
         sender=sender,
         frames=frames,
-        signatures=signatures,
     ).resolve_frames(fork, payer=first_payer)
 
     state_test(
@@ -362,6 +351,7 @@ def test_execution_approval_refused_once_granted(
         sender=sender,
         nonce=1,
         frames=[
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION, pin_gas=False),
             Frame.default(
                 flags=scope,
@@ -373,7 +363,6 @@ def test_execution_approval_refused_once_granted(
             ),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
         ],
-        signatures=[PLACEHOLDER_ENTRY, canonical_entry(payer)],
     ).resolve_frames(fork, payer=payer)
 
     state_test(
@@ -474,18 +463,18 @@ def test_scope_beyond_frame_flags_refused(
     frames: List[Frame]
     if execution_first:
         frames = [
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION, pin_gas=False),
             probe,
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
         ]
     else:
-        frames = [probe, Frame.verify(pin_gas=False)]
+        frames = [Frame.proof(payer), probe, Frame.verify(pin_gas=False)]
 
     tx = Transaction(
         sender=sender,
         nonce=1,
         frames=frames,
-        signatures=[PLACEHOLDER_ENTRY, canonical_entry(payer)],
     ).resolve_frames(fork, payer=payer if execution_first else sender)
 
     state_test(
@@ -560,20 +549,18 @@ def test_default_code_approval_refusals(
     """
     sender = pre.fund_eoa()
     payer = pre.fund_eoa(amount=FUNDS)
-    frames = [
+    frames = [Frame.proof(sender)]
+    if Spec.APPROVE_PAYMENT in scopes:
+        frames.append(Frame.proof(payer))
+    frames += [
         Frame.verify(flags=scope, target=payer)
         if scope == Spec.APPROVE_PAYMENT
         else Frame.verify(flags=scope)
         for scope in scopes
     ]
-    signatures = [canonical_entry(sender)]
-    if Spec.APPROVE_PAYMENT in scopes:
-        # The payer's default code reads the entry at index 1.
-        signatures.append(canonical_entry(payer))
     tx = Transaction(
         sender=sender,
         frames=frames,
-        signatures=signatures,
         error=(
             TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
             if refused
@@ -608,50 +595,50 @@ def test_default_code_approval_refusals(
         ),
     ],
 )
-def test_default_code_refuses_explicit_digest_entry(
+def test_default_code_refuses_explicit_digest_proof(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     scope: int,
 ) -> None:
     """
-    Test that default code refuses an authorizing entry signed over an
-    explicit digest rather than the canonical signature hash. The entry
-    is a valid secp256k1 signature from the frame's target, so only its
-    `msg` sets it apart from an authorizing one.
+    Test that default code refuses a proof frame proving its target's
+    signature over an explicit digest rather than the canonical signature
+    hash. The proof is a valid secp256k1 signature from the frame's
+    target, so only its `msg` sets it apart from an authorizing one.
     """
     sender = pre.fund_eoa(amount=FUNDS)
     payer = pre.fund_eoa(amount=FUNDS)
-
-    def digest_entry(account: EOA) -> FrameSignature:
-        """Return an entry from `account` over an explicit digest."""
-        assert account.key is not None
-        return signed_digest_entry(account.key, signer=Bytes(account))
 
     sponsored = [
         Frame.verify(flags=Spec.APPROVE_EXECUTION),
         Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
     ]
     if scope == Spec.APPROVE_EXECUTION:
-        # The sender's default code reads the entry at index 0.
-        frames = sponsored
-        signatures = [digest_entry(sender), canonical_entry(payer)]
+        frames = [
+            Frame.proof(sender, msg=DIGEST),
+            Frame.proof(payer),
+            *sponsored,
+        ]
     elif scope == Spec.APPROVE_PAYMENT:
-        # The payer's default code reads the entry at index 1.
-        frames = sponsored
-        signatures = [canonical_entry(sender), digest_entry(payer)]
+        frames = [
+            Frame.proof(sender),
+            Frame.proof(payer, msg=DIGEST),
+            *sponsored,
+        ]
     elif scope == Spec.APPROVE_EXECUTION_AND_PAYMENT:
-        frames = [Frame.verify()]
-        signatures = [digest_entry(sender)]
+        frames = [
+            Frame.proof(sender, msg=DIGEST),
+            Frame.verify(flags=Spec.APPROVE_EXECUTION_AND_PAYMENT),
+        ]
     else:
         raise ValueError(f"unknown scope: {scope}")
 
     tx = Transaction(
         sender=sender,
         frames=frames,
-        signatures=signatures,
         error=TransactionException.TYPE_6_INVALID_FRAME_EXECUTION,
-    ).resolve_frames(fork, payer=payer if frames is sponsored else sender)
+    ).resolve_frames(fork, payer=sender if len(frames) == 2 else payer)
 
     state_test(
         pre=pre,
@@ -661,6 +648,80 @@ def test_default_code_refuses_explicit_digest_entry(
             payer: Account(nonce=0, balance=FUNDS),
         },
     )
+
+
+@pytest.mark.parametrize(
+    "payment_target,proven,valid",
+    [
+        pytest.param(
+            "sender", ["sender"], True, id="sender_pays_on_one_proof"
+        ),
+        pytest.param(
+            "payer", ["sender", "payer"], True, id="payer_pays_on_own_proof"
+        ),
+        pytest.param(
+            "payer",
+            ["sender"],
+            False,
+            id="payer_without_proof",
+            marks=pytest.mark.exception_test,
+        ),
+        pytest.param(
+            "payer",
+            ["payer"],
+            False,
+            id="sender_without_proof",
+            marks=pytest.mark.exception_test,
+        ),
+    ],
+)
+def test_default_code_claim_of_frame_target(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    payment_target: str,
+    proven: List[str],
+    valid: bool,
+) -> None:
+    """
+    Test that the default code of each `VERIFY` frame tests for the
+    secp256k1 claim of that frame's resolved target: a sponsor's frame
+    needs the sponsor's proof and the sender's frame the sender's,
+    while one proof serves both frames of a sender that pays for itself.
+    """
+    accounts = {
+        "sender": pre.fund_eoa(amount=FUNDS),
+        "payer": pre.fund_eoa(amount=FUNDS),
+    }
+    sender, payer = accounts["sender"], accounts[payment_target]
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            *[Frame.proof(accounts[account]) for account in proven],
+            Frame.verify(flags=Spec.APPROVE_EXECUTION),
+            Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
+        ],
+        error=(
+            None
+            if valid
+            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
+        ),
+    ).resolve_frames(fork, payer=payer)
+
+    # Only the payer's balance changes, by the fee of a valid transaction.
+    fee = (
+        GasFee(tx, gas=tx.frame_settlement(fork).payer_gas_used())
+        if valid
+        else 0
+    )
+    post = {
+        account: Account(
+            nonce=int(valid and account == sender),
+            balance_change=-fee if account == payer else 0,
+        )
+        for account in accounts.values()
+    }
+    state_test(pre=pre, tx=tx, post=post)
 
 
 @pytest.mark.parametrize(
@@ -850,10 +911,11 @@ def test_default_code_approves_only_in_verify_frame(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             Frame(mode=mode, flags=Spec.APPROVE_PAYMENT, target=payer),
         ],
-        signatures=[canonical_entry(sender), canonical_entry(payer)],
         error=(
             None
             if approves
@@ -865,6 +927,53 @@ def test_default_code_approves_only_in_verify_frame(
         pre=pre,
         tx=tx,
         post={sender: Account(nonce=1 if approves else 0)},
+    )
+
+
+@pytest.mark.parametrize(
+    "mode,value",
+    [
+        pytest.param(Spec.MODE_DEFAULT, 0, id="default_frame"),
+        pytest.param(Spec.MODE_SENDER, 0, id="sender_frame"),
+        pytest.param(Spec.MODE_SENDER, 1, id="sender_frame_with_value"),
+    ],
+)
+def test_default_code_takes_data_outside_verify_frame(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    mode: int,
+    value: int,
+) -> None:
+    """
+    Test that a `DEFAULT` or `SENDER` frame carrying data to a codeless
+    account succeeds, as a call to empty code does: only a `VERIFY`
+    frame's default code requires empty data.
+    """
+    sender = pre.fund_eoa()
+    recipient = pre.fund_eoa(amount=1)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame(
+                mode=mode,
+                target=recipient,
+                value=value,
+                data=Bytes(b"\x01"),
+                gas_limit_delta=0,
+            ),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            recipient: Account(balance=1 + value),
+        },
     )
 
 
@@ -887,6 +996,8 @@ def test_max_cost_collected_at_payment_approval(
         sender=sender,
         max_priority_fee_per_gas=PRIORITY_FEE,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
             Frame.default(
@@ -895,15 +1006,13 @@ def test_max_cost_collected_at_payment_approval(
                 state_gas_used=probe_code.state_cost(fork),
             ),
         ],
-        signatures=[canonical_entry(sender), canonical_entry(payer)],
     ).resolve_frames(fork, payer=payer)
-    assert tx.frames is not None and tx.signatures is not None
+    assert tx.frames is not None
     assert tx.max_fee is not None
     max_cost = fee_budget(
         fork,
         sender,
         tx.frames,
-        tx.signatures,
         max_priority_fee_per_gas=PRIORITY_FEE,
         max_fee=int(tx.max_fee),
     ).max_cost
@@ -957,13 +1066,12 @@ def test_max_cost_collected_within_approving_frame(
             ),
         ],
     ).resolve_frames(fork)
-    assert tx.frames is not None and tx.signatures is not None
+    assert tx.frames is not None
     assert tx.max_fee is not None
     max_cost = fee_budget(
         fork,
         sender,
         tx.frames,
-        tx.signatures,
         max_priority_fee_per_gas=PRIORITY_FEE,
         max_fee=int(tx.max_fee),
     ).max_cost
@@ -1015,6 +1123,8 @@ def test_sender_creation_shortfall_halts_payment_approval(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(second_payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             # One gas short of the creation: the self-call halts and
             # approves nothing, so the frame reports no state gas.
@@ -1037,7 +1147,6 @@ def test_sender_creation_shortfall_halts_payment_approval(
                 state_gas_used=new_account_gas,
             ),
         ],
-        signatures=[canonical_entry(sender), canonical_entry(second_payer)],
     ).resolve_frames(fork, payer=second_payer)
 
     state_test(

@@ -40,6 +40,7 @@ from ..transactions import LegacyTransaction
 from ..transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
     FrameFlag,
+    FrameMode,
     FrameTransaction,
     resolve_frame_target,
 )
@@ -202,12 +203,6 @@ class FrameContext:
     The transaction's canonical signature hash.
     """
 
-    resolved_signers: Tuple[Optional[Address], ...]
-    """
-    The signer each signature entry resolved to; `None` for
-    `ARBITRARY` entries, to which the protocol assigns no signer.
-    """
-
     standard_gas_limit: Uint
     """
     Settlement anchor: the transaction's intrinsic cost plus the sum
@@ -356,6 +351,24 @@ def restore_frame_context(
     frame_context.outstanding_charge_owners = (
         snapshot.outstanding_charge_owners
     )
+
+
+def is_pure_context(tx_env: TransactionEnvironment) -> bool:
+    """
+    Check whether the executing code runs in the pure context of a
+    [`PROOF`][p] frame's verifier.
+
+    The pure context lasts for the whole proof frame: its verifier can
+    call nothing but the active precompiles, so every call depth within
+    the frame belongs to it.
+
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    """  # noqa: E501
+    frame_context = tx_env.frame_context
+    if frame_context is None:
+        return False
+    frame = frame_context.tx.frames[int(frame_context.current_frame_index)]
+    return frame.mode == FrameMode.PROOF
 
 
 def attempt_approval(

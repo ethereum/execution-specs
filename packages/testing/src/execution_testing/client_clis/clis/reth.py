@@ -49,9 +49,6 @@ class RethExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             "Eip8141 transaction has invalid fields"
         ),
-        TransactionException.TYPE_6_INVALID_SIGNATURE: (
-            "EIP-8141 signature validation failed"
-        ),
         BlockException.INVALID_REQUESTS: "mismatched block requests hash",
         BlockException.INVALID_RECEIPTS_ROOT: "receipt root mismatch",
         BlockException.INVALID_STATE_ROOT: "mismatched block state root",

@@ -306,9 +306,6 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             "InvalidFrameError"
         ),
-        TransactionException.TYPE_6_INVALID_SIGNATURE: (
-            "InvalidSignatureError"
-        ),
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             "FrameTransactionExecutionError"
         ),

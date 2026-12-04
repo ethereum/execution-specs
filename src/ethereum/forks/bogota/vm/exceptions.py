@@ -137,3 +137,22 @@ class KZGProofError(ExceptionalHalt):
     """
 
     pass
+
+
+class CallToProtocolVerifier(ExceptionalHalt):
+    """
+    Raised when a message call targets a protocol verifier, a claim-only
+    address that is valid only as the verifier of a proof frame.
+    """
+
+    pass
+
+
+class InvalidInPureContext(ExceptionalHalt):
+    """
+    Raised when a proof frame's verifier, running in the pure context,
+    executes an instruction the pure context does not admit, or calls an
+    account other than an active precompile.
+    """
+
+    pass

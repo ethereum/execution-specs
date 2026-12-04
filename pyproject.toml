@@ -29,6 +29,7 @@ dependencies = [
     "cryptography>=45.0.1,<46",
     "platformdirs>=4.2,<5",
     "libcst>=1.8,<2",
+    "py-lean-pq>=0.19.2,<0.20",
 ]
 
 [tool.setuptools.package-dir]
@@ -181,6 +182,7 @@ packages = [
     "ethereum.forks.bogota.vm.instructions",
     "ethereum.forks.bogota.vm.precompiled_contracts",
     "ethereum.forks.bogota.vm.precompiled_contracts.bls12_381",
+    "ethereum.forks.bogota.vm.protocol_verifiers",
 ]
 
 [tool.setuptools.package-data]
@@ -212,6 +214,7 @@ test = [
     "requests",
     "requests-cache>=1.2.1,<2",
     "libcst>=1.8,<2",
+    "py-lean-pq>=0.19.2,<0.20",
     "ethereum-execution-testing",
 ]
 lint = [

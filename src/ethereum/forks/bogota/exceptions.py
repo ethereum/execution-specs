@@ -202,9 +202,9 @@ class InvalidFrameError(InvalidTransaction):
 class FrameTransactionExecutionError(InvalidTransaction):
     """
     A frame transaction violated a validity rule that is only checkable
-    during execution: a `VERIFY` frame reverted or halted exceptionally,
-    a `SENDER` frame ran before execution approval, or no frame approved
-    gas payment.
+    during execution: a `PROOF` frame's claim did not hold, a `VERIFY`
+    frame reverted or halted exceptionally, a `SENDER` frame ran before
+    execution approval, or no frame approved gas payment.
     """
 
 

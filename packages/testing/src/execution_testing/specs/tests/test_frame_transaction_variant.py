@@ -1,13 +1,17 @@
 """Tests for the frame-transaction state-test variant."""
 
+from typing import Any, Dict
+
 import pytest
 
-from execution_testing.base_types import Address
+from execution_testing.base_types import SECP256K1_VERIFIER, Address, Bytes
 from execution_testing.forks import Bogota
 from execution_testing.test_types import (
     Account,
     Alloc,
     Environment,
+    FrameFlag,
+    FrameMode,
     GasFee,
     Tip,
     Transaction,
@@ -120,6 +124,42 @@ def test_frame_transaction_variant_keeps_genesis() -> None:
     assert variant.tx is not test.tx
     assert variant.pre is test.pre
     assert variant.env is test.env
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param({"value": 1}, id="transfer"),
+        pytest.param({"data": b"\x01\x02"}, id="contract_call"),
+    ],
+)
+def test_frame_transaction_variant_frames(call: Dict[str, Any]) -> None:
+    """
+    The variant is the canonical frame transaction of an account without
+    code: the sender's secp256k1 proof frame, a `VERIFY` frame with empty
+    data, as the default code requires, and a `SENDER` frame making the
+    original call.
+    """
+    tx = Transaction(to=Address(0x200), **call)
+    test = StateTest(fork=Bogota, pre=Alloc(), post=Alloc(), tx=tx)
+
+    variant = convert_to_frame_transaction_variant(test)
+
+    assert variant.tx.frames is not None
+    proof, verify, sender_frame = variant.tx.frames
+    assert proof.mode == FrameMode.PROOF
+    assert proof.target == SECP256K1_VERIFIER
+    assert proof.signed_by == variant.tx.sender
+    assert verify.mode == FrameMode.VERIFY
+    assert verify.target is None
+    assert verify.data == Bytes(b"")
+    assert verify.flags == (
+        FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT
+    )
+    assert sender_frame.mode == FrameMode.SENDER
+    assert sender_frame.target == tx.to
+    assert sender_frame.value == tx.value
+    assert sender_frame.data == tx.data
 
 
 @pytest.mark.parametrize(

@@ -36,7 +36,7 @@ from ..exceptions import (
     TransactionTypeError,
 )
 from ..fork_types import Authorization, ExecutionGas, VersionedHash
-from .frame_transaction import FrameTransaction
+from .frame_transaction import FrameTransaction, compute_frame_transaction_hash
 
 
 @final
@@ -1160,12 +1160,21 @@ def get_transaction_hash(tx: Bytes | LegacyTransaction) -> Hash32:
     keccak256 hash of the transaction. It can handle both legacy transactions
     and typed transactions (`AccessListTransaction`, `FeeMarketTransaction`,
     etc.).
-    """
+
+    A `FrameTransaction` is the exception: its hash is not that of its
+    encoding, but binds its canonical signature hash to the digests of its
+    proofs (see [`compute_frame_transaction_hash`][cfth]).
+
+    [cfth]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_transaction_hash
+    """  # noqa: E501
     assert isinstance(tx, (LegacyTransaction, Bytes))
     if isinstance(tx, LegacyTransaction):
         return keccak256(rlp.encode(tx))
-    else:
-        return keccak256(tx)
+
+    decoded_tx = decode_transaction(tx)
+    if isinstance(decoded_tx, FrameTransaction):
+        return compute_frame_transaction_hash(decoded_tx)
+    return keccak256(tx)
 
 
 def has_access_list(

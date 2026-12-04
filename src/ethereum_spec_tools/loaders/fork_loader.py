@@ -317,18 +317,6 @@ class ForkLoad:
         return self._module("transactions.frame_transaction").FrameFlag
 
     @property
-    def FrameSignature(self) -> Any:
-        """Frame signature class of the fork."""
-        return self._module("transactions.frame_transaction").FrameSignature
-
-    @property
-    def FrameSignatureScheme(self) -> Any:
-        """Frame signature scheme enum of the fork."""
-        return self._module(
-            "transactions.frame_transaction"
-        ).FrameSignatureScheme
-
-    @property
     def Withdrawal(self) -> Any:
         """Withdrawal class of the fork."""
         return self._module("blocks").Withdrawal

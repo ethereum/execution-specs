@@ -1,6 +1,7 @@
 """Account-related types for Ethereum tests."""
 
 import copy
+import functools
 import hashlib
 import json
 from collections.abc import Sequence
@@ -23,6 +24,7 @@ from typing import (
 
 import ethereum.state as spec_state
 import ethereum.state_mpt as spec_state_mpt
+import py_lean_pq
 from cryptography.hazmat.primitives.asymmetric import ec
 from ethereum.crypto.hash import Hash32
 from ethereum.crypto.hash import keccak256 as spec_keccak256
@@ -33,14 +35,13 @@ from pydantic import Field, PrivateAttr, model_validator
 from spec256k1 import PrivateKey
 
 from execution_testing.base_types import (
-    Account as BaseAccount,
-)
-from execution_testing.base_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    SECP256K1_VERIFIER,
     Address,
     Bytes,
     CamelModel,
     FixedSizeBytes,
-    FrameSignatureScheme,
     Hash,
     HashInt,
     Number,
@@ -49,6 +50,9 @@ from execution_testing.base_types import (
     Storage,
     StorageRootType,
     ZeroPaddedHexNumber,
+)
+from execution_testing.base_types import (
+    Account as BaseAccount,
 )
 from execution_testing.base_types import Alloc as BaseAlloc
 from execution_testing.base_types.conversions import (
@@ -94,9 +98,7 @@ class EOA(Address, Signer):
     private key.
     """
 
-    signature_scheme: ClassVar[FrameSignatureScheme] = (
-        FrameSignatureScheme.SECP256K1
-    )
+    proof_verifier: ClassVar[Address] = SECP256K1_VERIFIER
     signature_length: ClassVar[int] = 65
     """Length of a secp256k1 signature: `v || r || s`."""
 
@@ -154,14 +156,12 @@ class P256Signer(Address, Signer):
     A NIST P-256 (secp256r1) private key, identified by the address its
     public key hashes to: `keccak256(qx || qy)[12:]`.
 
-    Signs EIP-8141 `P256` signature entries. A P256 key cannot authorize a
-    transaction through the default code, so an account using it needs
-    code of its own.
+    Signs the proofs of EIP-8141 proof frames for the P-256 verifier. A
+    P256 key cannot authorize a transaction through the default code, so
+    an account using it needs code of its own.
     """
 
-    signature_scheme: ClassVar[FrameSignatureScheme] = (
-        FrameSignatureScheme.P256
-    )
+    proof_verifier: ClassVar[Address] = P256_VERIFIER
     signature_length: ClassVar[int] = 128
     """Length of a P256 signature: `r || s || qx || qy`."""
 
@@ -199,6 +199,56 @@ class P256Signer(Address, Signer):
         curve order.
         """
         return Bytes(bytes(p256_sign(bytes(message), self.key)))
+
+
+class LeanSphincsKey(Hash, Signer):
+    """
+    A leanSPHINCS key grown from a 32-byte seed, identified by its public
+    key `PK.seed || PK.root`, which is the `key` of its claims.
+
+    Signs the proofs of EIP-8141 proof frames for the leanSPHINCS
+    verifier. A leanSPHINCS key cannot authorize a transaction through the
+    default code, so an account using it needs code of its own.
+    """
+
+    proof_verifier: ClassVar[Address] = LEANSPHINCS_VERIFIER
+    signature_length: ClassVar[int] = 7740
+    """Length of a leanSPHINCS signature."""
+
+    seed: Hash
+    """The seed the key is grown from, which is its secret key."""
+
+    def __new__(cls, seed: FixedSizeBytesConvertible) -> "LeanSphincsKey":
+        """Derive the key's public key from `seed`."""
+        secret = Hash(seed)
+        public_key = _lean_sphincs_secret_key(bytes(secret)).public_key
+        instance = super(LeanSphincsKey, cls).__new__(cls, public_key)
+        instance.seed = secret
+        return instance
+
+    def __getnewargs__(self) -> Tuple[Hash]:
+        """
+        Rebuild the key from its seed when copied or pickled, since its
+        bytes are the public key, not the seed `__new__` expects.
+        """
+        return (self.seed,)
+
+    def sign_message(self, message: Hash) -> Bytes:
+        """Sign `message`; leanSPHINCS signing is deterministic."""
+        secret_key = _lean_sphincs_secret_key(bytes(self.seed))
+        return Bytes(secret_key.sign(bytes(message)))
+
+
+@functools.lru_cache(maxsize=None)
+def _lean_sphincs_secret_key(seed: bytes) -> py_lean_pq.SphincsSecretKey:
+    """
+    Return the leanSPHINCS secret key grown from `seed`.
+
+    Growing the key is slow, and a `LeanSphincsKey` needs it when it is
+    built, each time it is copied and each time it signs, so the keys are
+    cached by seed.
+    """
+    return py_lean_pq.SphincsSecretKey.from_seed(seed)
 
 
 def _p256_public_key(key: Hash) -> Bytes:
