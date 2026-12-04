@@ -17,8 +17,9 @@ from typing import Optional, Set, Tuple, final
 from ethereum_types.bytes import Bytes
 from ethereum_types.numeric import U256, Uint, ulen
 
+from ethereum.crypto.hash import Hash32
 from ethereum.exceptions import EthereumException
-from ethereum.state import EMPTY_ACCOUNT, EMPTY_CODE_HASH, Address
+from ethereum.state import EMPTY_ACCOUNT, Address
 from ethereum.trace import (
     EvmStop,
     OpEnd,
@@ -36,10 +37,13 @@ from ..fork_types import ExecutionGas, StateGas
 from ..state_tracker import (
     TransactionState,
     account_deployable,
+    commit_all_pending_code_hashes,
+    commit_pending_code_hash,
     copy_tx_state,
     destroy_storage,
     get_account,
     get_code,
+    get_pending_code_hash,
     get_pre_state_account,
     increment_nonce,
     is_account_alive,
@@ -78,6 +82,7 @@ from .eoa_delegation import resolve_delegated_code_address, set_delegation
 from .exceptions import (
     AddressCollision,
     CallToProtocolVerifier,
+    CodeAdoptionWithReturnData,
     ExceptionalHalt,
     InvalidContractPrefix,
     InvalidInPureContext,
@@ -177,6 +182,7 @@ def create_evm(
         call_data = top_level_context.data
 
     code_address: Optional[Address] = None
+    code_hash: Optional[Hash32] = None
     disable_precompiles = False
     accessed_addresses: Set[Address] = set()
     accessed_storage_keys = set(tx_env.access_list_storage_keys)
@@ -218,10 +224,8 @@ def create_evm(
             top_level_context.recipient,
         )
 
-        code = get_code(
-            tx_env.state,
-            get_account(tx_env.state, code_address).code_hash,
-        )
+        code_hash = get_account(tx_env.state, code_address).code_hash
+        code = get_code(tx_env.state, code_hash)
 
     ## Build the frame
     return Evm(
@@ -240,6 +244,7 @@ def create_evm(
         disable_precompiles=disable_precompiles,
         # Code
         code_address=code_address,
+        code_hash=code_hash,
         code=code,
         valid_jump_destinations=get_valid_jump_destinations(code),
         # Machine State
@@ -332,6 +337,7 @@ def process_top_level(
         logs: Tuple[Log, ...] = ()
         accounts_to_delete: Set[Address] = set()
     else:
+        commit_all_pending_code_hashes(tx_env.state)
         logs = evm.logs
         accounts_to_delete = evm.accounts_to_delete
 
@@ -395,29 +401,31 @@ def process_create(evm: Evm) -> Evm:
 
     evm = process_call(evm)
     if not evm.error:
-        created_account = get_account(tx_state, evm.current_target)
-        if created_account.code_hash != EMPTY_CODE_HASH:
-            # Code adopted through `SETCODEFROM` stays; the returned bytes
-            # are neither validated nor deposited, and cost nothing.
-            return evm
         contract_code = evm.output
+        has_pending_adoption = (
+            get_pending_code_hash(tx_state, evm.current_target) is not None
+        )
         try:
-            if len(contract_code) > 0:
-                if contract_code[0] == 0xEF:
-                    raise InvalidContractPrefix
-            if len(contract_code) > MAX_CODE_SIZE:
-                raise OutOfGasError
-            # Hash cost for computing keccak256 of deployed bytecode
-            code_hash_gas = ExecutionGas(
-                GasCosts.OPCODE_KECCAK256_PER_WORD
-                * ceil32(ulen(contract_code))
-                // Uint(32)
-            )
-            charge_gas(evm, code_hash_gas)
-            code_deposit_state_gas = (
-                ulen(contract_code) * StateGasCosts.COST_PER_STATE_BYTE
-            )
-            charge_state_gas(evm, code_deposit_state_gas)
+            if has_pending_adoption:
+                if len(contract_code) > 0:
+                    raise CodeAdoptionWithReturnData
+            else:
+                if len(contract_code) > 0:
+                    if contract_code[0] == 0xEF:
+                        raise InvalidContractPrefix
+                if len(contract_code) > MAX_CODE_SIZE:
+                    raise OutOfGasError
+                # Hash cost for computing keccak256 of deployed bytecode
+                code_hash_gas = ExecutionGas(
+                    GasCosts.OPCODE_KECCAK256_PER_WORD
+                    * ceil32(ulen(contract_code))
+                    // Uint(32)
+                )
+                charge_gas(evm, code_hash_gas)
+                code_deposit_state_gas = (
+                    ulen(contract_code) * StateGasCosts.COST_PER_STATE_BYTE
+                )
+                charge_state_gas(evm, code_deposit_state_gas)
         except ExceptionalHalt as error:
             restore_tx_state(tx_state, snapshot)
             restore_frame_context(evm.tx_env, frame_context_snapshot)
@@ -428,7 +436,14 @@ def process_create(evm: Evm) -> Evm:
             evm.output = b""
             evm.error = error
         else:
-            set_code(tx_state, evm.current_target, contract_code)
+            if has_pending_adoption:
+                commit_pending_code_hash(tx_state, evm.current_target)
+                evm.output = get_code(
+                    tx_state,
+                    get_account(tx_state, evm.current_target).code_hash,
+                )
+            else:
+                set_code(tx_state, evm.current_target, contract_code)
     else:
         restore_tx_state(tx_state, snapshot)
         restore_frame_context(evm.tx_env, frame_context_snapshot)
