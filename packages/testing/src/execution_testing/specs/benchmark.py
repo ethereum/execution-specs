@@ -9,6 +9,7 @@ from typing import (
     ClassVar,
     Dict,
     Generator,
+    Iterable,
     List,
     Mapping,
     Sequence,
@@ -64,35 +65,24 @@ class OpcodeTarget:
         return self.name
 
 
-STATE_CHANGING_OPCODES = (
-    Op.SSTORE,
-    Op.TSTORE,
-    Op.CREATE,
-    Op.CREATE2,
-    Op.CALL,
-    Op.SELFDESTRUCT,
-    Op.LOG0,
-    Op.LOG1,
-    Op.LOG2,
-    Op.LOG3,
-    Op.LOG4,
-)
-"""
-Opcodes that fault inside a static context (EIP-214), so a target using
-one must be entered via CALL rather than STATICCALL. CALLCODE is
-excluded: EIP-214 exempts it even with a non-zero value. CALL is kept
-unconditionally; it only faults when it sends value, but the value is
-not always statically known, so treating every CALL as state-changing
-is the conservative choice, it can only widen a STATICCALL wrapper to
-CALL, never break a benchmark.
-"""
+def _concatenate(blocks: Sequence[Bytecode]) -> Bytecode:
+    """
+    Concatenate the blocks pairwise, so each byte is copied O(log n) times
+    instead of O(n) times by a running sum.
+    """
+    merged = list(blocks)
+    while len(merged) > 1:
+        merged = [
+            merged[i] + merged[i + 1] if i + 1 < len(merged) else merged[i]
+            for i in range(0, len(merged), 2)
+        ]
+    return merged[0]
 
 
 @dataclass(kw_only=True)
 class BenchmarkCodeGenerator(ABC):
     """Abstract base class for generating benchmark bytecode."""
 
-    attack_block: Bytecode
     setup: Bytecode = field(default_factory=Bytecode)
     cleanup: Bytecode = field(default_factory=Bytecode)
     tx_kwargs: Dict[str, Any] = field(default_factory=dict)
@@ -103,18 +93,6 @@ class BenchmarkCodeGenerator(ABC):
     def deploy_contracts(self, *, pre: Alloc, fork: Fork) -> Address:
         """Deploy any contracts needed for the benchmark."""
         ...
-
-    def uses_state_changing_opcode(self) -> bool:
-        """
-        Return whether the setup or attack block contains an opcode that
-        is illegal in a static context, in which case the target contract
-        must be entered via CALL instead of STATICCALL (a STATICCALL'd
-        frame faults on the first such opcode and executes nothing).
-        """
-        target_code = bytes(self.setup) + bytes(self.attack_block)
-        return any(
-            bytes(opcode) in target_code for opcode in STATE_CHANGING_OPCODES
-        )
 
     def generate_transaction(
         self, *, pre: Alloc, gas_benchmark_value: int
@@ -133,16 +111,19 @@ class BenchmarkCodeGenerator(ABC):
     def generate_repeated_code(
         self,
         *,
-        repeated_code: Bytecode,
+        repeated_code: Bytecode | Iterable[Bytecode],
         setup: Bytecode | None = None,
         cleanup: Bytecode | None = None,
         fork: Fork,
     ) -> Bytecode:
         """
-        Calculate the maximum number of iterations that
-        can fit in the code size limit.
+        Build the loop code: the setup, as many attack blocks as fit in the
+        code size limit, the cleanup and the jump back.
+
+        `repeated_code` is either one block, repeated, or an iterable of
+        blocks, taken in order until the next one does not fit or they run
+        out.
         """
-        assert len(repeated_code) > 0, "repeated_code cannot be empty"
         max_code_size = fork.max_code_size()
         if setup is None:
             setup = Bytecode()
@@ -155,10 +136,22 @@ class BenchmarkCodeGenerator(ABC):
             + len(Op.JUMP(len(setup)))
         )
         available_space = max_code_size - overhead
-        max_iterations = available_space // len(repeated_code)
+        if isinstance(repeated_code, Bytecode):
+            assert len(repeated_code) > 0, "repeated_code cannot be empty"
+            body = repeated_code * (available_space // len(repeated_code))
+        else:
+            blocks: List[Bytecode] = []
+            for block in repeated_code:
+                assert len(block) > 0, "repeated_code blocks cannot be empty"
+                available_space -= len(block)
+                if available_space < 0:
+                    break
+                blocks.append(block)
+            assert blocks, "no block of repeated_code fits"
+            body = _concatenate(blocks)
 
         # TODO: Unify the PUSH0 and PUSH1 usage.
-        code = setup + Op.JUMPDEST + repeated_code * max_iterations
+        code = setup + Op.JUMPDEST + body
         code += cleanup + (
             Op.JUMP(len(setup)) if len(setup) > 0 else Op.PUSH0 + Op.JUMP
         )

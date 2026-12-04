@@ -18,6 +18,7 @@ Supported Opcodes:
 
 import operator
 import random
+from typing import Iterator
 
 import pytest
 from execution_testing import (
@@ -164,8 +165,6 @@ def test_arithmetic(
 @pytest.mark.repricing
 def test_mod(
     benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-    fork: Fork,
     mod_bits: int,
     opcode: Op,
 ) -> None:
@@ -202,27 +201,19 @@ def test_mod(
         return push_op[value]
 
     pool = sum((push(n) for n in numerators), Bytecode())
-    code_prefix = pool + Op.JUMPDEST
-    code_suffix = Op.JUMP(len(pool))
-    room = fork.max_code_size() - len(code_prefix) - len(code_suffix)
-    chains = Bytecode()
-    while True:
-        mod = rng.randint(2 ** (modulus_bits - 1), 2**modulus_bits - 1)
-        chain = push(mod)
-        while mod >= min_modulus:
-            mod, i = max((n % mod, i) for i, n in enumerate(numerators))
-            chain += make_dup(len(numerators) - i) + opcode
-        chain += Op.POP
-        if len(chains) + len(chain) > room:
-            break
-        chains += chain
 
-    code = code_prefix + chains + code_suffix
+    def chains() -> Iterator[Bytecode]:
+        while True:
+            mod = rng.randint(2 ** (modulus_bits - 1), 2**modulus_bits - 1)
+            chain = push(mod)
+            while mod >= min_modulus:
+                mod, i = max((n % mod, i) for i, n in enumerate(numerators))
+                chain += make_dup(len(numerators) - i) + opcode
+            yield chain + Op.POP
+
     benchmark_test(
         target_opcode=opcode,
-        tx=Transaction(
-            to=pre.deploy_contract(code=code), sender=pre.fund_eoa()
-        ),
+        code_generator=JumpLoopGenerator(setup=pool, attack_block=chains()),
     )
 
 
