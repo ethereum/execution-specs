@@ -125,6 +125,7 @@ def test_root_published_before_fork_verifies_after(
         expected_receipt=TransactionReceipt(
             payer=sender,
             frame_receipts=[
+                FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                 FrameReceipt(
                     status=FrameSpec.STATUS_SUCCESS,
                     gas_used=validation_gas(

@@ -331,14 +331,6 @@ verifies anything. Improve coupling and observability:
   init code of step 0 is the same family, one level down: there the *bytecode*
   stopped matching the scenario its own Yul comment describes.
 
-**Engine X packing can introduce an intentional collision into another test.**
-Two tests that deploy identical creator bytecode derive the same CREATE address.
-If one predeploys a collider there and the other requires it absent, their
-pre-allocations must not share a packed genesis. Give the collision test a named
-`@pytest.mark.pre_alloc_group(...)`, then fill both with
-`--generate-all-formats` and verify Engine X matches its ordinary engine sibling.
-Validated on the `stRevertTest` CREATE collision and CREATE-OOG pair.
-
 ### 9. Introduce variables that encode relationships
 Whenever a literal carries intent or two literals are logically linked, lift them
 into named variables that express the *relationship*, not just the value. E.g.
@@ -684,14 +676,17 @@ lowering, never a true removal.
   (EIP-161)** — earlier forks start contract nonces at 0, so Frontier/Homestead/
   TangerineWhistle fail on the nonce, not the gas. Read *what* the sweep's
   earliest-passing fork is gated on; it is not always a gas-schedule change.
-- **A `bad v` / `INVALID_SIGNATURE_VRS` failure is a signature floor, not a
-  real one — don't raise `valid_from` for it.** The default `Transaction` is
-  EIP-155-protected, which pre-SpuriousDragon forks reject. Instead set
-  `protected=fork.supports_protected_txs()` (add `fork: Fork`): it goes
-  unprotected on Frontier/Homestead/TangerineWhistle and protected from
-  SpuriousDragon on. This keeps the floor at the *behavior's* real EIP (e.g.
-  Homestead for `DELEGATECALL`) instead of masking it at SpuriousDragon.
-  Validated on `test_delegatecall_emptycontract`.
+- **EIP-155 protection is not a floor — leave `protected` unset.** The
+  fillers sign each legacy `Transaction` for the fork: one that leaves
+  `protected` unset goes unprotected on Frontier/Homestead/TangerineWhistle
+  and protected from SpuriousDragon on, so the floor stays at the
+  *behavior's* real EIP (e.g. Homestead for `DELEGATECALL`). Drop any
+  `protected=fork.supports_protected_txs()` left in a ported test, and set
+  `protected=` only when protection itself is the subject. A test that
+  signs a transaction itself must pass the fork:
+  `tx.with_signature_and_sender(fork=fork)`. A `bad v` /
+  `INVALID_SIGNATURE_VRS` failure on an early fork means a transaction was
+  signed without it.
 
 ## Re-pinning expected values
 

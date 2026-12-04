@@ -3,10 +3,12 @@
 from dataclasses import dataclass
 
 from execution_testing import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    SECP256K1_VERIFIER,
     Address,
     FrameFlag,
     FrameMode,
-    FrameSignatureScheme,
     FrameStatus,
     TransactionType,
 )
@@ -24,7 +26,7 @@ class ReferenceSpec:
 
 
 ref_spec_8141 = ReferenceSpec(
-    "EIPS/eip-8141.md", "9bc38a368881fa52e1a1a9970274e6511874d13f"
+    "EIPS/eip-8141.md", "c4c0e6c422e7b26ec80c61bb2e7549fa56c11f08"
 )
 
 
@@ -41,11 +43,12 @@ class Spec:
     EXPIRY_DATA_LENGTH = 8
     MAX_FRAMES = 64
 
-    # Frame modes, flags, signature schemes and receipt statuses are the
-    # framework's enums, named here as the EIP names them.
+    # Frame modes, flags and receipt statuses are the framework's enums,
+    # named here as the EIP names them.
     MODE_DEFAULT = FrameMode.DEFAULT
     MODE_VERIFY = FrameMode.VERIFY
     MODE_SENDER = FrameMode.SENDER
+    MODE_PROOF = FrameMode.PROOF
 
     APPROVE_NONE = FrameFlag(0)
     APPROVE_PAYMENT = FrameFlag.APPROVE_PAYMENT
@@ -54,10 +57,21 @@ class Spec:
         FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT
     )
     ATOMIC_BATCH_FLAG = FrameFlag.ATOMIC_BATCH
+    PROOF_COMMIT_FLAG = FrameFlag.PROOF_COMMIT
+    # Flag bit 4, the lowest reserved bit: no frame of any mode may set
+    # it. It is no `FrameFlag` member, since it has no meaning.
+    RESERVED_FLAG = 0x10
 
-    SCHEME_ARBITRARY = FrameSignatureScheme.ARBITRARY
-    SCHEME_SECP256K1 = FrameSignatureScheme.SECP256K1
-    SCHEME_P256 = FrameSignatureScheme.P256
+    # Protocol verifiers, at the EIP's provisional devnet addresses,
+    # and their fixed costs.
+    SECP256K1_VERIFIER = SECP256K1_VERIFIER
+    P256_VERIFIER = P256_VERIFIER
+    LEANSPHINCS_VERIFIER = LEANSPHINCS_VERIFIER
+    SECP256K1_VERIFIER_GAS = 3_000
+    P256_VERIFIER_GAS = 6_900
+    LEANSPHINCS_VERIFIER_GAS = 13_200
+    LEANSPHINCS_SIGNATURE_LENGTH = 7_740
+    PROOF_CLAIM_LENGTH = 64
 
     STATUS_FAILURE = FrameStatus.FAILURE
     STATUS_SUCCESS = FrameStatus.SUCCESS
@@ -73,8 +87,7 @@ class Spec:
     TXPARAM_SIG_HASH = 0x08
     TXPARAM_FRAME_COUNT = 0x09
     TXPARAM_CURRENT_FRAME_INDEX = 0x0A
-    TXPARAM_SIGNATURE_COUNT = 0x0B
-    TXPARAM_STATE_GAS_LEFT = 0x0C
+    TXPARAM_STATE_GAS_LEFT = 0x0B
 
     # FRAMEPARAM selectors
     FRAMEPARAM_RESOLVED_TARGET = 0x00
@@ -89,12 +102,6 @@ class Spec:
     FRAMEPARAM_STATE_GAS_LIMIT = 0x09
     FRAMEPARAM_EXECUTION_GAS_USED = 0x0A
     FRAMEPARAM_STATE_GAS_USED = 0x0B
-
-    # SIGPARAM selectors
-    SIGPARAM_RESOLVED_SIGNER = 0x00
-    SIGPARAM_SCHEME = 0x01
-    SIGPARAM_MSG = 0x02
-    SIGPARAM_SIGNATURE_LENGTH = 0x03
 
     # Public mempool
     MAX_VERIFY_GAS = 100_000

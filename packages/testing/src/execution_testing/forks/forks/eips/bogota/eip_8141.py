@@ -10,7 +10,14 @@ https://eips.ethereum.org/EIPS/eip-8141
 from dataclasses import replace
 from typing import Callable, Dict, List, Mapping, Sequence
 
-from execution_testing.base_types import Bytes
+from execution_testing.base_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    PROOF_CLAIM_LENGTH,
+    SECP256K1_VERIFIER,
+    Address,
+    Bytes,
+)
 from execution_testing.base_types.conversions import BytesConvertible
 from execution_testing.vm import OpcodeBase, Opcodes
 
@@ -18,7 +25,6 @@ from ....base_fork import (
     BaseFork,
     FrameEntryGasCalculator,
     FrameGasInfo,
-    FrameSignatureGasInfo,
     FrameTransactionDataFloorCostCalculator,
     FrameTransactionIntrinsicCostCalculator,
 )
@@ -29,6 +35,8 @@ EXPIRY_VERIFIER_BYTECODE = bytes.fromhex(
     "60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd"
 )
 
+PROOF_FRAME_MODE = 3
+
 
 class _DatalessFrame:
     """Stand-in for a frame carrying no data, no value, no frame gas."""
@@ -38,6 +46,7 @@ class _DatalessFrame:
     state_gas_limit = 0
     value = 0
     target = None
+    mode = 0
 
 
 _DATALESS_FRAME = _DatalessFrame()
@@ -63,25 +72,44 @@ class EIP8141(BaseFork):
             Opcodes.FRAMEDATALOAD,
             Opcodes.FRAMEDATACOPY,
             Opcodes.FRAMEPARAM,
-            Opcodes.SIGPARAM,
-            Opcodes.SIGDATACOPY,
+            Opcodes.HASCLAIM,
         ] + super(EIP8141, cls).valid_opcodes()
 
     @classmethod
     def frame_mode_count(cls) -> int:
-        """The `DEFAULT`, `VERIFY` and `SENDER` frame modes are introduced."""
-        return 3
+        """
+        The `DEFAULT`, `VERIFY`, `SENDER` and `PROOF` frame modes are
+        introduced.
+        """
+        return 4
+
+    @classmethod
+    def protocol_verifiers(cls) -> List[Address]:
+        """
+        Add the secp256k1, P-256 and leanSPHINCS protocol verifiers.
+
+        They are not precompiles: each is valid only as the verifier of
+        a proof frame, and any other message call to one halts.
+        """
+        return [
+            SECP256K1_VERIFIER,
+            P256_VERIFIER,
+            LEANSPHINCS_VERIFIER,
+        ] + super(EIP8141, cls).protocol_verifiers()
 
     @classmethod
     def gas_costs(cls) -> GasCosts:
-        """Add the frame transaction intrinsic gas constants."""
+        """
+        Add the frame transaction intrinsic gas constants and the cost of
+        each protocol verifier.
+        """
         return replace(
             super(EIP8141, cls).gas_costs(),
             TX_FRAME_INTRINSIC=12_000,
             TX_PER_FRAME=475,
-            FRAME_SIGNATURE_SCHEME_ARBITRARY=100,
-            FRAME_SIGNATURE_SCHEME_SECP256K1=2_800,
-            FRAME_SIGNATURE_SCHEME_P256=6_700,
+            PROTOCOL_VERIFIER_SECP256K1=3_000,
+            PROTOCOL_VERIFIER_P256=6_900,
+            PROTOCOL_VERIFIER_LEANSPHINCS=13_200,
         )
 
     @classmethod
@@ -91,7 +119,7 @@ class EIP8141(BaseFork):
         """
         Add the frame instruction gas costs.
 
-        `FRAMEDATACOPY` and `SIGDATACOPY` follow the `CALLDATACOPY`
+        `FRAMEDATACOPY` follows the `CALLDATACOPY`
         shape: the opcode instance must carry copy-size and memory-size
         metadata. `APPROVE` follows the `REVERT` shape: only its
         return-data region's memory expansion is charged.
@@ -104,12 +132,8 @@ class EIP8141(BaseFork):
             Opcodes.TXPARAM: gas_costs.BASE,
             Opcodes.FRAMEDATALOAD: gas_costs.VERY_LOW,
             Opcodes.FRAMEPARAM: gas_costs.BASE,
-            Opcodes.SIGPARAM: gas_costs.BASE,
+            Opcodes.HASCLAIM: gas_costs.VERY_LOW,
             Opcodes.FRAMEDATACOPY: cls._with_memory_expansion(
-                cls._with_data_copy(gas_costs.VERY_LOW, gas_costs),
-                memory_expansion_calculator,
-            ),
-            Opcodes.SIGDATACOPY: cls._with_memory_expansion(
                 cls._with_data_copy(gas_costs.VERY_LOW, gas_costs),
                 memory_expansion_calculator,
             ),
@@ -122,30 +146,27 @@ class EIP8141(BaseFork):
     def _frame_transaction_charged_bytes(
         cls,
         frames: Sequence[FrameGasInfo],
-        signatures: Sequence[FrameSignatureGasInfo],
         nonce_keys: Sequence[int],
         nonce_seq: int,
     ) -> List[Bytes]:
         """
         Return the transaction's byte fields priced as calldata: the
-        `data` of each frame and the `signer`, `msg`, and `signature`
-        bytes of each signature entry, plus any nonce field encoding
-        priced by a later EIP.
+        `data` of each frame plus any nonce field encoding priced by a
+        later EIP.
 
-        The canonical signature hash commits only to the length of an
-        empty-`msg` entry's `signature` bytes, so they stand in as that
-        many non-zero bytes, and the entry need not be signed yet.
+        The canonical signature hash commits only to the length of the
+        proof in a `PROOF` frame's data, so it stands in as that many
+        non-zero bytes, and the frame need not be signed yet.
         """
-        charged_bytes = [Bytes(frame.data) for frame in frames]
-        for signature in signatures:
-            raw_signature = Bytes(signature.signature)
-            if len(Bytes(signature.msg)) == 0:
-                raw_signature = Bytes(b"\xff" * signature.signature_length)
-            charged_bytes += [
-                Bytes(signature.signer),
-                Bytes(signature.msg),
-                raw_signature,
-            ]
+        charged_bytes = []
+        for frame in frames:
+            data = Bytes(frame.data)
+            if int(frame.mode) == PROOF_FRAME_MODE:
+                proof_length = len(data) - PROOF_CLAIM_LENGTH
+                data = Bytes(
+                    data[:PROOF_CLAIM_LENGTH] + b"\xff" * proof_length
+                )
+            charged_bytes.append(data)
         return charged_bytes + cls._frame_transaction_nonce_bytes(
             nonce_keys, nonce_seq
         )
@@ -166,23 +187,17 @@ class EIP8141(BaseFork):
     def _frame_transaction_base_cost(
         cls,
         frames: Sequence[FrameGasInfo],
-        signatures: Sequence[FrameSignatureGasInfo],
         sender: BytesConvertible | None,
         nonce_keys: Sequence[int],
     ) -> int:
         """
         Return the costs a frame transaction always pays regardless of
-        execution: the base cost, the per-frame cost, the verification
-        cost of each signature entry, the value transfer cost of each
-        value-bearing frame whose explicit target differs from the
-        sender, and any nonce key access cost priced by a later EIP.
+        execution: the base cost, the per-frame cost, the value
+        transfer cost of each value-bearing frame whose explicit target
+        differs from the sender, and any nonce key access cost priced
+        by a later EIP.
         """
         gas_costs = cls.gas_costs()
-        scheme_gas = {
-            0: gas_costs.FRAME_SIGNATURE_SCHEME_ARBITRARY,
-            1: gas_costs.FRAME_SIGNATURE_SCHEME_SECP256K1,
-            2: gas_costs.FRAME_SIGNATURE_SCHEME_P256,
-        }
         value_transfer_cost = 0
         for frame in frames:
             if int(frame.value) == 0 or frame.target is None:
@@ -196,7 +211,6 @@ class EIP8141(BaseFork):
         return (
             gas_costs.TX_FRAME_INTRINSIC
             + len(frames) * gas_costs.TX_PER_FRAME
-            + sum(scheme_gas[int(sig.scheme)] for sig in signatures)
             + value_transfer_cost
             + cls._frame_transaction_nonce_access_cost(nonce_keys)
         )
@@ -217,7 +231,6 @@ class EIP8141(BaseFork):
         def fn(
             *,
             frames: Sequence[FrameGasInfo] | int,
-            signatures: Sequence[FrameSignatureGasInfo] = (),
             sender: BytesConvertible | None = None,
             nonce_keys: Sequence[int] = (),
             nonce_seq: int = 0,
@@ -226,11 +239,11 @@ class EIP8141(BaseFork):
             data_length = sum(
                 len(data)
                 for data in cls._frame_transaction_charged_bytes(
-                    frame_list, signatures, nonce_keys, nonce_seq
+                    frame_list, nonce_keys, nonce_seq
                 )
             )
             return cls._frame_transaction_base_cost(
-                frame_list, signatures, sender, nonce_keys
+                frame_list, sender, nonce_keys
             ) + (
                 data_length
                 * gas_costs.TX_DATA_TOKEN_STANDARD
@@ -283,9 +296,9 @@ class EIP8141(BaseFork):
         Frame transaction intrinsic cost is introduced.
 
         The intrinsic cost is the base cost, the per-frame cost, the
-        verification cost of each signature entry, the value transfer
-        cost of each qualifying value-bearing frame, and the calldata
-        cost of the charged byte fields. The transaction's derived gas
+        value transfer cost of each qualifying value-bearing frame, and
+        the calldata cost of the frames' data, proofs priced by their
+        length. The transaction's derived gas
         limit is the larger of the intrinsic cost plus the frame gas
         limits in both dimensions and the calldata floor anchor plus
         the frame state gas limits.
@@ -298,7 +311,6 @@ class EIP8141(BaseFork):
         def fn(
             *,
             frames: Sequence[FrameGasInfo] | int,
-            signatures: Sequence[FrameSignatureGasInfo] = (),
             sender: BytesConvertible | None = None,
             nonce_keys: Sequence[int] = (),
             nonce_seq: int = 0,
@@ -306,11 +318,11 @@ class EIP8141(BaseFork):
         ) -> int:
             frame_list = cls._frame_list(frames)
             intrinsic_cost = cls._frame_transaction_base_cost(
-                frame_list, signatures, sender, nonce_keys
+                frame_list, sender, nonce_keys
             ) + sum(
                 calldata_gas_calculator(data=data)
                 for data in cls._frame_transaction_charged_bytes(
-                    frame_list, signatures, nonce_keys, nonce_seq
+                    frame_list, nonce_keys, nonce_seq
                 )
             )
 
@@ -329,7 +341,6 @@ class EIP8141(BaseFork):
                 standard_gas_limit,
                 floor_cost_calculator(
                     frames=frame_list,
-                    signatures=signatures,
                     sender=sender,
                     nonce_keys=nonce_keys,
                     nonce_seq=nonce_seq,

@@ -22,6 +22,7 @@ from execution_testing import (
     Alloc,
     Fork,
     Frame,
+    Hash,
     Op,
     StateTestFiller,
     Transaction,
@@ -71,9 +72,32 @@ INVALID_FRAME_LISTS = [
     pytest.param(
         lambda fork, noop, _: [
             Frame.verify(),
+            assert_frame(fork, target=noop),
+            Frame.proof(key=Hash(1), msg=Hash(1), proof=b"\x01", target=noop),
+        ],
+        id="proof_after_assert",
+    ),
+    pytest.param(
+        lambda fork, noop, _: [
+            assert_frame(fork, target=noop),
+            Frame.verify(),
+            Frame.sender(target=noop),
+        ],
+        id="assert_before_verify",
+    ),
+    pytest.param(
+        lambda fork, noop, _: [
+            Frame.verify(),
             assert_frame(fork, target=noop, value=1),
         ],
         id="assert_with_value",
+    ),
+    pytest.param(
+        lambda fork, noop, _: [
+            Frame.verify(),
+            assert_frame(fork, target=noop, flags=Spec8141.PROOF_COMMIT_FLAG),
+        ],
+        id="assert_with_proof_commit_flag",
     ),
     pytest.param(
         lambda fork, noop, _: [
@@ -176,7 +200,7 @@ def test_assert_frame_suffix_valid(
             assert_frame(fork, target=noop),
         ],
         expected_receipt=TransactionReceipt(
-            payer=sender, frame_receipts=success_receipts(4)
+            payer=sender, frame_receipts=success_receipts(5)
         ),
     )
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})

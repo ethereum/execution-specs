@@ -1,9 +1,17 @@
 """Common definitions and types."""
 
-from .account_types import EOA, Account, Alloc, AllocGroupHash, P256Signer
+from .account_types import (
+    EOA,
+    Account,
+    Alloc,
+    AllocGroupHash,
+    LeanSphincsKey,
+    P256Signer,
+)
 from .balance_expectations import (
     BalanceExpression,
     BlobFee,
+    BlockReward,
     EmptyPostStateContext,
     GasFee,
     PostStateContext,
@@ -70,8 +78,6 @@ from .transaction_types import (
     FrameMode,
     FrameOutcome,
     FrameSettlement,
-    FrameSignature,
-    FrameSignatureScheme,
     FrameStatus,
     NetworkWrappedTransaction,
     Transaction,
@@ -109,6 +115,7 @@ __all__ = (
     "EnvironmentDefaults",
     "EmptyPostStateContext",
     "EOA",
+    "LeanSphincsKey",
     "P256Signer",
     "fee_increment_blocks",
     "GasFee",
@@ -118,8 +125,6 @@ __all__ = (
     "FrameOutcome",
     "FrameSettlement",
     "FrameReceipt",
-    "FrameSignature",
-    "FrameSignatureScheme",
     "FrameStatus",
     "LogMismatchError",
     "NetworkWrappedTransaction",
@@ -134,6 +139,7 @@ __all__ = (
     "TestPhase",
     "TestPhaseManager",
     "Tip",
+    "BlockReward",
     "Transaction",
     "TransactionDefaults",
     "TransactionLog",

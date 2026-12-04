@@ -4,7 +4,7 @@ relevant transaction.
 """
 
 from dataclasses import fields
-from typing import Any, List
+from typing import Any, List, Tuple
 
 from ethereum_rlp import rlp
 from ethereum_types.bytes import Bytes, Bytes0, Bytes32
@@ -50,14 +50,16 @@ class TransactionLoad:
         """Get the nonce for the transaction."""
         return hex_to_u256(self.raw.get("nonce"))
 
-    def json_to_nonce_keys(self) -> Any:
+    def json_to_nonce_keys(self) -> Tuple[U256, ...]:
         """Get the nonce keys of a frame transaction."""
+        raw_keys = self.raw.get("nonceKeys")
+        if raw_keys is None:
+            return ()
         try:
             return tuple(
-                hex_to_u256(nonce_key)
-                for nonce_key in self.raw.get("nonceKeys", [])
+                parse_hex_or_int(nonce_key, U256) for nonce_key in raw_keys
             )
-        except (ValueError, OverflowError) as e:
+        except (TypeError, ValueError, OverflowError) as e:
             # A key wider than 256 bits never decodes, so reject the
             # transaction instead of crashing.
             raise UnsupportedTxError(
@@ -68,7 +70,7 @@ class TransactionLoad:
         """Get the nonce sequence of a frame transaction."""
         try:
             return parse_hex_or_int(self.raw.get("nonce"), U64)
-        except (ValueError, OverflowError) as e:
+        except (TypeError, ValueError, OverflowError) as e:
             # A sequence wider than 64 bits never decodes, so reject the
             # transaction instead of crashing.
             raise UnsupportedTxError(
@@ -204,38 +206,6 @@ class TransactionLoad:
                 ) from e
             frames.append(frame)
         return tuple(frames)
-
-    def json_to_signatures(self) -> Any:
-        """Get the signature entries of a frame transaction."""
-        signatures = []
-        for sig_data in self.raw.get("signatures", []):
-            msg = hex_to_bytes(sig_data.get("msg", "0x"))
-            message: Any
-            if len(msg) == 0:
-                message = Bytes0(b"")
-            elif len(msg) == 32:
-                message = Bytes32(msg)
-            else:
-                message = msg
-            try:
-                signature = self.fork.FrameSignature(
-                    scheme=self.fork.FrameSignatureScheme(
-                        parse_hex_or_int(sig_data.get("scheme", 0), Uint)
-                    ),
-                    signer=hex_to_bytes(sig_data.get("signer", "0x")),
-                    message=message,
-                    signature=hex_to_bytes(sig_data.get("signature", "0x")),
-                )
-            except (ValueError, OverflowError) as e:
-                # A field value the transaction types reject as they
-                # are constructed — notably an undefined signature
-                # scheme. Such a transaction never decodes, so reject
-                # it instead of crashing.
-                raise UnsupportedTxError(
-                    None, f"invalid frame signature field: {e}"
-                ) from e
-            signatures.append(signature)
-        return tuple(signatures)
 
     def json_to_v(self) -> U256:
         """Get the v value of the transaction."""

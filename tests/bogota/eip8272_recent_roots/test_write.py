@@ -136,6 +136,7 @@ def test_publish_then_verify(
             frame_receipts=[
                 FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                 FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
+                FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
             ],
         ),
     )
@@ -149,6 +150,7 @@ def test_publish_then_verify(
         expected_receipt=TransactionReceipt(
             payer=sender,
             frame_receipts=[
+                FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                 FrameReceipt(
                     status=FrameSpec.STATUS_SUCCESS,
                     gas_used=validation_gas(fork, tuples=1, cold_keys=1),
@@ -447,6 +449,7 @@ def test_write_with_value_reverts(
                 payer=sender,
                 frame_receipts=[
                     FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
+                    FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                     FrameReceipt(status=FrameSpec.STATUS_FAILURE),
                 ],
             ),
@@ -497,6 +500,7 @@ def test_write_with_wrong_length_reverts(
             expected_receipt=TransactionReceipt(
                 payer=sender,
                 frame_receipts=[
+                    FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                     FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                     FrameReceipt(status=FrameSpec.STATUS_FAILURE),
                 ],
@@ -575,6 +579,7 @@ def test_delegated_eoa_write_uses_authority_storage(
                 frame_receipts=[
                     FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                     FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
+                    FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                 ],
             ),
         ),
@@ -614,6 +619,7 @@ def test_sources_by_salt(
             payer=sender,
             frame_receipts=[
                 FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
+                FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                 FrameReceipt(status=FrameSpec.STATUS_SUCCESS, logs=[]),
                 FrameReceipt(status=FrameSpec.STATUS_SUCCESS, logs=[]),
             ],
@@ -634,6 +640,7 @@ def test_sources_by_salt(
         expected_receipt=TransactionReceipt(
             payer=sender,
             frame_receipts=[
+                FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                 FrameReceipt(
                     status=FrameSpec.STATUS_SUCCESS,
                     gas_used=validation_gas(fork, tuples=2, cold_keys=2),
@@ -694,6 +701,7 @@ def test_default_frame_write_uses_entry_point_source(
                 payer=sender,
                 frame_receipts=[
                     FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
+                    FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                     FrameReceipt(status=FrameSpec.STATUS_SUCCESS, logs=[]),
                 ],
             ),
@@ -753,6 +761,7 @@ def test_static_call_write_fails(
             expected_receipt=TransactionReceipt(
                 payer=sender,
                 frame_receipts=[
+                    FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                     FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                     FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                 ],

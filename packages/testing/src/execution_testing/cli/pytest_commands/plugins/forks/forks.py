@@ -433,6 +433,15 @@ fork_covariant_decorators: List[Type[CovariantDecorator]] = [
         argnames=["precompile"],
     ),
     covariant_decorator(
+        marker_name="with_all_protocol_verifiers",
+        description=(
+            "marks a test to be parametrized for all protocol verifiers at "
+            "parameter named protocol_verifier of type Address"
+        ),
+        fork_attribute_name="protocol_verifiers",
+        argnames=["protocol_verifier"],
+    ),
+    covariant_decorator(
         marker_name="with_all_call_opcodes",
         description=(
             "marks a test to be parametrized for all *CALL opcodes at "

@@ -96,3 +96,42 @@ def test_expiry_verifier_frame(
             ),
         },
     )
+
+
+@pytest.mark.exception_test
+def test_expiry_verifier_as_proof_verifier(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Reject the transaction whose proof frame names the expiry verifier
+    as its verifier, with an expiry that has not passed as the proof.
+
+    The verifier's code accepts its expiry only as the whole of its
+    input, and a proof frame's input starts with the claim, so the
+    proof frame fails.
+    """
+    sender = pre.fund_eoa()
+    expiry = BLOCK_TIMESTAMP + 1
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            Frame.proof(
+                key=sender,
+                proof=Bytes(expiry.to_bytes(Spec.EXPIRY_DATA_LENGTH, "big")),
+                target=Spec.EXPIRY_VERIFIER,
+            ),
+            Frame.verify(),
+        ],
+        error=TransactionException.TYPE_6_INVALID_FRAME_EXECUTION,
+    )
+
+    # The rejected transaction leaves the sender's nonce untouched.
+    state_test(
+        env=Environment(timestamp=BLOCK_TIMESTAMP),
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce=0)},
+    )

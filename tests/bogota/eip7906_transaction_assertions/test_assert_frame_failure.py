@@ -31,6 +31,17 @@ from execution_testing import (
 )
 
 from tests.bogota.eip8141_frame_transactions.spec import Spec as Spec8141
+from tests.bogota.eip8250_keyed_nonces.helpers import (
+    NONCE_KEY,
+    OTHER_KEY,
+    keyed_nonce_first_use,
+)
+from tests.bogota.eip8250_keyed_nonces.spec import (
+    Spec as Spec8250,
+)
+from tests.bogota.eip8250_keyed_nonces.spec import (
+    keyed_nonce_slot,
+)
 
 from .helpers import (
     BODY_EFFECTS,
@@ -523,6 +534,15 @@ def test_assert_frame_gas_settlement(
             assert_frame(fork, target=later),
         ],
     )
+    assert tx.frames is not None
+    receipts = [
+        FrameReceipt(
+            status=Spec8141.STATUS_SUCCESS,
+            gas_used=int(tx.frames[0].gas_limit),
+            state_gas_used=0,
+        ),
+        *receipts,
+    ]
     payer_used, block_gas_used = frame_transaction_gas(
         fork,
         tx,
@@ -587,6 +607,7 @@ def test_failed_assertion_keeps_prefix_deployment(
                 payer=sender,
                 frame_receipts=[
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
+                    FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     *reverted_body_receipts(fork, 1),
                 ],
             ),
@@ -630,6 +651,7 @@ def test_failed_assertion_charges_sponsor(
                 payer=sponsor,
                 frame_receipts=[
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
+                    FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     *reverted_body_receipts(fork, 1),
                 ],
             ),
@@ -667,6 +689,7 @@ def test_body_revert_restores_prefix_state_charge(
         code=Op.REVERT(0, 0) if assert_fails else Op.STOP
     )
     receipts = [
+        FrameReceipt(status=Spec8141.STATUS_SUCCESS, state_gas_used=0),
         FrameReceipt(
             status=Spec8141.STATUS_SUCCESS,
             state_gas_used=charge if assert_fails else 0,
@@ -821,6 +844,15 @@ def test_frames_before_payment_approval_survive_failed_assertion(
             assert_frame(fork, target=assertion),
         ],
     )
+    assert tx.frames is not None
+    receipts = [
+        FrameReceipt(
+            status=Spec8141.STATUS_SUCCESS,
+            gas_used=int(tx.frames[0].gas_limit),
+            state_gas_used=0,
+        ),
+        *receipts,
+    ]
     payer_used, block_gas_used = frame_transaction_gas(
         fork, tx, receipts, refundable=0
     )
@@ -859,6 +891,7 @@ def test_failed_assertion_keeps_prefix_state_gas(
     body = state_creations(pre, fork)
     assertion = pre.deploy_contract(code=Op.REVERT(0, 0))
     receipts = [
+        FrameReceipt(status=Spec8141.STATUS_SUCCESS, state_gas_used=0),
         FrameReceipt(status=Spec8141.STATUS_SUCCESS, state_gas_used=0),
         *[
             FrameReceipt(status=Spec8141.STATUS_SUCCESS, state_gas_used=gas)
@@ -933,6 +966,7 @@ def test_failed_assertion_keeps_prefix_storage_change(
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
+                    FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS, logs=[]),
                     FrameReceipt(status=Spec8141.STATUS_FAILURE),
                 ],
@@ -960,6 +994,100 @@ def test_failed_assertion_keeps_prefix_storage_change(
                 sender: BalAccountExpectation(
                     nonce_changes=[
                         BalNonceChange(block_access_index=1, post_nonce=1)
+                    ],
+                ),
+            },
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "nonce_keys,nonce_seq,expected_post_seq",
+    [
+        pytest.param([NONCE_KEY], 0, 1, id="single_key"),
+        pytest.param([NONCE_KEY, OTHER_KEY], 0, 1, id="two_keys"),
+        pytest.param(
+            [NONCE_KEY],
+            Spec8250.MAX_NONCE_SEQ,
+            Spec8250.MAX_NONCE_SEQ,
+            id="single_use",
+        ),
+    ],
+)
+def test_failed_assertion_keeps_keyed_nonce_consumption(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    nonce_keys: List[int],
+    nonce_seq: int,
+    expected_post_seq: int,
+) -> None:
+    """
+    Keep EIP-8250 keyed-nonce consumption and its `VERIFY`-frame
+    first-use state gas when a trailing `ASSERT` frame fails and reverts
+    the execution body.
+    """
+    sender = pre.fund_eoa()
+    writer = pre.deploy_contract(
+        code=Op.SSTORE(SLOT_A, 1) + Op.LOG0(0, 0) + Op.STOP
+    )
+    assertion = pre.deploy_contract(code=Op.REVERT(0, 0))
+    verify_state_gas = keyed_nonce_first_use(fork) * len(nonce_keys)
+    expected_slots = {
+        keyed_nonce_slot(sender, key): expected_post_seq for key in nonce_keys
+    }
+
+    state_test(
+        pre=pre,
+        tx=Transaction(
+            sender=sender,
+            nonce_keys=nonce_keys,
+            nonce=nonce_seq,
+            frames=[
+                Frame.verify(state_gas_limit=verify_state_gas),
+                body_frame(fork, target=writer),
+                assert_frame(fork, target=assertion),
+            ],
+            expected_receipt=TransactionReceipt(
+                payer=sender,
+                frame_receipts=[
+                    FrameReceipt(
+                        status=Spec8141.STATUS_SUCCESS, state_gas_used=0
+                    ),
+                    FrameReceipt(
+                        status=Spec8141.STATUS_SUCCESS,
+                        state_gas_used=verify_state_gas,
+                    ),
+                    FrameReceipt(
+                        status=Spec8141.STATUS_SUCCESS,
+                        state_gas_used=0,
+                        logs=[],
+                    ),
+                    FrameReceipt(
+                        status=Spec8141.STATUS_FAILURE, state_gas_used=0
+                    ),
+                ],
+            ),
+        ),
+        post={
+            sender: Account(nonce=0),
+            writer: Account(storage={SLOT_A: 0}),
+            Spec8250.NONCE_MANAGER: Account(storage=expected_slots),
+        },
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                Spec8250.NONCE_MANAGER: BalAccountExpectation(
+                    storage_changes=[
+                        BalStorageSlot(
+                            slot=slot,
+                            slot_changes=[
+                                BalStorageChange(
+                                    block_access_index=1,
+                                    post_value=value,
+                                )
+                            ],
+                        )
+                        for slot, value in expected_slots.items()
                     ],
                 ),
             },

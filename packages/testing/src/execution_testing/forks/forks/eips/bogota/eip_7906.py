@@ -19,7 +19,7 @@ from execution_testing.vm import OpcodeBase, Opcodes
 from ....base_fork import BaseFork
 from ....gas_costs import GasCosts
 
-ASSERT_MODE = 3
+ASSERT_MODE = 4
 """Frame mode value of an `ASSERT` assertion frame."""
 
 

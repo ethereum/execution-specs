@@ -4,7 +4,7 @@ from typing import Sequence
 
 from ethereum_rlp import rlp
 from ethereum_types.numeric import U256
-from execution_testing import Account, Alloc, Fork, Op, Transaction
+from execution_testing import Account, Alloc, Fork, FrameMode, Op, Transaction
 
 from .spec import Spec, keyed_nonce_slot
 
@@ -56,15 +56,15 @@ def verify_only_tx_gas_used(
     fork: Fork, tx: Transaction, first_uses: int
 ) -> int:
     """
-    Return the gas used by a transaction of default-code `VERIFY` frames
-    resolving to its sender, with `first_uses` keyed slots created.
+    Return the gas used by a transaction of leading `PROOF` frames and
+    default-code `VERIFY` frames resolving to its sender, with
+    `first_uses` keyed slots created.
     """
     tx.sign()
-    assert tx.frames is not None and tx.signatures is not None
+    assert tx.frames is not None
     nonce_keys, nonce_seq = nonce_fields(tx)
     intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
         frames=tx.frames,
-        signatures=tx.signatures,
         sender=tx.sender,
         nonce_keys=nonce_keys,
         nonce_seq=nonce_seq,
@@ -72,13 +72,17 @@ def verify_only_tx_gas_used(
     )
     floor = fork.frame_transaction_data_floor_cost_calculator()(
         frames=tx.frames,
-        signatures=tx.signatures,
         sender=tx.sender,
         nonce_keys=nonce_keys,
         nonce_seq=nonce_seq,
     )
-    frame_gas = fork.frame_entry_gas_calculator()(target_warm=True)
-    execution_used = intrinsic + len(tx.frames) * frame_gas
+    verify_gas = fork.frame_entry_gas_calculator()(target_warm=True)
+    execution_used = intrinsic + sum(
+        int(frame.gas_limit)
+        if int(frame.mode) == FrameMode.PROOF
+        else verify_gas
+        for frame in tx.frames
+    )
     state_used = first_uses * keyed_nonce_first_use(fork)
     return max(execution_used, floor) + state_used
 

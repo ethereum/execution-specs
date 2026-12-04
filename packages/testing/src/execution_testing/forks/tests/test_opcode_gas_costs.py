@@ -120,7 +120,7 @@ from ..helpers import Fork
         ),
         pytest.param(
             Bogota,
-            Op.SIGDATACOPY(
+            Op.FRAMEDATACOPY(
                 data_size=64, new_memory_size=64, old_memory_size=32
             ),
             Bogota.gas_costs().VERY_LOW
@@ -128,7 +128,7 @@ from ..helpers import Fork
             + Bogota.memory_expansion_gas_calculator()(
                 new_bytes=64, previous_bytes=32
             ),
-            id="sigdatacopy_expansion",
+            id="framedatacopy_expansion",
         ),
         # CODECOPY tests
         pytest.param(

@@ -14,6 +14,7 @@ from execution_testing import (
     Conditional,
     Fork,
     Frame,
+    FrameMode,
     FrameReceipt,
     Op,
     Storage,
@@ -244,8 +245,19 @@ def assertion_transaction(
         ],
     )
     if frame_receipts is not None:
+        receipts = list(frame_receipts)
+        has_proof = any(int(frame.mode) == FrameMode.PROOF for frame in body)
+        if (
+            not has_proof
+            and sender.key is not None
+            and overrides.get("prove_sender", True)
+        ):
+            receipts = [
+                FrameReceipt(status=Spec8141.STATUS_SUCCESS),
+                *receipts,
+            ]
         kwargs["expected_receipt"] = TransactionReceipt(
-            payer=sender, frame_receipts=frame_receipts
+            payer=sender, frame_receipts=receipts
         )
     kwargs.update(overrides)
     return Transaction(**kwargs)
@@ -293,14 +305,21 @@ def frame_transaction_gas(
     surviving frames accrued.
     """
     tx.sign()
-    assert tx.frames is not None and tx.signatures is not None
+    assert tx.frames is not None
+    nonce_keys = tx.nonce_keys or ()
+    nonce_seq = int(tx.nonce)
     intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
         frames=tx.frames,
-        signatures=tx.signatures,
+        sender=tx.sender,
+        nonce_keys=nonce_keys,
+        nonce_seq=nonce_seq,
         return_cost_deducted_prior_execution=True,
     )
     floor = fork.frame_transaction_data_floor_cost_calculator()(
-        frames=tx.frames, signatures=tx.signatures
+        frames=tx.frames,
+        sender=tx.sender,
+        nonce_keys=nonce_keys,
+        nonce_seq=nonce_seq,
     )
     execution_used = intrinsic
     state_used = 0
@@ -324,12 +343,20 @@ def frame_max_gas(fork: Fork, tx: Transaction) -> Tuple[int, int]:
     gas budgets.
     """
     tx.sign()
-    assert tx.frames is not None and tx.signatures is not None
+    assert tx.frames is not None
+    nonce_keys = tx.nonce_keys or ()
+    nonce_seq = int(tx.nonce)
     max_gas = fork.frame_transaction_intrinsic_cost_calculator()(
-        frames=tx.frames, signatures=tx.signatures
+        frames=tx.frames,
+        sender=tx.sender,
+        nonce_keys=nonce_keys,
+        nonce_seq=nonce_seq,
     )
     floor = fork.frame_transaction_data_floor_cost_calculator()(
-        frames=tx.frames, signatures=tx.signatures
+        frames=tx.frames,
+        sender=tx.sender,
+        nonce_keys=nonce_keys,
+        nonce_seq=nonce_seq,
     )
     state_gas = sum(int(frame.state_gas_limit) for frame in tx.frames)
     return max_gas, floor + state_gas
@@ -366,7 +393,6 @@ def calldata_floor_data(fork: Fork, tx: Transaction) -> Bytes:
     of `tx` above the intrinsic cost plus its frame budgets.
     """
     max_gas, floor_gas = frame_max_gas(fork, tx)
-    assert tx.signatures is not None
     intrinsic = fork.frame_transaction_intrinsic_cost_calculator()
     floor = fork.frame_transaction_data_floor_cost_calculator()
     empty, zero_byte = [Frame()], [Frame(data=b"\x00")]
@@ -374,10 +400,7 @@ def calldata_floor_data(fork: Fork, tx: Transaction) -> Bytes:
     margin -= intrinsic(
         frames=zero_byte, return_cost_deducted_prior_execution=True
     ) - intrinsic(frames=empty, return_cost_deducted_prior_execution=True)
-    # Re-signing over the new data can turn zero signature bytes
-    # non-zero, so pad by the signature bytes the intrinsic cost prices.
-    padding = sum(len(signature.signature) for signature in tx.signatures)
-    return Bytes(bytes((max_gas - floor_gas) // margin + 1 + padding))
+    return Bytes(bytes((max_gas - floor_gas) // margin + 1))
 
 
 @dataclass(frozen=True)

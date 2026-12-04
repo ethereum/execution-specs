@@ -57,19 +57,18 @@ class TransactionTest(BaseTest):
     def _intrinsic_gas(self, fork: Fork) -> int:
         """Return the intrinsic gas of the transaction under test."""
         if self.tx.frames is not None:
-            # EIP-8141: a frame transaction is priced from its frames
-            # and its signature entries, whose raw bytes are part of
-            # the price, so price it signed.
+            # EIP-8141: a frame transaction is priced from its frames,
+            # whose proofs are part of the price, so price it signed.
             signed = self.tx.with_signature_and_sender()
             assert signed.frames is not None
-            assert signed.signatures is not None
             frame_intrinsic_gas_cost_calculator = (
                 fork.frame_transaction_intrinsic_cost_calculator()
             )
             return frame_intrinsic_gas_cost_calculator(
                 frames=signed.frames,
-                signatures=signed.signatures,
                 sender=signed.sender,
+                nonce_keys=signed.nonce_keys or (),
+                nonce_seq=int(signed.nonce),
                 return_cost_deducted_prior_execution=True,
             )
         intrinsic_gas_cost_calculator = (
@@ -93,6 +92,7 @@ class TransactionTest(BaseTest):
     ) -> FillResult:
         """Create a fixture from the transaction test definition."""
         fork = self.fork.transitions_from()
+        signed_tx = self.tx.with_signature_and_sender(fork=fork)
         if self.tx.error is not None:
             result = FixtureResult(
                 exception=self.tx.error,
@@ -103,16 +103,16 @@ class TransactionTest(BaseTest):
         else:
             result = FixtureResult(
                 exception=None,
-                hash=self.tx.hash,
+                hash=signed_tx.hash,
                 intrinsic_gas=self._intrinsic_gas(fork),
-                sender=self.tx.sender,
+                sender=signed_tx.sender,
             )
 
         fixture = TransactionFixture(
             result={
                 fork: result,
             },
-            transaction=self.tx.with_signature_and_sender().rlp(),
+            transaction=signed_tx.rlp(),
         )
         return FillResult(
             fixture=fixture,

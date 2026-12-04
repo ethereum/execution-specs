@@ -59,27 +59,6 @@ from tests.benchmark.helper.numeric import (
                 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F,
             ),
         ),
-        (
-            Op.SHL,  # Shift by 1 until getting 0.
-            (
-                1,
-                0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F,
-            ),
-        ),
-        (
-            Op.SHR,  # Shift by 1 until getting 0.
-            (
-                1,
-                0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F,
-            ),
-        ),
-        (
-            Op.SAR,  # Shift by 1 until getting -1.
-            (
-                1,
-                0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F,
-            ),
-        ),
     ],
     ids=lambda param: "" if isinstance(param, tuple) else param,
 )
@@ -124,114 +103,75 @@ def test_not_op(
     )
 
 
-@pytest.mark.parametrize("opcode", [Op.SHR, Op.SAR])
+@pytest.mark.parametrize(
+    "opcode,shift_fn",
+    [
+        pytest.param(Op.SHL, shl, id="opcode_SHL"),
+        pytest.param(Op.SHR, shr, id="opcode_SHR"),
+        pytest.param(Op.SAR, sar, id="opcode_SAR"),
+    ],
+)
+@pytest.mark.parametrize(
+    "shift_amounts",
+    [
+        pytest.param(
+            # Small amounts that are not multiples of 8 move bits across
+            # every byte and 64-bit word.
+            [x for x in range(1, 18) if x % 8],
+            id="small",
+            marks=pytest.mark.repricing,
+        ),
+        pytest.param([256], id="word size"),
+        pytest.param([2**255], id="unrepresentable as a bit index"),
+    ],
+)
 def test_shifts(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     fork: Fork,
     opcode: Op,
+    shift_fn: Callable[[int, int], int],
+    shift_amounts: list[int],
     gas_benchmark_value: int,
 ) -> None:
     """
-    Benchmark shift instructions with non-trivial arguments.
+    Benchmark shift instructions with random values.
 
-    This generates left-right pairs of shifts to avoid zeroing the argument.
-    Shift amounts are randomly selected from constant pool of 15 stack values.
+    Each value is a random 256-bit word, pushed and then shifted once by
+    every amount from a pool on the stack, in a random order. With the
+    small amounts the value never becomes 0 or -1, and SAR sees both
+    signs.
     """
-    max_code_size = fork.max_code_size()
+    rng = random.Random(1)
+    pool = [
+        (make_dup(len(shift_amounts) - i), amount)
+        for i, amount in enumerate(shift_amounts)
+    ]
+    setup = sum((Op.PUSH32[amount] for amount in shift_amounts), Bytecode())
+    code_prefix = setup + Op.JUMPDEST
+    code_suffix = Op.JUMP(len(setup))
+    room = fork.max_code_size() - len(code_prefix) - len(code_suffix)
+    block_size = len(Op.PUSH32[0]) + 2 * len(pool) + len(Op.POP)
+    body = Bytecode()
 
-    match opcode:
-        case Op.SHR:
-            shift_right_fn = shr
-        case Op.SAR:
-            shift_right_fn = sar
-        case _:
-            raise ValueError(f"Unexpected shift op: {opcode}")
-
-    rng = random.Random(1)  # Use random with a fixed seed.
-    initial_value = 2**256 - 1  # The initial value to be shifted; should be
-    # negative for SAR.
-
-    # Create the list of shift amounts with 15 elements (max reachable by DUPs
-    # instructions). For the worst case keep the values small and omit values
-    # divisible by 8.
-    shift_amounts = [x + (x >= 8) + (x >= 15) for x in range(1, 16)]
-
-    code_prefix = (
-        sum(Op.PUSH1[sh] for sh in shift_amounts)
-        + Op.JUMPDEST
-        + Op.CALLDATALOAD(0)
-    )
-    code_suffix = Op.POP + Op.JUMP(len(shift_amounts) * 2)
-    code_body_len = max_code_size - len(code_prefix) - len(code_suffix)
-
-    def select_shift_amount(
-        shift_fn: Callable[[int, int], int], v: int
-    ) -> tuple[int, int]:
-        """Select a shift amount that will produce a non-zero result."""
-        while True:
-            index = rng.randint(0, len(shift_amounts) - 1)
-            sh = shift_amounts[index]
-            new_v = shift_fn(v, sh) % 2**256
-            if new_v != 0:
-                return new_v, index
-
-    code_body = Bytecode()
-    v = initial_value
-    while len(code_body) <= code_body_len - 4:
-        v, i = select_shift_amount(shl, v)
-        code_body += make_dup(len(shift_amounts) - i) + Op.SHL
-        v, i = select_shift_amount(shift_right_fn, v)
-        code_body += make_dup(len(shift_amounts) - i) + opcode
-
-    code = code_prefix + code_body + code_suffix
-    assert len(code) == max_code_size - 2
+    for _ in range(room // block_size):
+        value = rng.getrandbits(256)
+        body += Op.PUSH32[value]
+        # A new order for every value, so the instruction sequence does
+        # not repeat.
+        for dup, amount in rng.sample(pool, len(pool)):
+            body += dup + opcode
+            if amount < 256:
+                value = shift_fn(value, amount)
+                assert value not in (0, 2**256 - 1)
+        body += Op.POP
 
     tx = Transaction(
-        to=pre.deploy_contract(code=code),
-        data=initial_value.to_bytes(32, byteorder="big"),
+        to=pre.deploy_contract(code=code_prefix + body + code_suffix),
         gas_limit=gas_benchmark_value,
         sender=pre.fund_eoa(),
     )
-
-    benchmark_test(
-        target_opcode=opcode,
-        tx=tx,
-    )
-
-
-@pytest.mark.parametrize(
-    "opcode,initial_value",
-    [
-        pytest.param(Op.SHL, 2**256 - 1),
-        pytest.param(Op.SHR, 2**256 - 1),
-        pytest.param(Op.SAR, 2**255 - 1),
-        pytest.param(Op.SAR, 2**256 - 1),
-    ],
-)
-@pytest.mark.parametrize(
-    "shift",
-    [
-        pytest.param(256, id="word size"),
-        pytest.param(2**255, id="unrepresentable as a bit index"),
-    ],
-)
-def test_shifts_beyond_word_size(
-    benchmark_test: BenchmarkTestFiller,
-    opcode: Op,
-    shift: int,
-    initial_value: int,
-) -> None:
-    """
-    Benchmark shifts by at least the 256-bit word size.
-    """
-    benchmark_test(
-        target_opcode=opcode,
-        code_generator=JumpLoopGenerator(
-            setup=Op.PUSH32[initial_value],
-            attack_block=Op.PUSH32[shift] + opcode,
-        ),
-    )
+    benchmark_test(target_opcode=opcode, tx=tx)
 
 
 @pytest.mark.repricing

@@ -35,8 +35,12 @@ def test_precompile_absence(
     """
     Test that addresses close to zero are not precompiles unless active in the
     fork.
+
+    A call to an EIP-8141 protocol verifier in the range fails: it is not a
+    precompile, and any message call to it halts.
     """
     active_precompiles = fork.precompiles()
+    protocol_verifiers = fork.protocol_verifiers()
     storage = Storage()
     call_code = Bytecode()
     for address in range(1, UPPER_BOUND + 1):
@@ -46,7 +50,7 @@ def test_precompile_absence(
             address,
             Op.CALL(gas=0, address=address, args_size=calldata_size),
         )
-        storage[address] = 1
+        storage[address] = 0 if Address(address) in protocol_verifiers else 1
         if Op.RETURNDATASIZE in fork.valid_opcodes():
             call_code += Op.SSTORE(
                 address + RETURNDATASIZE_OFFSET,
