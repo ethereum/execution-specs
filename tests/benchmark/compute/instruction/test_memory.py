@@ -65,37 +65,41 @@ def test_msize(
     )
 
 
-@pytest.mark.repricing(offset=0, offset_initialized=True)
+@pytest.mark.repricing
 @pytest.mark.parametrize("opcode", [Op.MLOAD, Op.MSTORE, Op.MSTORE8])
-@pytest.mark.parametrize("offset", [0, 1, 31])
-@pytest.mark.parametrize("offset_initialized", [True, False])
-@pytest.mark.parametrize("mem_size", [0, 32, 256, 1024, 10 * 1024])
+@pytest.mark.parametrize("offset_step", [0, 1, 32])
 def test_memory_access(
     benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
     opcode: Op,
-    offset: int,
-    offset_initialized: bool,
-    mem_size: int,
+    offset_step: int,
 ) -> None:
-    """Benchmark memory access instructions."""
-    setup = Bytecode()
+    """
+    Benchmark memory access instructions.
 
-    setup += Op.MSTORE8(mem_size - 1, 1) if mem_size > 0 else Bytecode()
-    setup += Op.MSTORE(offset, 43) if offset_initialized else Bytecode()
-    setup += Op.PUSH1(42) + Op.PUSH1(offset)
+    Consecutive accesses are offset_step bytes apart: 0 repeats one
+    offset, 1 moves by a byte, and 32 moves to the next word.
+    """
 
-    attack_block = (
-        Op.POP(Op.MLOAD(Op.DUP1))
-        if opcode == Op.MLOAD
-        else opcode(Op.DUP2, Op.DUP2)
+    def access(offset: int) -> Bytecode:
+        if opcode == Op.MLOAD:
+            return Op.POP(Op.MLOAD(Op.PUSH3[offset]))
+        return opcode(Op.PUSH3[offset], Op.DUP1)
+
+    setup = Op.PUSH1(42)
+    code_prefix = setup + Op.JUMPDEST
+    code_suffix = Op.JUMP(len(setup))
+    room = fork.max_code_size() - len(code_prefix) - len(code_suffix)
+    body = sum(
+        (access(offset_step * i) for i in range(room // len(access(0)))),
+        Bytecode(),
     )
-
-    benchmark_test(
-        target_opcode=opcode,
-        code_generator=JumpLoopGenerator(
-            setup=setup, attack_block=attack_block
-        ),
+    tx = Transaction(
+        to=pre.deploy_contract(code=code_prefix + body + code_suffix),
+        sender=pre.fund_eoa(),
     )
+    benchmark_test(target_opcode=opcode, tx=tx)
 
 
 @pytest.mark.repricing
