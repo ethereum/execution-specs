@@ -314,6 +314,71 @@ def test_account_deploys_itself(
     )
 
 
+def test_self_destructed_new_account_replays_its_transaction(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    Include one sponsored frame transaction in two blocks: it deploys
+    its sender, and the sender then self-destructs.
+
+    The sender is created in the transaction, so `SELFDESTRUCT` deletes
+    it and its nonce returns to zero. Nothing else binds the transaction
+    to one inclusion: the proofs and the sponsor's approval hold again,
+    so the same transaction is valid in the next block.
+    """
+    owner = make_owner("secp256k1", pre, 1)
+    beneficiary = pre.fund_eoa(amount=1)
+    approve = Conditional(
+        condition=claim_holds(owner, Op.TXPARAM(Spec.TXPARAM_SIG_HASH)),
+        if_true=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION),
+        if_false=Op.REVERT(0, 0),
+    )
+    # A `VERIFY` frame calls the account without calldata.
+    code = Conditional(
+        condition=Op.CALLDATASIZE,
+        if_true=Op.SELFDESTRUCT(beneficiary),
+        if_false=approve,
+    )
+    initcode = Initcode(deploy_code=code)
+    factory = fork.deterministic_factory_contract_address()
+    assert factory is not None
+    sender = compute_create2_address(factory, SALT, initcode)
+    counter = pre.deploy_contract(
+        Op.SSTORE(SLOT_EXECUTED, Op.ADD(Op.SLOAD(SLOT_EXECUTED), 1)) + Op.STOP
+    )
+    payer = pre.fund_eoa()
+
+    tx = Transaction(
+        sender=sender,
+        nonce=0,
+        frames=[
+            owner.proof(),
+            Frame.proof(payer),
+            Frame.default(
+                target=factory,
+                data=bytes(SALT) + bytes(initcode),
+                **DEPLOY_GAS,
+            ),
+            Frame.verify(flags=Spec.APPROVE_EXECUTION),
+            Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
+            Frame.sender(target=counter),
+            Frame.sender(target=sender, data=b"\x01"),
+        ],
+    )
+
+    blockchain_test(
+        pre=pre,
+        blocks=[Block(txs=[tx]), Block(txs=[tx])],
+        post={
+            sender: Account.NONEXISTENT,
+            # Each inclusion counts once.
+            counter: Account(storage={SLOT_EXECUTED: 2}),
+        },
+    )
+
+
 @pytest.mark.exception_test
 @pytest.mark.parametrize("forger", ["other_key", "other_verifier"])
 @pytest.mark.parametrize("scheme", SCHEMES)
