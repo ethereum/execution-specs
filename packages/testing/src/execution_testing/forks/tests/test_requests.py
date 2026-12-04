@@ -2,6 +2,12 @@
 
 import pytest
 
+from ..forks.eips.bogota.eip_8483 import (
+    PROOFS_OF_POSSESSION,
+    PQBuilderRegistrationRequest,
+    PQRegistrationRequest,
+    ProofOfPossession,
+)
 from ..helpers import ALL_FORKS, get_forks
 from ..requests import FeeSystemContractRequest, SystemContractRequest
 
@@ -72,3 +78,66 @@ def test_enqueue_fees_by_processing_mode(
         ]
     else:
         raise ValueError(request_class.excess_fee_processing)
+
+
+@pytest.mark.parametrize(
+    "request_class,calldata_size,record_size",
+    [
+        pytest.param(PQRegistrationRequest, 1668, 132, id="validator"),
+        pytest.param(PQBuilderRegistrationRequest, 1636, 100, id="builder"),
+    ],
+)
+def test_pq_registration_sizes(
+    request_class: type[FeeSystemContractRequest],
+    calldata_size: int,
+    record_size: int,
+) -> None:
+    """A registration has the calldata and record sizes of its contract."""
+    request = request_class.from_index(0)
+    assert len(request.calldata) == calldata_size
+    assert len(bytes(request)) == record_size
+
+
+def test_pq_registrations_from_index_differ() -> None:
+    """
+    Validator registrations from different indices differ, since the index
+    is the unsigned part of `pq_data`. Builder registrations differ until the
+    proofs repeat.
+    """
+    proof_count = len(PROOFS_OF_POSSESSION.proofs)
+    validators = {
+        bytes(PQRegistrationRequest.from_index(i))
+        for i in range(2 * proof_count)
+    }
+    assert len(validators) == 2 * proof_count
+    builders = {
+        bytes(PQBuilderRegistrationRequest.from_index(i))
+        for i in range(proof_count)
+    }
+    assert len(builders) == proof_count
+
+
+def test_proofs_of_possession() -> None:
+    """
+    The proofs are for chain 1, where the tests run, and each is the entry
+    of the file that its field says: the valid ones are at leaf 0 and the
+    last of them ends in zeros, and of the four that the contracts reject
+    only the one at leaf 1 isn't at leaf 0.
+    """
+    vectors = PROOFS_OF_POSSESSION
+
+    def leaf_index(proof: ProofOfPossession) -> int:
+        return int.from_bytes(bytes(proof.signature)[:4], "little")
+
+    assert vectors.chain_id == 1
+    # The fee tests queue 16 builder registrations that all differ.
+    assert len(vectors.proofs) >= 16
+    assert all(leaf_index(proof) == 0 for proof in vectors.proofs)
+    assert bytes(vectors.proofs[-1].signature)[-16:] == bytes(16)
+    assert leaf_index(vectors.wrong_leaf) == 1
+    for rejected in (
+        vectors.other_chain,
+        vectors.not_codeword,
+        vectors.wrong_root,
+    ):
+        assert leaf_index(rejected) == 0

@@ -5,6 +5,12 @@ from .forks.eips.amsterdam.eip_8282 import (
     BuilderDepositRequest,
     BuilderExitRequest,
 )
+from .forks.eips.bogota.eip_8483 import (
+    PROOFS_OF_POSSESSION,
+    PQBuilderRegistrationRequest,
+    PQRegistrationRequest,
+    ProofOfPossession,
+)
 from .forks.eips.prague.eip_6110 import (
     DepositRequest,
     create_deposit_log_bytes,
@@ -98,11 +104,15 @@ from .requests import (
 
 __all__ = [
     "BPO_SCENARIOS",
+    "PROOFS_OF_POSSESSION",
     "BuilderDepositRequest",
     "BuilderExitRequest",
     "ConsolidationRequest",
     "DepositRequest",
     "FeeSystemContractRequest",
+    "PQBuilderRegistrationRequest",
+    "PQRegistrationRequest",
+    "ProofOfPossession",
     "RequestBase",
     "Requests",
     "SystemCallPhase",
