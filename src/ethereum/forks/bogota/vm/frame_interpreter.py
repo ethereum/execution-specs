@@ -28,6 +28,7 @@ from ..exceptions import FrameTransactionExecutionError
 from ..fork_types import ExecutionGas, StateGas
 from ..state_tracker import (
     TransactionState,
+    commit_all_pending_code_hashes,
     copy_tx_state,
     get_account,
     get_code,
@@ -362,10 +363,8 @@ def create_evm_from_frame(
         tx_env.state, gas_meter, accessed_addresses, resolved_target
     )
 
-    code = get_code(
-        tx_env.state,
-        get_account(tx_env.state, code_address).code_hash,
-    )
+    code_hash = get_account(tx_env.state, code_address).code_hash
+    code = get_code(tx_env.state, code_hash)
 
     ## Build the frame
     return Evm(
@@ -384,6 +383,7 @@ def create_evm_from_frame(
         disable_precompiles=disable_precompiles,
         # Code
         code_address=code_address,
+        code_hash=code_hash,
         code=code,
         valid_jump_destinations=get_valid_jump_destinations(code),
         # Machine State
@@ -523,9 +523,8 @@ def verify_claim(
     if verifier in PRE_COMPILED_CONTRACTS:
         return False
 
-    code = get_code(
-        tx_env.state, get_account(tx_env.state, verifier).code_hash
-    )
+    code_hash = get_account(tx_env.state, verifier).code_hash
+    code = get_code(tx_env.state, code_hash)
     if len(code) == 0:
         return False
     if is_valid_delegation(code):
@@ -547,6 +546,7 @@ def verify_claim(
         disable_precompiles=False,
         # Code
         code_address=verifier,
+        code_hash=code_hash,
         code=code,
         valid_jump_destinations=get_valid_jump_destinations(code),
         # Machine State
@@ -745,6 +745,7 @@ def execute_frame(
         state=state_budget - Uint(frame_context.state_gas_left),
     )
     if evm.error is None:
+        commit_all_pending_code_hashes(tx_env.state)
         journal.warm_addresses.update(evm.accessed_addresses)
         journal.warm_storage_keys.update(evm.accessed_storage_keys)
         receipt = FrameReceipt(
