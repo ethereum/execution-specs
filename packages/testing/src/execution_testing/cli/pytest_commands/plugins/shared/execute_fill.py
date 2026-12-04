@@ -35,6 +35,7 @@ ALL_FIXTURE_PARAMETERS = {
     "gas_benchmark_value",
     "genesis_environment",
     "env",
+    "mempool_ruleset",
 }
 """
 List of test parameters that have a default fixture value which can be
