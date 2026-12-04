@@ -8,18 +8,17 @@ is the keccak256 digest of the concatenated keccak256 digests of its
 proofs, in frame order. The canonical signature hash elides an
 uncommitted proof to its length, so the identifying hash alone tells
 apart two transactions that differ in such a proof.
+
+EIP-8250 extends the frame transaction envelope with `nonce_keys`, so
+the official hash vector tests live in
+`tests/bogota/eip8250_keyed_nonces/test_transaction_hash.py`.
 """
 
-import json
-from pathlib import Path
-from typing import Dict, List
+from typing import List
 
 import pytest
 from execution_testing import (
-    EOA,
-    Address,
     Alloc,
-    Bytes,
     Frame,
     Hash,
     Transaction,
@@ -32,110 +31,6 @@ REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8141.version
 
 pytestmark = pytest.mark.valid_from("Bogota")
-
-HASH_VECTORS = {
-    vector["name"]: vector
-    for vector in json.loads(
-        (Path(__file__).parent / "transaction_hash_vectors.json").read_text()
-    )
-}
-"""
-The EIP's transaction hash vectors, by name: a copy of its
-`assets/eip-8141/transaction-hash-vectors.json`.
-"""
-
-VECTOR_VERIFIER = Address(0x2222222222222222222222222222222222222222)
-"""Verifier the proof frames of the vectors name."""
-
-VECTOR_BLOB_HASH = Hash(
-    0x010657F37554C781402A22917DEE2F75DEF7AB966D7B770905398EBA3C444014
-)
-"""Blob versioned hash the vectors with two proof frames carry."""
-
-
-def vector_proof(
-    key: int, msg: int, proof: bytes, commit: bool = False
-) -> Frame:
-    """Return a proof frame as the vectors budget it."""
-    return Frame.proof(
-        key=Hash(key),
-        msg=Hash(msg),
-        proof=proof,
-        target=VECTOR_VERIFIER,
-        gas_limit=8_000,
-        commit=commit,
-    )
-
-
-VECTOR_PROOF_FRAMES: Dict[str, List[Frame]] = {
-    "no-proofs": [],
-    "empty-proof": [vector_proof(1, 0, b"")],
-    "mixed": [
-        vector_proof(1, 0, b"\x00\x01"),
-        vector_proof(2, 3, b"\x00\x02", commit=True),
-    ],
-    "replace-uncommitted": [
-        vector_proof(1, 0, b"\x00\x02"),
-        vector_proof(2, 3, b"\x00\x02", commit=True),
-    ],
-    "replace-committed": [
-        vector_proof(1, 0, b"\x00\x01"),
-        vector_proof(2, 3, b"\x00\x01", commit=True),
-    ],
-}
-"""The proof frames of each vector, which is all the vectors differ in."""
-
-
-def vector_transaction(name: str) -> Transaction:
-    """Return the transaction of the vector `name`, built from its fields."""
-    proof_frames = VECTOR_PROOF_FRAMES[name]
-    return Transaction(
-        chain_id=1,
-        nonce=7,
-        sender=EOA(Address(0x1111111111111111111111111111111111111111)),
-        max_fee=10**18,
-        max_priority_fee_per_gas=10**9,
-        blob_versioned_hashes=(
-            [VECTOR_BLOB_HASH] if len(proof_frames) == 2 else []
-        ),
-        frames=[
-            *proof_frames,
-            Frame.verify(
-                gas_limit=80_000,
-                state_gas_limit=0,
-                data=Bytes("0x12345678"),
-            ),
-            Frame.sender(
-                target=Address(0x3333333333333333333333333333333333333333),
-                gas_limit=30_000,
-                state_gas_limit=0,
-                data=Bytes("0x0080ff"),
-            ),
-        ],
-    )
-
-
-@pytest.mark.parametrize("name", VECTOR_PROOF_FRAMES)
-def test_transaction_hash_vectors(
-    transaction_test: TransactionTestFiller,
-    name: str,
-) -> None:
-    """
-    Identify each transaction of the EIP's hash vectors by the hash the
-    vector gives for it.
-    """
-    vector = HASH_VECTORS[name]
-    tx = vector_transaction(name)
-
-    # The transaction built from the vector's fields is the vector's.
-    assert tx.with_signature_and_sender().rlp() == Bytes(
-        vector["rawTransaction"]
-    )
-    assert tx.rlp_signing_bytes().keccak256() == Hash(vector["sigHash"])
-    assert tx.hash == Hash(vector["txHash"])
-
-    transaction_test(tx=tx)
-
 
 COMMITTED_KEY = 1
 """Claim key of the committed proof frame."""

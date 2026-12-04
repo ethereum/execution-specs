@@ -459,7 +459,7 @@ def test_frameparam_halts(
     "halting_read",
     [
         pytest.param(
-            Op.POP(Op.TXPARAM(0x11)),
+            Op.POP(Op.TXPARAM(0x10)),
             id="txparam_undefined_param",
         ),
         # The per-gas and per-blob-gas fee caps and the maximum cost
@@ -472,12 +472,7 @@ def test_frameparam_halts(
             Op.POP(Op.TXPARAM(0x06)),
             id="txparam_removed_max_cost",
         ),
-        # The state gas selector moved down to `0x0B`, which leaves the
-        # selector it had undefined.
-        pytest.param(
-            Op.POP(Op.TXPARAM(0x0C)),
-            id="txparam_former_state_gas_left",
-        ),
+        # Selectors `0x0C`..`0x0F` are defined by EIP-8250 on Bogota.
         # `HASCLAIM` takes a verifier, a key and a message, so two
         # operands underflow the stack.
         pytest.param(

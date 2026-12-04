@@ -218,7 +218,7 @@ class GasCosts:
         COLD_STORAGE_ACCESS + STORAGE_WRITE
     )
     """
-    Intrinsic cost of each non-zero nonce key of a [`FrameTransaction`][ftx]:
+    Intrinsic cost of each nonce key of a [`FrameTransaction`][ftx]:
     the cold read and the write of its slot in the nonce manager, which the
     protocol performs outside the access lists and `SSTORE` pricing.
 

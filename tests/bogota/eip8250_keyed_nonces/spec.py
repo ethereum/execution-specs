@@ -15,7 +15,7 @@ class ReferenceSpec:
 
 
 ref_spec_8250 = ReferenceSpec(
-    "EIPS/eip-8250.md", "10bd1d84c9534c9db65f9ccbffcf8d5902b9c1ae"
+    "EIPS/eip-8250.md", "dbf71e94c81be44651f3b17efc2a55db3a6afd0b"
 )
 
 
@@ -32,13 +32,13 @@ class Spec:
     MAX_NONCE_KEYS = 16
     MAX_NONCE_SEQ = 2**64 - 1
 
-    # `0x11` is the first selector after the four this EIP adds.
+    # `0x10` is the first selector after the four this EIP adds.
     TXPARAM_NONCE_SEQ = 0x01
-    TXPARAM_LEGACY_NONCE = 0x0D
-    TXPARAM_NONCE_KEY_COUNT = 0x0E
-    TXPARAM_NONCE_KEYS_HASH = 0x0F
-    TXPARAM_NONCE_KEY_0 = 0x10
-    TXPARAM_FIRST_UNDEFINED = 0x11
+    TXPARAM_LEGACY_NONCE = 0x0C
+    TXPARAM_NONCE_KEY_COUNT = 0x0D
+    TXPARAM_NONCE_KEYS_HASH = 0x0E
+    TXPARAM_NONCE_KEY_0 = 0x0F
+    TXPARAM_FIRST_UNDEFINED = 0x10
 
 
 def keyed_nonce_slot(sender: Address, nonce_key: int) -> int:
