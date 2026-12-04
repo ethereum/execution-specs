@@ -13,18 +13,16 @@ Supported Opcodes:
 - CLZ
 """
 
+import itertools
 import random
-from typing import Callable
+from typing import Callable, Iterator
 
 import pytest
 from execution_testing import (
-    Alloc,
     BenchmarkTestFiller,
     Bytecode,
-    Fork,
     JumpLoopGenerator,
     Op,
-    Transaction,
 )
 
 from tests.benchmark.helper.numeric import (
@@ -127,12 +125,9 @@ def test_not_op(
 )
 def test_shifts(
     benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-    fork: Fork,
     opcode: Op,
     shift_fn: Callable[[int, int], int],
     shift_amounts: list[int],
-    gas_benchmark_value: int,
 ) -> None:
     """
     Benchmark shift instructions with random values.
@@ -148,30 +143,24 @@ def test_shifts(
         for i, amount in enumerate(shift_amounts)
     ]
     setup = sum((Op.PUSH32[amount] for amount in shift_amounts), Bytecode())
-    code_prefix = setup + Op.JUMPDEST
-    code_suffix = Op.JUMP(len(setup))
-    room = fork.max_code_size() - len(code_prefix) - len(code_suffix)
-    block_size = len(Op.PUSH32[0]) + 2 * len(pool) + len(Op.POP)
-    body = Bytecode()
 
-    for _ in range(room // block_size):
-        value = rng.getrandbits(256)
-        body += Op.PUSH32[value]
-        # A new order for every value, so the instruction sequence does
-        # not repeat.
-        for dup, amount in rng.sample(pool, len(pool)):
-            body += dup + opcode
-            if amount < 256:
-                value = shift_fn(value, amount)
-                assert value not in (0, 2**256 - 1)
-        body += Op.POP
+    def blocks() -> Iterator[Bytecode]:
+        while True:
+            value = rng.getrandbits(256)
+            block: Bytecode = Op.PUSH32[value]
+            # A new order for every value, so the instruction sequence does
+            # not repeat.
+            for dup, amount in rng.sample(pool, len(pool)):
+                block += dup + opcode
+                if amount < 256:
+                    value = shift_fn(value, amount)
+                    assert value not in (0, 2**256 - 1)
+            yield block + Op.POP
 
-    tx = Transaction(
-        to=pre.deploy_contract(code=code_prefix + body + code_suffix),
-        gas_limit=gas_benchmark_value,
-        sender=pre.fund_eoa(),
+    benchmark_test(
+        target_opcode=opcode,
+        code_generator=JumpLoopGenerator(setup=setup, attack_block=blocks()),
     )
-    benchmark_test(target_opcode=opcode, tx=tx)
 
 
 @pytest.mark.repricing
@@ -188,37 +177,13 @@ def test_clz_same(benchmark_test: BenchmarkTestFiller) -> None:
 
 
 @pytest.mark.valid_from("Osaka")
-def test_clz_diff(
-    benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-    fork: Fork,
-) -> None:
+def test_clz_diff(benchmark_test: BenchmarkTestFiller) -> None:
     """Benchmark CLZ instruction with different input."""
-    max_code_size = fork.max_code_size()
-
-    code_prefix = Op.JUMPDEST
-    code_suffix = Op.PUSH0 + Op.JUMP
-
-    available_code_size = max_code_size - len(code_prefix) - len(code_suffix)
-
-    code_seq = Bytecode()
-
-    for i in range(available_code_size):
-        value = (2**256 - 1) >> (i % 256)
-        clz_op = Op.CLZ(value) + Op.POP
-        if len(code_seq) + len(clz_op) > available_code_size:
-            break
-        code_seq += clz_op
-
-    attack_code = code_prefix + code_seq + code_suffix
-    assert len(attack_code) <= max_code_size
-
-    tx = Transaction(
-        to=pre.deploy_contract(code=attack_code),
-        sender=pre.fund_eoa(),
-    )
-
     benchmark_test(
         target_opcode=Op.CLZ,
-        tx=tx,
+        code_generator=JumpLoopGenerator(
+            attack_block=itertools.cycle(
+                [Op.POP(Op.CLZ((2**256 - 1) >> i)) for i in range(256)]
+            )
+        ),
     )

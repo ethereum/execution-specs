@@ -212,7 +212,7 @@ This mode allows users to provide a code generator that emits execution payloads
 Currently, EELS provides two built-in code generators, `JumpLoopGenerator` and `ExtCallGenerator`. Both generators accept the following components to construct the benchmark contracts:
 
 - `setup`: Code executed once before the attack loop
-- `attack_block`: The core operation to be benchmarked
+- `attack_block`: The core operation to be benchmarked. It is either one `Bytecode` block, repeated, or an iterable of blocks (e.g. with different operands), which `JumpLoopGenerator` takes in order until the code is full or the blocks run out. `ExtCallGenerator` takes only one block.
 - `cleanup`: Optional cleanup logic executed after benchmarking
 
 In addition, users may customize transaction and contract construction via:
@@ -237,6 +237,16 @@ target_contract = (
 ```
 
 This generator is suitable when the benchmarked operation does **not** grow the EVM stack unboundedly, or when stack growth is explicitly managed (e.g., by pairing stack-producing opcodes with `POP`).
+
+With an iterable the blocks can differ, e.g. to give `CLZ` a different input in each:
+
+```python
+JumpLoopGenerator(
+    attack_block=itertools.cycle(
+        [Op.POP(Op.CLZ((2**256 - 1) >> i)) for i in range(256)]
+    )
+)
+```
 
 ##### ExtCallGenerator
 
