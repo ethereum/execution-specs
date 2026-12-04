@@ -4,9 +4,8 @@ from typing import Sequence
 
 from ethereum_rlp import rlp
 from ethereum_types.numeric import U256
-from execution_testing import Account, Alloc, Fork, Op, Transaction
+from execution_testing import Account, Alloc, Fork, FrameMode, Op, Transaction
 
-from ..eip8141_frame_transactions.spec import Spec as Spec8141
 from .spec import Spec, keyed_nonce_slot
 
 NONCE_KEY = 0xBEEF
@@ -53,25 +52,12 @@ def nonce_fields(tx: Transaction) -> tuple[Sequence[int], int]:
     return [int(key) for key in tx.nonce_keys], int(tx.nonce)
 
 
-def proof_frames_gas(tx: Transaction) -> int:
-    """
-    Return the execution gas of the transaction's proof frames, each of
-    which is charged its whole budget.
-    """
-    assert tx.frames is not None
-    return sum(
-        int(frame.gas_limit)
-        for frame in tx.frames
-        if frame.mode == Spec8141.MODE_PROOF
-    )
-
-
 def verify_only_tx_gas_used(
     fork: Fork, tx: Transaction, first_uses: int
 ) -> int:
     """
-    Return the gas used by a transaction of default-code `VERIFY` frames
-    resolving to its sender, behind the proof frames it carries, with
+    Return the gas used by a transaction of leading `PROOF` frames and
+    default-code `VERIFY` frames resolving to its sender, with
     `first_uses` keyed slots created.
     """
     tx.sign()
@@ -90,13 +76,13 @@ def verify_only_tx_gas_used(
         nonce_keys=nonce_keys,
         nonce_seq=nonce_seq,
     )
-    frame_gas = fork.frame_entry_gas_calculator()(target_warm=True)
-    proof_gas = proof_frames_gas(tx)
-    verify_frames = [
-        frame for frame in tx.frames if frame.mode == Spec8141.MODE_VERIFY
-    ]
-    assert proof_gas and len(verify_frames) + 1 == len(tx.frames)
-    execution_used = intrinsic + proof_gas + len(verify_frames) * frame_gas
+    verify_gas = fork.frame_entry_gas_calculator()(target_warm=True)
+    execution_used = intrinsic + sum(
+        int(frame.gas_limit)
+        if int(frame.mode) == FrameMode.PROOF
+        else verify_gas
+        for frame in tx.frames
+    )
     state_used = first_uses * keyed_nonce_first_use(fork)
     return max(execution_used, floor) + state_used
 

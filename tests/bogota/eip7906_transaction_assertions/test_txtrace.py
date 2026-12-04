@@ -31,9 +31,16 @@ from execution_testing import (
 
 from tests.amsterdam.eip7708_eth_transfer_logs.spec import Spec as Spec7708
 from tests.bogota.eip8141_frame_transactions.spec import Spec as Spec8141
-from tests.bogota.eip8250_keyed_nonces.helpers import NONCE_KEY
-from tests.bogota.eip8250_keyed_nonces.spec import Spec as Spec8250
-from tests.bogota.eip8250_keyed_nonces.spec import keyed_nonce_slot
+from tests.bogota.eip8250_keyed_nonces.helpers import (
+    NONCE_KEY,
+    keyed_nonce_first_use,
+)
+from tests.bogota.eip8250_keyed_nonces.spec import (
+    Spec as Spec8250,
+)
+from tests.bogota.eip8250_keyed_nonces.spec import (
+    keyed_nonce_slot,
+)
 from tests.prague.eip7702_set_code_tx.spec import Spec as Spec7702
 
 from .helpers import (
@@ -795,7 +802,7 @@ def test_sponsored_gas_pre_charge(
                 assert_frame(fork, target=assertion),
             ],
             expected_receipt=TransactionReceipt(
-                payer=payer, frame_receipts=success_receipts(3)
+                payer=payer, frame_receipts=success_receipts(4)
             ),
         )
 
@@ -880,7 +887,7 @@ def test_gas_pre_charge_amount(
                 assert_frame(fork, target=assertion, data=data),
             ],
             expected_receipt=TransactionReceipt(
-                payer=sender, frame_receipts=success_receipts(2)
+                payer=sender, frame_receipts=success_receipts(3)
             ),
         )
 
@@ -897,6 +904,79 @@ def test_gas_pre_charge_amount(
     pre.fund_address(sender, escrow)
 
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
+
+
+@pytest.mark.parametrize(
+    "nonce_keys,nonce_seq,expected_post_seq",
+    [
+        pytest.param([NONCE_KEY], 0, 1, id="keyed_sequential"),
+        pytest.param(
+            [NONCE_KEY],
+            Spec8250.MAX_NONCE_SEQ,
+            Spec8250.MAX_NONCE_SEQ,
+            id="keyed_single_use",
+        ),
+    ],
+)
+def test_gas_pre_charge_keyed_nonces(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    nonce_keys: List[int],
+    nonce_seq: int,
+    expected_post_seq: int,
+) -> None:
+    """
+    Pin `TXTRACE_GAS_PRE_CHARGE` for keyed-nonce transactions, covering
+    `KEYED_NONCE_ACCESS_COST` and the single-use `MAX_NONCE_SEQ`
+    calldata exemption.
+    """
+    sender = pre.fund_eoa(amount=0)
+    assertion = pre.deploy_contract(
+        code=expect_eq(Op.BALANCE(sender, address_warm=True), 0)
+        + expect_eq(
+            Op.TXTRACE(Spec.TXTRACE_GAS_PRE_CHARGE, 0),
+            Op.TXTRACE(Spec.TXTRACE_BALANCE_BEFORE, 0),
+        )
+        + Op.STOP
+    )
+    verify_state_gas = keyed_nonce_first_use(fork) * len(nonce_keys)
+
+    def transaction(max_fee: int) -> Transaction:
+        return Transaction(
+            sender=sender,
+            nonce_keys=nonce_keys,
+            nonce=nonce_seq,
+            max_fee=max_fee,
+            max_priority_fee_per_gas=PRIORITY_FEE,
+            frames=[
+                Frame.verify(state_gas_limit=verify_state_gas),
+                assert_frame(fork, target=assertion),
+            ],
+            expected_receipt=TransactionReceipt(
+                payer=sender, frame_receipts=success_receipts(3)
+            ),
+        )
+
+    required_max_fee = frame_required_max_fee(fork, transaction(FUNDS))
+    tx = transaction(required_max_fee * 3)
+    escrow = frame_max_cost(fork, tx)
+    assert escrow > required_max_fee
+    pre.fund_address(sender, escrow)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=0),
+            Spec8250.NONCE_MANAGER: Account(
+                storage={
+                    keyed_nonce_slot(sender, key): expected_post_seq
+                    for key in nonce_keys
+                }
+            ),
+        },
+    )
 
 
 @pytest.mark.parametrize("assertion_fails", [False, True])

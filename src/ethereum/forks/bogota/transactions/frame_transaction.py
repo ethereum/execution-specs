@@ -78,14 +78,6 @@ Exact length, in bytes, of an expiry verifier frame's data: an unsigned
 big-endian expiry timestamp.
 """
 
-PROOF_CLAIM_LENGTH: Final[int] = 64
-"""
-Length, in bytes, of the claim leading a [`PROOF`][p] frame's data: the
-32-byte `key` followed by the 32-byte `msg`.
-
-[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-"""  # noqa: E501
-
 NONCE_MANAGER: Final[Address] = Address(
     bytes.fromhex("8250968c12e01a19d6f667b9b2f3b3a4d0e51cb7")
 )
@@ -134,6 +126,14 @@ Address of the recent root contract of [EIP-8272].
 
 [EIP-8272]: https://eips.ethereum.org/EIPS/eip-8272
 """
+
+PROOF_CLAIM_LENGTH: Final[int] = 64
+"""
+Length, in bytes, of the claim leading a [`PROOF`][p] frame's data: the
+32-byte `key` followed by the 32-byte `msg`.
+
+[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+"""  # noqa: E501
 
 
 @final
@@ -709,6 +709,13 @@ def validate_frame_transaction(
         if frame.mode != FrameMode.SENDER and frame.value != U256(0):
             raise InvalidFrameError("only sender frames can transfer value")
 
+        if frame.mode == FrameMode.PROOF:
+            validate_proof_frame(tx, index)
+        elif frame.flags & ~(
+            APPROVE_SCOPE_MASK | FrameFlag.ATOMIC_BATCH
+        ) != FrameFlag(0):
+            raise InvalidFrameError("proof flags on a non-proof frame")
+
         # EIP-7906: `ASSERT` frames form a contiguous trailing suffix
         # of the frame list, so the diff they observe is the
         # transaction's final outcome.
@@ -718,13 +725,6 @@ def validate_frame_transaction(
             raise InvalidFrameError(
                 "frame after an ASSERT frame is not ASSERT"
             )
-
-        if frame.mode == FrameMode.PROOF:
-            validate_proof_frame(tx, index)
-        elif frame.flags & ~(
-            APPROVE_SCOPE_MASK | FrameFlag.ATOMIC_BATCH
-        ) != FrameFlag(0):
-            raise InvalidFrameError("proof flags on a non-proof frame")
 
         if FrameFlag.APPROVE_EXECUTION in frame.flags:
             if isinstance(frame.to, Address) and frame.to != tx.sender:
@@ -868,15 +868,15 @@ def calculate_frame_transaction_intrinsic_cost(
     before execution is started.
 
     The intrinsic cost is the base cost, the per-frame cost, the calldata
-    cost of the byte fields priced as calldata — each frame's `data` and
-    the encoding of the nonce fields (see [`nonce_calldata`][nc]) — the
-    value transfer cost of each value-bearing frame with an explicit
-    target other than the sender, covering the recipient balance write
-    and transfer log, and the keyed nonce access cost of each non-zero
-    nonce key (see [`KEYED_NONCE_ACCESS`][kna]), covering the read and
-    write of its slot. The proof in a [`PROOF`][p] frame's `data` is
-    priced as if all non-zero, since the canonical signature hash
-    commits only to its length.
+    cost of each frame's `data` and the encoding of the nonce fields
+    (see [`nonce_calldata`][nc]), the value transfer cost of each
+    value-bearing frame with an explicit target other than the sender,
+    covering the recipient balance write and transfer log, and the
+    keyed nonce access cost of each nonce key (see
+    [`KEYED_NONCE_ACCESS`][kna]), covering the read and write of its
+    slot. The proof in a [`PROOF`][p] frame's `data` is priced as if
+    all non-zero, since the canonical signature hash commits only to
+    its length.
     Unlike other transaction types, there is no recipient component:
     target access is paid during frame execution from each frame's own
     execution gas budget, and verifying a proof is paid from its proof
@@ -884,14 +884,14 @@ def calculate_frame_transaction_intrinsic_cost(
 
     The calldata floor of [EIP-7976] counts every charged byte uniformly
     and is anchored on the costs the transaction always pays regardless
-    of execution — the base cost, the per-frame cost, the value transfer
-    cost, and the keyed nonce access cost — so it never undercuts the
-    transaction's own intrinsic base.
+    of execution — the base cost, the per-frame cost, the value
+    transfer cost, and the keyed nonce access cost — so it never
+    undercuts the transaction's own intrinsic base.
 
     [EIP-7976]: https://eips.ethereum.org/EIPS/eip-7976
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
     [nc]: ref:ethereum.forks.bogota.transactions.frame_transaction.nonce_calldata
     [kna]: ref:ethereum.forks.bogota.vm.gas.GasCosts.KEYED_NONCE_ACCESS
-    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
     """  # noqa: E501
     from ..vm.gas import GasCosts
     from . import IntrinsicGasCost, count_tokens_in_data

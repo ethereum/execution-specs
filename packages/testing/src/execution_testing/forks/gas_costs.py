@@ -83,7 +83,7 @@ class GasCosts:
     PROTOCOL_VERIFIER_SECP256K1: int = 0
     PROTOCOL_VERIFIER_P256: int = 0
     PROTOCOL_VERIFIER_LEANSPHINCS: int = 0
-    # Intrinsic cost of each non-zero EIP-8250 nonce key; 0 before keyed
+    # Intrinsic cost of each EIP-8250 nonce key; 0 before keyed
     # nonces are introduced.
     KEYED_NONCE_ACCESS: int = 0
 

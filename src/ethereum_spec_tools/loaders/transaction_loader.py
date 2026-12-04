@@ -4,7 +4,7 @@ relevant transaction.
 """
 
 from dataclasses import fields
-from typing import Any, List
+from typing import Any, List, Tuple
 
 from ethereum_rlp import rlp
 from ethereum_types.bytes import Bytes, Bytes0, Bytes32
@@ -50,14 +50,16 @@ class TransactionLoad:
         """Get the nonce for the transaction."""
         return hex_to_u256(self.raw.get("nonce"))
 
-    def json_to_nonce_keys(self) -> Any:
+    def json_to_nonce_keys(self) -> Tuple[U256, ...]:
         """Get the nonce keys of a frame transaction."""
+        raw_keys = self.raw.get("nonceKeys")
+        if raw_keys is None:
+            return ()
         try:
             return tuple(
-                hex_to_u256(nonce_key)
-                for nonce_key in self.raw.get("nonceKeys", [])
+                parse_hex_or_int(nonce_key, U256) for nonce_key in raw_keys
             )
-        except (ValueError, OverflowError) as e:
+        except (TypeError, ValueError, OverflowError) as e:
             # A key wider than 256 bits never decodes, so reject the
             # transaction instead of crashing.
             raise UnsupportedTxError(
@@ -68,7 +70,7 @@ class TransactionLoad:
         """Get the nonce sequence of a frame transaction."""
         try:
             return parse_hex_or_int(self.raw.get("nonce"), U64)
-        except (ValueError, OverflowError) as e:
+        except (TypeError, ValueError, OverflowError) as e:
             # A sequence wider than 64 bits never decodes, so reject the
             # transaction instead of crashing.
             raise UnsupportedTxError(

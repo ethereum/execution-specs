@@ -284,7 +284,7 @@ def test_assert_frame_approval_scope_is_inert(
                 assert_frame(fork, flags=scope),
             ],
             expected_receipt=TransactionReceipt(
-                payer=sender, frame_receipts=success_receipts(3)
+                payer=sender, frame_receipts=success_receipts(4)
             ),
         ),
         post={
@@ -323,9 +323,10 @@ def test_assert_frame_approval_scope_does_not_lift_static(
             ],
             expected_receipt=TransactionReceipt(
                 payer=sender,
-                frame_receipts=reverted_body_receipts(
-                    fork, 1, assertion_halts=True
-                ),
+                frame_receipts=[
+                    FrameReceipt(status=Spec8141.STATUS_SUCCESS),
+                    *reverted_body_receipts(fork, 1, assertion_halts=True),
+                ],
             ),
         ),
         post={
@@ -346,13 +347,19 @@ def test_frameparam_reads_assert_mode(
     earlier frame and by the `ASSERT` frame itself.
     """
     sender = pre.fund_eoa()
-    # The sender's proof frame, the `VERIFY` frame and the body frame
-    # precede the `ASSERT` frame.
+    proof_index = 0
     assert_index = 3
-    mode = Op.FRAMEPARAM(assert_index, Spec8141.FRAMEPARAM_MODE)
-    recorder = pre.deploy_contract(code=Op.SSTORE(SLOT_A, mode) + Op.STOP)
+    proof_mode = Op.FRAMEPARAM(proof_index, Spec8141.FRAMEPARAM_MODE)
+    assert_mode = Op.FRAMEPARAM(assert_index, Spec8141.FRAMEPARAM_MODE)
+    recorder = pre.deploy_contract(
+        code=Op.SSTORE(SLOT_A, assert_mode)
+        + Op.SSTORE(SLOT_B, proof_mode)
+        + Op.STOP
+    )
     assertion = pre.deploy_contract(
-        code=expect_eq(mode, Spec.MODE_ASSERT) + Op.STOP
+        code=expect_eq(assert_mode, Spec.MODE_ASSERT)
+        + expect_eq(proof_mode, Spec8141.MODE_PROOF)
+        + Op.STOP
     )
 
     state_test(
@@ -366,7 +373,12 @@ def test_frameparam_reads_assert_mode(
         ),
         post={
             sender: Account(nonce=1),
-            recorder: Account(storage={SLOT_A: Spec.MODE_ASSERT}),
+            recorder: Account(
+                storage={
+                    SLOT_A: Spec.MODE_ASSERT,
+                    SLOT_B: Spec8141.MODE_PROOF,
+                }
+            ),
         },
     )
 
@@ -503,6 +515,7 @@ def test_diff_instructions_outside_assert(
             expected_receipt=TransactionReceipt(
                 payer=sender,
                 frame_receipts=[
+                    FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     FrameReceipt(
                         status=Spec8141.STATUS_FAILURE,

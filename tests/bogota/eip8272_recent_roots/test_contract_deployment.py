@@ -103,6 +103,7 @@ def test_recent_root_contract_deployment(
             frame_receipts=[
                 FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                 FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
+                FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
             ],
         ),
     )
@@ -119,7 +120,7 @@ def test_recent_root_contract_deployment(
         expected_receipt=TransactionReceipt(
             payer=sender,
             frame_receipts=[
-                FrameReceipt(status=FrameSpec.STATUS_SUCCESS) for _ in range(3)
+                FrameReceipt(status=FrameSpec.STATUS_SUCCESS) for _ in range(4)
             ],
         ),
     )

@@ -19,11 +19,8 @@ from execution_testing.vm import OpcodeBase, Opcodes
 from ....base_fork import BaseFork
 from ....gas_costs import GasCosts
 
-ASSERT_MODE = 3
+ASSERT_MODE = 4
 """Frame mode value of an `ASSERT` assertion frame."""
-
-PROOF_MODE = 4
-"""Frame mode value of an EIP-8141 `PROOF` frame, the highest defined."""
 
 
 class EIP7906(BaseFork):
@@ -31,13 +28,10 @@ class EIP7906(BaseFork):
 
     @classmethod
     def frame_mode_count(cls) -> int:
-        """
-        The `ASSERT` frame mode takes the value EIP-8141 leaves undefined
-        below `PROOF`, so the first undefined mode follows `PROOF`.
-        """
+        """The `ASSERT` frame mode is introduced after the existing ones."""
         count = super(EIP7906, cls).frame_mode_count()
         assert count == ASSERT_MODE, "ASSERT must be the next frame mode"
-        return PROOF_MODE + 1
+        return count + 1
 
     @classmethod
     def valid_opcodes(cls) -> List[Opcodes]:

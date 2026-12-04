@@ -23,7 +23,19 @@ FRAME_MESSAGES: List[Tuple[str, TransactionException]] = [
     ("frame transaction must contain between 1 and 64 frames", FORMAT),
     ("frame transaction sender must be set", FORMAT),
     (
-        "frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF",
+        "frame mode must be DEFAULT, VERIFY, SENDER, or POST_TX",
+        FORMAT,
+    ),
+    (
+        "frame mode must be DEFAULT, VERIFY, SENDER, or PROOF",
+        FORMAT,
+    ),
+    (
+        "frame mode must be DEFAULT, VERIFY, SENDER, POST_TX, or PROOF",
+        FORMAT,
+    ),
+    (
+        "frame mode must be DEFAULT, VERIFY, SENDER, PROOF, or POST_TX",
         FORMAT,
     ),
     ("POST_TX frames must form a trailing suffix of the frame list", FORMAT),
