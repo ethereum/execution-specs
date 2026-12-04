@@ -14,6 +14,7 @@ from execution_testing import (
     BlockchainTestFiller,
     Bytecode,
     Bytes,
+    CodeGasMeasure,
     Conditional,
     EIPChecklist,
     Fork,
@@ -87,24 +88,41 @@ def test_adopt(
 
 
 def test_later_call_runs_adopted_code(
-    state_test: StateTestFiller,
+    blockchain_test: BlockchainTestFiller,
     pre: Alloc,
 ) -> None:
-    """Verify other frames observe and run the adopted code."""
+    """
+    Verify same-tx frames still observe pre-adoption code while a later
+    transaction observes and runs the adopted code.
+    """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     shell = pre.deploy_contract(
         ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
     )
     driver = pre.deploy_contract(
-        Op.POP(call_with(shell, template))
-        + Op.SSTORE(1, Op.EXTCODEHASH(shell))
-        + Op.SSTORE(2, Op.EXTCODESIZE(shell))
-        + Op.EXTCODECOPY(shell, 0, 0, 32)
-        + Op.SSTORE(3, Op.MLOAD(0))
-        + Op.POP(call_with(shell))
-        + Op.STOP
+        Conditional(
+            condition=Op.ISZERO(Op.CALLDATALOAD(0)),
+            if_true=(
+                Op.POP(call_with(shell, template))
+                + Op.SSTORE(1, Op.EXTCODEHASH(shell))
+                + Op.SSTORE(2, Op.EXTCODESIZE(shell))
+                + Op.EXTCODECOPY(shell, 0, 0, 32)
+                + Op.SSTORE(3, Op.MLOAD(0))
+                + Op.STOP
+            ),
+            if_false=(
+                Op.SSTORE(4, Op.EXTCODEHASH(shell))
+                + Op.SSTORE(5, Op.EXTCODESIZE(shell))
+                + Op.EXTCODECOPY(shell, 0, 0, 32)
+                + Op.SSTORE(6, Op.MLOAD(0))
+                + Op.POP(call_with(shell))
+                + Op.STOP
+            ),
+        )
     )
-    tx = Transaction(sender=pre.fund_eoa(), to=driver)
+    sender = pre.fund_eoa()
+    tx1 = Transaction(sender=sender, to=driver, data=Hash(0), nonce=0)
+    tx2 = Transaction(sender=sender, to=driver, data=Hash(1), nonce=1)
     post = {
         shell: Account(
             code=SSTORE_MARKER_A,
@@ -112,13 +130,16 @@ def test_later_call_runs_adopted_code(
         ),
         driver: Account(
             storage={
-                1: SSTORE_MARKER_A.keccak256(),
-                2: len(SSTORE_MARKER_A),
-                3: Hash(bytes(SSTORE_MARKER_A)[:32], right_padding=True),
+                1: ADOPT_FROM_CALLDATA.keccak256(),
+                2: len(ADOPT_FROM_CALLDATA),
+                3: Hash(bytes(ADOPT_FROM_CALLDATA)[:32], right_padding=True),
+                4: SSTORE_MARKER_A.keccak256(),
+                5: len(SSTORE_MARKER_A),
+                6: Hash(bytes(SSTORE_MARKER_A)[:32], right_padding=True),
             }
         ),
     }
-    state_test(pre=pre, post=post, tx=tx)
+    blockchain_test(pre=pre, blocks=[Block(txs=[tx1, tx2])], post=post)
 
 
 def test_self_inspection_after_adopt(
@@ -126,8 +147,8 @@ def test_self_inspection_after_adopt(
     pre: Alloc,
 ) -> None:
     """
-    Verify `EXTCODE*` of the current account see the adopted code, while
-    `CODESIZE` and `CODECOPY` see the frame's loaded code.
+    Verify `EXTCODE*` and `CODE*` of the current account continue to observe
+    the pre-adoption code throughout the adopting transaction.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     code = (
@@ -148,9 +169,9 @@ def test_self_inspection_after_adopt(
             code=SSTORE_MARKER_A,
             storage={
                 RESULT_SLOT: 1,
-                1: SSTORE_MARKER_A.keccak256(),
-                2: len(SSTORE_MARKER_A),
-                3: Hash(bytes(SSTORE_MARKER_A)[:32], right_padding=True),
+                1: code.keccak256(),
+                2: len(code),
+                3: Hash(bytes(code)[:32], right_padding=True),
                 4: len(code),
                 5: Hash(bytes(code)[:32], right_padding=True),
             },
@@ -168,20 +189,25 @@ def test_reentrant_adoption(
     call_opcode: Op,
 ) -> None:
     """
-    Verify an inner frame's adoption leaves the outer frame on its loaded
-    code, while a later call into the account runs the adopted code.
+    Verify an inner re-entrant frame running the account's own code can
+    record a pending adoption while the outer frame and any later same-tx
+    call keep running the original code until the transaction ends.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     adopter = pre.deploy_contract(
         Conditional(
             condition=Op.CALLDATASIZE,
             if_true=ADOPT_FROM_CALLDATA,
-            if_false=Op.POP(
-                call_with(Op.ADDRESS, template, call_opcode=call_opcode)
-            )
-            + Op.SSTORE(1, 1)
-            + Op.POP(call_with(Op.ADDRESS, call_opcode=call_opcode))
-            + Op.STOP,
+            if_false=Conditional(
+                condition=Op.SLOAD(1),
+                if_true=Op.SSTORE(2, 1) + Op.STOP,
+                if_false=Op.POP(
+                    call_with(Op.ADDRESS, template, call_opcode=call_opcode)
+                )
+                + Op.SSTORE(1, 1)
+                + Op.POP(call_with(Op.ADDRESS, call_opcode=call_opcode))
+                + Op.STOP,
+            ),
         ),
         storage={RESULT_SLOT: SENTINEL},
     )
@@ -189,7 +215,7 @@ def test_reentrant_adoption(
     post = {
         adopter: Account(
             code=SSTORE_MARKER_A,
-            storage={RESULT_SLOT: 1, 1: 1, MARKER_SLOT: MARKER_A},
+            storage={RESULT_SLOT: 1, 1: 1, 2: 1},
         ),
     }
     state_test(pre=pre, post=post, tx=tx)
@@ -265,7 +291,7 @@ def test_two_adoptions_same_frame(
     post = {
         adopter: Account(
             code=final_code,
-            storage={RESULT_SLOT: 1, 1: SSTORE_MARKER_A.keccak256(), 2: 1},
+            storage={RESULT_SLOT: 1, 1: code.keccak256(), 2: 1},
         ),
     }
     state_test(
@@ -275,6 +301,176 @@ def test_two_adoptions_same_frame(
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
                 adopter: BalAccountExpectation(code_changes=code_changes),
+            }
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "sequence",
+    [
+        pytest.param("x_then_y", id="x-then-y"),
+        pytest.param("x_y_x", id="x-y-x"),
+        pytest.param("x_then_x", id="x-then-x"),
+        pytest.param("x_then_self", id="x-then-self"),
+    ],
+)
+def test_multiple_adoptions_across_subcalls(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    sequence: str,
+) -> None:
+    """
+    Verify repeated adoptions on the same account across separate subcalls
+    compare against the pending code hash, charge `ACCOUNT_WRITE` only when
+    the pending hash changes (not on `x-then-x`, and yes on `x-then-self`),
+    and commit the net code change (empty BAL on `x-then-self`) at tx end.
+    """
+    template_x = pre.deploy_contract(SSTORE_MARKER_A)
+    template_y = pre.deploy_contract(SSTORE_MARKER_B)
+    adopter_code = (
+        CodeGasMeasure(
+            code=Op.SETCODEFROM(Op.CALLDATALOAD(0)),
+            extra_stack_items=1,
+            sstore_key=0,
+        )
+        + Op.MSTORE(0, Op.SLOAD(0))
+        + Op.RETURN(0, 32)
+    )
+    adopter = pre.deploy_contract(adopter_code)
+
+    def call_and_record(source: Address, slot: int) -> Bytecode:
+        return (
+            Op.MSTORE(0, source)
+            + Op.POP(
+                Op.CALL(
+                    address=adopter,
+                    args_offset=0,
+                    args_size=32,
+                    ret_offset=32,
+                    ret_size=32,
+                )
+            )
+            + Op.SSTORE(slot, Op.MLOAD(32))
+        )
+
+    cold_write = Op.CALLDATALOAD(0).gas_cost(fork) + Op.SETCODEFROM(
+        address_warm=False, source_valid=True, code_changed=True
+    ).gas_cost(fork)
+    warm_write = Op.CALLDATALOAD(0).gas_cost(fork) + Op.SETCODEFROM(
+        address_warm=True, source_valid=True, code_changed=True
+    ).gas_cost(fork)
+    warm_unchanged = Op.CALLDATALOAD(0).gas_cost(fork) + Op.SETCODEFROM(
+        address_warm=True, source_valid=True, code_changed=False
+    ).gas_cost(fork)
+
+    if sequence == "x_then_y":
+        driver_code = (
+            call_and_record(template_x, 0)
+            + call_and_record(template_y, 1)
+            + Op.STOP
+        )
+        final_code = SSTORE_MARKER_B
+        driver_storage = {0: cold_write, 1: cold_write}
+        adopter_last_gas = cold_write
+        code_changes = adoption(1, final_code)
+    elif sequence == "x_y_x":
+        driver_code = (
+            call_and_record(template_x, 0)
+            + call_and_record(template_y, 1)
+            + call_and_record(template_x, 2)
+            + Op.STOP
+        )
+        final_code = SSTORE_MARKER_A
+        driver_storage = {0: cold_write, 1: cold_write, 2: warm_write}
+        adopter_last_gas = warm_write
+        code_changes = adoption(1, final_code)
+    elif sequence == "x_then_x":
+        driver_code = (
+            call_and_record(template_x, 0)
+            + call_and_record(template_x, 1)
+            + Op.STOP
+        )
+        final_code = SSTORE_MARKER_A
+        driver_storage = {0: cold_write, 1: warm_unchanged}
+        adopter_last_gas = warm_unchanged
+        code_changes = adoption(1, final_code)
+    elif sequence == "x_then_self":
+        driver_code = (
+            call_and_record(template_x, 0)
+            + call_and_record(adopter, 1)
+            + Op.STOP
+        )
+        final_code = adopter_code
+        driver_storage = {0: cold_write, 1: warm_write}
+        adopter_last_gas = warm_write
+        code_changes = []
+    else:
+        raise ValueError(f"Unknown sequence: {sequence}")
+
+    driver = pre.deploy_contract(driver_code)
+    tx = Transaction(sender=pre.fund_eoa(), to=driver)
+    state_test(
+        pre=pre,
+        post={
+            driver: Account(storage=driver_storage),
+            adopter: Account(code=final_code, storage={0: adopter_last_gas}),
+        },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                adopter: BalAccountExpectation(code_changes=code_changes),
+            }
+        ),
+    )
+
+
+def test_reentrant_multiple_adoptions(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Verify an account adopting `X` in an outer call and re-entering itself
+    to adopt `Y` (with all frames returning normally) commits `Y`.
+    """
+    template_x = pre.deploy_contract(SSTORE_MARKER_A)
+    template_y = pre.deploy_contract(SSTORE_MARKER_B)
+    adopter = pre.deploy_contract(
+        Conditional(
+            condition=Op.EQ(Op.CALLDATASIZE, 64),
+            if_true=(
+                Op.SSTORE(0, Op.SETCODEFROM(Op.CALLDATALOAD(0)))
+                + Op.MSTORE(0, Op.CALLDATALOAD(32))
+                + Op.SSTORE(1, Op.CALL(address=Op.ADDRESS, args_size=32))
+                + Op.STOP
+            ),
+            if_false=(
+                Op.SSTORE(2, Op.SETCODEFROM(Op.CALLDATALOAD(0))) + Op.STOP
+            ),
+        ),
+        storage={0: SENTINEL, 1: SENTINEL, 2: SENTINEL},
+    )
+    driver = pre.deploy_contract(
+        Op.MSTORE(0, template_x)
+        + Op.MSTORE(32, template_y)
+        + Op.SSTORE(0, Op.CALL(address=adopter, args_size=64))
+        + Op.STOP,
+        storage={0: SENTINEL},
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=driver)
+    state_test(
+        pre=pre,
+        post={
+            driver: Account(storage={0: 1}),
+            adopter: Account(code=SSTORE_MARKER_B, storage={0: 1, 1: 1, 2: 1}),
+        },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                adopter: BalAccountExpectation(
+                    code_changes=adoption(1, SSTORE_MARKER_B)
+                ),
             }
         ),
     )
@@ -313,13 +509,17 @@ def test_same_hash_source(
     )
 
 
-def test_transitive_adopt_same_tx(
+def test_pending_hash_not_adopted_from_source(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
-    """Verify a source that adopted earlier in the tx hands over its hash."""
+    """
+    Verify a pending code hash on `source` is not visible to another
+    `SETCODEFROM` in the same tx: `second_adopter` reads `first_adopter`'s
+    pre-adoption code hash.
+    """
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    first_adopter = pre.deploy_contract(ADOPT_FROM_CALLDATA)
+    first_adopter = pre.deploy_contract(SSTORE_MARKER_C_THEN_ADOPT)
     second_adopter = pre.deploy_contract(
         ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
     )
@@ -330,12 +530,29 @@ def test_transitive_adopt_same_tx(
     )
     tx = Transaction(sender=pre.fund_eoa(), to=driver)
     post = {
-        first_adopter: Account(code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1}),
+        first_adopter: Account(
+            code=SSTORE_MARKER_A,
+            storage={MARKER_SLOT: MARKER_C, RESULT_SLOT: 1},
+        ),
         second_adopter: Account(
-            code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1}
+            code=SSTORE_MARKER_C_THEN_ADOPT, storage={RESULT_SLOT: 1}
         ),
     }
-    state_test(pre=pre, post=post, tx=tx)
+    state_test(
+        pre=pre,
+        post=post,
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                first_adopter: BalAccountExpectation(
+                    code_changes=adoption(1, SSTORE_MARKER_A)
+                ),
+                second_adopter: BalAccountExpectation(
+                    code_changes=adoption(1, SSTORE_MARKER_C_THEN_ADOPT)
+                ),
+            }
+        ),
+    )
 
 
 def test_transitive_adopt_across_txs(
@@ -514,26 +731,35 @@ def test_adopt_into_account_created_same_tx(
 
 
 def test_adopted_account_as_delegation_target(
-    state_test: StateTestFiller,
+    blockchain_test: BlockchainTestFiller,
     pre: Alloc,
 ) -> None:
-    """Verify a delegation to an adopter resolves to its adopted code."""
+    """
+    Verify a delegation to an adopter keeps running its pre-adoption code
+    during the adopting tx and resolves to the adopted code in the next tx.
+    """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     shell = pre.deploy_contract(
-        ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
+        Op.SSTORE(1, 1) + ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}
     )
     delegating_eoa = pre.fund_eoa(delegation=shell)
     driver = pre.deploy_contract(
         Op.POP(call_with(shell, template))
-        + Op.POP(call_with(delegating_eoa))
-        + Op.STOP
+        + Op.SSTORE(0, call_with(delegating_eoa))
+        + Op.STOP,
+        storage={0: SENTINEL},
     )
-    tx = Transaction(sender=pre.fund_eoa(), to=driver)
+    sender = pre.fund_eoa()
+    tx1 = Transaction(sender=sender, to=driver, nonce=0)
+    tx2 = Transaction(sender=sender, to=delegating_eoa, nonce=1)
     post = {
-        shell: Account(code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1}),
-        delegating_eoa: Account(storage={MARKER_SLOT: MARKER_A}),
+        driver: Account(storage={0: 1}),
+        shell: Account(code=SSTORE_MARKER_A, storage={RESULT_SLOT: 1, 1: 1}),
+        delegating_eoa: Account(
+            storage={RESULT_SLOT: 0, 1: 1, MARKER_SLOT: MARKER_A}
+        ),
     }
-    state_test(pre=pre, post=post, tx=tx)
+    blockchain_test(pre=pre, blocks=[Block(txs=[tx1, tx2])], post=post)
 
 
 def test_selfdestructed_source_stays_valid(
@@ -564,7 +790,7 @@ def test_system_contract_source(
     pre: Alloc,
     system_contract: int,
 ) -> None:
-    """Verify a system contract is a valid source."""
+    """Verify a system contract is a valid source (takes effect post-tx)."""
     source = Address(system_contract)
     adopter = pre.deploy_contract(
         Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(source))
@@ -574,9 +800,18 @@ def test_system_contract_source(
         + Op.STOP,
         storage={RESULT_SLOT: SENTINEL},
     )
-    tx = Transaction(sender=pre.fund_eoa(), to=adopter)
-    post = {adopter: Account(storage={RESULT_SLOT: 1, 1: 1})}
-    blockchain_test(pre=pre, blocks=[Block(txs=[tx])], post=post)
+    checker = pre.deploy_contract(
+        Op.SSTORE(0, Op.EQ(Op.EXTCODEHASH(adopter), Op.EXTCODEHASH(source)))
+        + Op.STOP
+    )
+    sender = pre.fund_eoa()
+    tx1 = Transaction(sender=sender, to=adopter, nonce=0)
+    tx2 = Transaction(sender=sender, to=checker, nonce=1)
+    post = {
+        adopter: Account(storage={RESULT_SLOT: 1, 1: 0}),
+        checker: Account(storage={0: 1}),
+    }
+    blockchain_test(pre=pre, blocks=[Block(txs=[tx1, tx2])], post=post)
 
 
 @pytest.mark.parametrize(
@@ -750,7 +985,10 @@ def test_revert_after_adopt(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
-    """Verify a revert discards an adoption the frame observed."""
+    """
+    Verify a revert discards a pending adoption while the frame continues to
+    observe its pre-adoption code hash before reverting.
+    """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     adopter_code = Op.POP(Op.SETCODEFROM(template)) + REVERT_WITH_CODE_HASH
     adopter = pre.deploy_contract(adopter_code)
@@ -762,9 +1000,7 @@ def test_revert_after_adopt(
     )
     tx = Transaction(sender=pre.fund_eoa(), to=driver)
     post = {
-        driver: Account(
-            storage={RESULT_SLOT: 0, 1: SSTORE_MARKER_A.keccak256()}
-        ),
+        driver: Account(storage={RESULT_SLOT: 0, 1: adopter_code.keccak256()}),
         adopter: Account(code=adopter_code),
     }
     state_test(
@@ -800,7 +1036,7 @@ def test_parent_revert(
         parent_code = (
             adopt + Op.MSTORE(0, Op.EXTCODEHASH(shell)) + Op.REVERT(0, 32)
         )
-        returned = SSTORE_MARKER_A.keccak256()
+        returned = ADOPT_FROM_CALLDATA.keccak256()
     elif ending == "invalid":
         parent_code = adopt + Op.INVALID
         returned = Hash(0)
@@ -833,18 +1069,21 @@ def test_inner_adoption_reverts_outer_kept(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
-    """Verify a reverted inner adoption restores the outer frame's one."""
+    """Verify reverted inner adoption keeps the outer pending one."""
     template = pre.deploy_contract(SSTORE_MARKER_A)
     template_b = pre.deploy_contract(SSTORE_MARKER_B)
-    library = pre.deploy_contract(
-        Op.POP(Op.SETCODEFROM(template_b)) + REVERT_WITH_CODE_HASH
+    adopter_code = Conditional(
+        condition=Op.CALLDATASIZE,
+        if_true=Op.POP(Op.SETCODEFROM(template_b)) + REVERT_WITH_CODE_HASH,
+        if_false=(
+            Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template))
+            + Op.SSTORE(1, call_with(Op.ADDRESS, template_b, ret_size=32))
+            + Op.SSTORE(2, Op.MLOAD(0))
+            + Op.STOP
+        ),
     )
     adopter = pre.deploy_contract(
-        Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template))
-        + Op.SSTORE(1, Op.DELEGATECALL(address=library, ret_size=32))
-        + Op.SSTORE(2, Op.MLOAD(0))
-        + Op.POP(Op.CALL(address=Op.ADDRESS))
-        + Op.STOP,
+        adopter_code,
         storage={1: SENTINEL, 2: SENTINEL},
     )
     tx = Transaction(sender=pre.fund_eoa(), to=adopter)
@@ -854,8 +1093,7 @@ def test_inner_adoption_reverts_outer_kept(
             storage={
                 RESULT_SLOT: 1,
                 1: 0,
-                2: SSTORE_MARKER_B.keccak256(),
-                MARKER_SLOT: MARKER_A,
+                2: adopter_code.keccak256(),
             },
         ),
     }
@@ -866,7 +1104,10 @@ def test_revert_restores_same_tx_delegation(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
-    """Verify a reverted adoption restores a delegation set in the same tx."""
+    """
+    Verify a reverted adoption discards the pending code hash and keeps the
+    delegation set in the same tx (including its two-element BAL entry).
+    """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     impl = pre.deploy_contract(
         Op.POP(Op.SETCODEFROM(template)) + REVERT_WITH_CODE_HASH
@@ -888,9 +1129,7 @@ def test_revert_restores_same_tx_delegation(
     designator = Spec7702.delegation_designation(impl)
     post = {
         eoa: Account(code=designator, nonce=1),
-        driver: Account(
-            storage={RESULT_SLOT: 0, 1: SSTORE_MARKER_A.keccak256()}
-        ),
+        driver: Account(storage={RESULT_SLOT: 0, 1: designator.keccak256()}),
     }
     state_test(
         pre=pre,
@@ -911,77 +1150,52 @@ def test_revert_restores_same_tx_delegation(
     )
 
 
-@pytest.mark.parametrize("created_same_tx", [True, False])
 def test_created_adopter_selfdestructed(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    created_same_tx: bool,
 ) -> None:
     """
-    Verify an adopter running adopted `SELFDESTRUCT` code is deleted only
-    when it was created in the same tx, and never under EIP-4758, which
+    Verify an adopter created in the same tx that runs adopted `SELFDESTRUCT`
+    code (adopting during initcode so the code is installed when creation
+    completes) is deleted under EIP-6780, and never under EIP-4758, which
     only sweeps the balance.
     """
     source_code = Op.SELFDESTRUCT(Op.ORIGIN)
     source = pre.deploy_contract(source_code)
-    if created_same_tx:
-        initcode = Initcode(deploy_code=ADOPT_FROM_CALLDATA)
-        factory = pre.deploy_contract(
-            Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
-            + Op.MSTORE(32, Op.CREATE2(0, 0, Op.CALLDATASIZE, 0))
-            + Op.POP(call_with(Op.MLOAD(32), source))
-            + Op.POP(call_with(Op.MLOAD(32)))
-            + Op.STOP
-        )
-        adopter = compute_create_address(
-            address=factory, salt=0, initcode=initcode, opcode=Op.CREATE2
-        )
-        tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
-        post: dict[Address, Account | None]
-        if fork.is_eip_enabled(4758):
-            post = {
-                adopter: Account(
-                    code=source_code, nonce=1, storage={RESULT_SLOT: 1}
-                ),
-            }
-            adopter_bal = BalAccountExpectation(
-                nonce_changes=[
-                    BalNonceChange(block_access_index=1, post_nonce=1)
-                ],
-                code_changes=adoption(1, source_code),
-            )
-        else:
-            post = {adopter: Account.NONEXISTENT}
-            # EIP-7928: a deleted account keeps no nonce or code changes,
-            # and its written slots become reads.
-            adopter_bal = BalAccountExpectation(
-                nonce_changes=[],
-                code_changes=[],
-                storage_changes=[],
-                storage_reads=[RESULT_SLOT],
-                balance_changes=[],
-            )
-    elif not created_same_tx:
-        adopter = pre.deploy_contract(
-            ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}, balance=1
-        )
-        driver = pre.deploy_contract(
-            Op.POP(call_with(adopter, source))
-            + Op.POP(call_with(adopter))
-            + Op.STOP
-        )
-        tx = Transaction(sender=pre.fund_eoa(), to=driver)
+    initcode = Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(source)) + Op.STOP
+    factory = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.MSTORE(32, Op.CREATE2(0, 0, Op.CALLDATASIZE, 0))
+        + Op.POP(call_with(Op.MLOAD(32)))
+        + Op.STOP
+    )
+    adopter = compute_create_address(
+        address=factory, salt=0, initcode=initcode, opcode=Op.CREATE2
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
+    post: dict[Address, Account | None]
+    if fork.is_eip_enabled(4758):
         post = {
             adopter: Account(
-                code=source_code, storage={RESULT_SLOT: 1}, balance=0
+                code=source_code, nonce=1, storage={RESULT_SLOT: 1}
             ),
         }
         adopter_bal = BalAccountExpectation(
-            code_changes=adoption(1, source_code)
+            nonce_changes=[BalNonceChange(block_access_index=1, post_nonce=1)],
+            code_changes=adoption(1, source_code),
         )
     else:
-        raise ValueError(f"Unknown created_same_tx: {created_same_tx}")
+        post = {adopter: Account.NONEXISTENT}
+        # EIP-7928: a deleted account keeps no nonce or code changes,
+        # and its written slots become reads.
+        adopter_bal = BalAccountExpectation(
+            nonce_changes=[],
+            code_changes=[],
+            storage_changes=[],
+            storage_reads=[RESULT_SLOT],
+            balance_changes=[],
+        )
     state_test(
         pre=pre,
         post=post,
@@ -989,4 +1203,45 @@ def test_created_adopter_selfdestructed(
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={adopter: adopter_bal}
         ),
+    )
+
+
+def test_preexisting_adopter_selfdestructed(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Verify a pre-existing adopter that adopts `SELFDESTRUCT` in tx 1 and runs
+    it in tx 2 sweeps its balance without deleting the account.
+    """
+    source_code = Op.SELFDESTRUCT(Op.ORIGIN)
+    source = pre.deploy_contract(source_code)
+    sender = pre.fund_eoa()
+    adopter = pre.deploy_contract(
+        ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}, balance=1
+    )
+    txs = [
+        Transaction(sender=sender, to=adopter, data=word(source), nonce=0),
+        Transaction(sender=sender, to=adopter, nonce=1),
+    ]
+    post = {
+        adopter: Account(
+            code=source_code, storage={RESULT_SLOT: 1}, balance=0
+        ),
+    }
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=txs,
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        adopter: BalAccountExpectation(
+                            code_changes=adoption(1, source_code)
+                        )
+                    }
+                ),
+            )
+        ],
+        post=post,
     )

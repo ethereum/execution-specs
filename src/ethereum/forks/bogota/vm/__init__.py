@@ -480,6 +480,7 @@ class Evm:
     value: U256
     call_data: Bytes
     code_address: Optional[Address]
+    code_hash: Optional[Hash32]
     depth: Uint
     should_transfer_value: bool
     is_static: bool
