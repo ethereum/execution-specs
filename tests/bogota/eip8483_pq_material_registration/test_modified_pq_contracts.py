@@ -8,7 +8,6 @@ from execution_testing import (
     Account,
     Alloc,
     Block,
-    BlockAccessListExpectation,
     BlockchainTestFiller,
     BlockException,
     Bytecode,
@@ -22,7 +21,11 @@ from execution_testing import (
     generate_system_contract_error_test,
 )
 
-from .helpers import seeded_records, with_both_registrations
+from .helpers import (
+    seeded_records,
+    with_both_registrations,
+    without_code_access_list,
+)
 from .spec import ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
@@ -94,19 +97,12 @@ def test_predeploy_without_code(
     else:
         del pre[predeploy]
 
-    # The transition tool reads the predeploy's code outside the tracked
-    # state, so it leaves the predeploy out of the block access list. List
-    # it, or the list would be a second defect of the block.
-    block_access_list = BlockAccessListExpectation().modify(
-        lambda bal: bal.with_accounts([predeploy])
-    )
-
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
                 exception=BlockException.SYSTEM_CONTRACT_EMPTY,
-                expected_block_access_list=block_access_list,
+                expected_block_access_list=without_code_access_list(predeploy),
             )
         ],
         post={},

@@ -1,12 +1,15 @@
 """Helpers shared by the EIP-8483 tests."""
 
+from pathlib import Path
 from typing import Dict, List, Sequence, Tuple, Type, TypeVar
 
 import pytest
 from execution_testing import (
     Address,
     Alloc,
+    BlockAccessListExpectation,
     Bytecode,
+    FactoryDeployment,
     FeeSystemContractRequest,
     FixedSizeBytes,
     Op,
@@ -30,6 +33,51 @@ with_both_registrations = pytest.mark.parametrize(
     ],
 )
 """Parametrize a test with the validator and the builder request classes."""
+
+SYS_ASM_CONTRACTS: Dict[Type[FeeSystemContractRequest], str] = {
+    PQRegistrationRequest: "pq_validator_registrations",
+    PQBuilderRegistrationRequest: "pq_builder_registrations",
+}
+"""The name of each predeploy's contract in sys-asm."""
+
+
+def factory_deployment(
+    request_class: Type[FeeSystemContractRequest],
+) -> FactoryDeployment:
+    """
+    Load the EIP-7997 factory deployment of `request_class`'s predeploy, with
+    the init code of sys-asm. The salt is zero until the EIP chooses one.
+    """
+    name = SYS_ASM_CONTRACTS[request_class]
+    path = Path(__file__).parent / f"{name}_factory_deploy.json"
+    return FactoryDeployment.model_validate_json(path.read_text())
+
+
+def stale_count(request_class: Type[FeeSystemContractRequest]) -> int:
+    """
+    Return a request count high enough that, if the system call kept it or
+    added it to the excess, the next block's fee would be above the minimum.
+
+    Added to either special value of the excess slot, the count wraps around
+    to one or two requests less, which the two extra requests make up for.
+    """
+    return (
+        request_class.target_per_block
+        + request_class.get_n_fee_increments(1)[0]
+        + 2
+    )
+
+
+def without_code_access_list(predeploy: Address) -> BlockAccessListExpectation:
+    """
+    Return the block access list of a block whose system call finds no code
+    at `predeploy`. The transition tool reads that code outside the tracked
+    state, so it leaves the predeploy out of the list. Listing it keeps the
+    list from being a second defect of the block.
+    """
+    return BlockAccessListExpectation().modify(
+        lambda bal: bal.with_accounts([predeploy])
+    )
 
 
 def record_storage(
