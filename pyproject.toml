@@ -182,6 +182,7 @@ packages = [
     "ethereum.forks.bogota.vm.instructions",
     "ethereum.forks.bogota.vm.precompiled_contracts",
     "ethereum.forks.bogota.vm.precompiled_contracts.bls12_381",
+    "ethereum.forks.bogota.vm.protocol_verifiers",
 ]
 
 [tool.setuptools.package-data]

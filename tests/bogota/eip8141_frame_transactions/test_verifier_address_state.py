@@ -32,6 +32,7 @@ from execution_testing import (
     TransactionException,
 )
 
+from ...prague.eip7702_set_code_tx.spec import Spec as Spec7702
 from .helpers import APPROVE_ALL, BASE_FEE, PRIORITY_FEE
 from .proof_helpers import DIGEST, protocol_verifier_proof
 from .spec import ref_spec_8141
@@ -270,6 +271,92 @@ def test_call_ignores_code_at_verifier(
         pre=pre,
         tx=Transaction(sender=pre.fund_eoa(), to=caller),
         post={caller: Account(storage=storage)},
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.with_all_call_opcodes
+def test_call_ignores_delegation_at_verifier(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    protocol_verifier: Address,
+    call_opcode: Op,
+) -> None:
+    """
+    Call a protocol verifier whose address holds a delegation indicator:
+    the delegation is not followed, so the call still fails, and the
+    delegate neither runs nor is accessed.
+    """
+    delegate = pre.deploy_contract(code=Op.MSTORE(0, 1) + Op.RETURN(0, 32))
+    pre.deploy_contract(
+        address=protocol_verifier,
+        code=Spec7702.delegation_designation(delegate),
+    )
+
+    storage = Storage()
+    code = Op.SSTORE(
+        storage.store_next(0, "call result"),
+        call_opcode(gas=Op.GAS, address=protocol_verifier),
+    ) + Op.SSTORE(storage.store_next(0, "return data size"), Op.RETURNDATASIZE)
+    caller = pre.deploy_contract(code=code, storage=storage.canary())
+
+    state_test(
+        pre=pre,
+        tx=Transaction(sender=pre.fund_eoa(), to=caller),
+        post={caller: Account(storage=storage)},
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={delegate: None}
+        ),
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.parametrize("entry", ["frame", "transaction"])
+def test_target_ignores_delegation_at_verifier(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    protocol_verifier: Address,
+    entry: str,
+) -> None:
+    """
+    Target a protocol verifier whose address holds a delegation
+    indicator, with a frame and with a transaction of another type: the
+    delegation is not followed, so the delegate neither runs in the
+    verifier's account nor is accessed.
+    """
+    delegate = pre.deploy_contract(code=Op.SSTORE(0, 1) + Op.STOP)
+    pre.deploy_contract(
+        address=protocol_verifier,
+        code=Spec7702.delegation_designation(delegate),
+    )
+    sender = pre.fund_eoa()
+
+    if entry == "frame":
+        tx = Transaction(
+            sender=sender,
+            frames=[
+                Frame.proof(sender),
+                Frame.verify(),
+                Frame.default(target=protocol_verifier, gas_limit=100_000),
+            ],
+        )
+    elif entry == "transaction":
+        tx = Transaction(sender=sender, to=protocol_verifier)
+    else:
+        raise ValueError(entry)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            protocol_verifier: Account(storage={}),
+        },
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={delegate: None}
+        ),
     )
 
 

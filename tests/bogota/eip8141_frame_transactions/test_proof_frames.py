@@ -961,13 +961,20 @@ def test_contract_verifier_charged_cold(
     """
     Charge a contract verifier's entry access as cold against the proof
     frame's own access sets, even when it is the block's coinbase, which
-    every other frame finds warm.
+    every other frame finds warm. Those sets hold the precompiles, so
+    the verifier's call to one is charged as warm.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
-    verifier = accepting_verifier(pre)
+    # Forwarding no gas keeps the budget exact: the precompile call fails
+    # and the verifier ignores its result.
+    code = Op.POP(Op.STATICCALL(gas=0, address=0x04, address_warm=True))
+    verifier = accepting_verifier(pre, code + Op.STOP)
     proof = contract_proof(
-        verifier, gas_limit=fork.gas_costs().COLD_ACCOUNT_ACCESS + gas_delta
+        verifier,
+        gas_limit=fork.gas_costs().COLD_ACCOUNT_ACCESS
+        + code.gas_cost(fork)
+        + gas_delta,
     )
     valid = gas_delta >= 0
     tx = proving_tx(
@@ -1512,6 +1519,12 @@ def pure_context_verifier_code(op: Opcode) -> Bytecode:
     """Return a contract verifier's code running `op`."""
     if op in PURE_CONTEXT_ADMITTED_OP_CODE:
         return PURE_CONTEXT_ADMITTED_OP_CODE[op]
+    # Read the `VERIFY` frame of `proving_tx`, frame 2, whose data other
+    # frames may read: a proof frame's data halts every reader.
+    if op == Op.FRAMEDATALOAD:
+        return Op.POP(Op.FRAMEDATALOAD(offset=0, frame_index=2)) + Op.STOP
+    if op == Op.FRAMEDATACOPY:
+        return Op.FRAMEDATACOPY(0, 0, 0, 2) + Op.STOP
     if op.data_portion_length > 0:
         op = op[0]
     return run_opcode(op)
@@ -1566,6 +1579,7 @@ def test_pure_context_opcodes(
         pytest.param("identity", True, id="identity_precompile"),
         pytest.param("ecrecover", True, id="ecrecover_precompile"),
         pytest.param("p256verify", True, id="p256verify_precompile"),
+        pytest.param("bls12_g1add", True, id="failing_precompile"),
         pytest.param(
             "contract", False, id="contract", marks=pytest.mark.exception_test
         ),
@@ -1606,6 +1620,10 @@ def test_pure_context_staticcall(
             address = Address(0x01)
         case "p256verify":
             address = Address(0x100)
+        case "bls12_g1add":
+            # `BLS12_G1ADD` rejects the call's empty input, so the call
+            # fails.
+            address = Address(0x0B)
         case "contract":
             address = pre.deploy_contract(code=Op.STOP)
         case "empty_account":
@@ -1914,21 +1932,41 @@ def test_default_code_claim(
 
 
 @pytest.mark.exception_test
+@pytest.mark.parametrize(
+    "claim_in_frame_data",
+    [
+        pytest.param(False, id="no_claim"),
+        pytest.param(True, id="claim_in_default_frame_data"),
+    ],
+)
 def test_default_code_without_proofs(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    claim_in_frame_data: bool,
 ) -> None:
     """
     Refuse to approve through the default code when the transaction has
-    no proof frame.
+    no proof frame, even when a frame of another mode targets the
+    secp256k1 verifier with the sender's claim as its data.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
+    frames = [Frame.verify(), Frame.sender(target=target)]
+    if claim_in_frame_data:
+        # The sender's proof frame in all but its mode: it proves
+        # nothing.
+        frames.insert(
+            0,
+            Frame.default(
+                target=Spec.SECP256K1_VERIFIER,
+                data=Hash(sender, left_padding=True) + bytes(32),
+            ),
+        )
     tx = Transaction(
         sender=sender,
         prove_sender=False,
-        frames=[Frame.verify(), Frame.sender(target=target)],
+        frames=frames,
         error=INVALID_EXECUTION,
     )
     expect_outcome(state_test, pre, fork, sender, target, tx, False)
