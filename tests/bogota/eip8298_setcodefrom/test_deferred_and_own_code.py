@@ -30,12 +30,14 @@ from execution_testing import (
     StateTestFiller,
     Storage,
     Transaction,
+    TransactionReceipt,
     compute_create_address,
 )
 
 from ...prague.eip7702_set_code_tx.spec import Spec as Spec7702
 from .helpers import (
     MARKER_A,
+    MARKER_B,
     MARKER_SLOT,
     RESULT_SLOT,
     SENTINEL,
@@ -145,42 +147,53 @@ def test_mid_call_and_sibling_codehash_spoof_blocked(
     ],
 )
 def test_regular_code_delegatecall_hijack_halts(
-    blockchain_test: BlockchainTestFiller,
+    state_test: StateTestFiller,
     pre: Alloc,
+    fork: Fork,
     call_opcode: Op,
 ) -> None:
     """
-    Verify a contract holding regular deployed code halts if a module or
-    library invoked via DELEGATECALL or CALLCODE executes SETCODEFROM, and
-    that the source is never accessed or added to the BAL.
+    Verify a contract holding regular deployed code halts exceptionally
+    (burning all forwarded gas) if a module or library invoked via DELEGATECALL
+    or CALLCODE executes SETCODEFROM, and that the source is never accessed or
+    added to the BAL.
     """
     evil_template = pre.deploy_contract(SSTORE_MARKER_A)
     evil_module = pre.deploy_contract(
         Op.POP(Op.SETCODEFROM(evil_template)) + Op.STOP
     )
+    call_gas = 100_000
+    call_code = call_opcode(
+        address=evil_module,
+        gas=call_gas,
+        address_warm=False,
+        inner_call_cost=call_gas,
+    )
+    measured_call = Op.TSTORE(0, call_code)
     safe_code = (
-        Op.SSTORE(0, call_opcode(address=evil_module, gas=100_000)) + Op.STOP
+        CodeGasMeasure(code=measured_call, sstore_key=1)
+        + Op.SSTORE(0, Op.TLOAD(0))
+        + Op.STOP
     )
     safe_proxy = pre.deploy_contract(safe_code, storage={0: SENTINEL})
     sender = pre.fund_eoa()
-    tx = Transaction(sender=sender, to=safe_proxy, gas_limit=300_000)
+    tx = Transaction(sender=sender, to=safe_proxy)
 
-    blockchain_test(
+    state_test(
         pre=pre,
-        blocks=[
-            Block(
-                txs=[tx],
-                expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations={
-                        safe_proxy: BalAccountExpectation(code_changes=[]),
-                        evil_template: None,
-                    }
-                ),
-            )
-        ],
         post={
-            safe_proxy: Account(code=safe_code, storage={0: 0}),
+            safe_proxy: Account(
+                code=safe_code,
+                storage={0: 0, 1: measured_call.gas_cost(fork)},
+            ),
         },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                safe_proxy: BalAccountExpectation(code_changes=[]),
+                evil_template: None,
+            }
+        ),
     )
 
 
@@ -437,33 +450,52 @@ def test_nested_revert_pending_hash(
 
 
 def test_repeated_adoption_gas_and_self_restore_bal(
-    blockchain_test: BlockchainTestFiller,
+    state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
 ) -> None:
     """
     Verify:
-    1. First SETCODEFROM(B) charges cold write (12,200).
+    1. First SETCODEFROM(B) charges a cold source plus `ACCOUNT_WRITE`.
     2. Second SETCODEFROM(B) in the same frame compares against pending H_B
-       and charges warm unchanged (300, no ACCOUNT_WRITE).
+       and charges a warm source without `ACCOUNT_WRITE`.
     3. Third SETCODEFROM(self) compares H_self against pending H_B, charges
-       warm write (9,300), replaces pending with H_self, and on frame exit
-       writes nothing -> BAL records NO code change.
+       a warm source plus `ACCOUNT_WRITE` with no gas refund, replaces pending
+       with H_self, and on frame exit writes nothing -> BAL records NO code
+       change.
     """
     template_b = pre.deploy_contract(SSTORE_MARKER_A)
+    adopt_b_cold = Op.SETCODEFROM(
+        template_b,
+        address_warm=False,
+        source_valid=True,
+        code_changed=True,
+    )
+    adopt_b_warm = Op.SETCODEFROM(
+        template_b,
+        address_warm=True,
+        source_valid=True,
+        code_changed=False,
+    )
+    restore_self = Op.SETCODEFROM(
+        Op.ADDRESS,
+        address_warm=True,
+        source_valid=True,
+        code_changed=True,
+    )
     code = (
         CodeGasMeasure(
-            code=Op.SETCODEFROM(template_b),
+            code=adopt_b_cold,
             extra_stack_items=1,
             sstore_key=0,
         )
         + CodeGasMeasure(
-            code=Op.SETCODEFROM(template_b),
+            code=adopt_b_warm,
             extra_stack_items=1,
             sstore_key=1,
         )
         + CodeGasMeasure(
-            code=Op.SETCODEFROM(Op.ADDRESS),
+            code=restore_self,
             extra_stack_items=1,
             sstore_key=2,
         )
@@ -471,48 +503,42 @@ def test_repeated_adoption_gas_and_self_restore_bal(
     )
     adopter = pre.deploy_contract(code)
     sender = pre.fund_eoa()
-    tx = Transaction(sender=sender, to=adopter, gas_limit=2_000_000)
+    expected_tx_gas = (
+        fork.transaction_intrinsic_cost_calculator()(
+            return_cost_deducted_prior_execution=True,
+        )
+        + fork.transaction_top_frame_execution_gas()
+        + fork.transaction_top_frame_state_gas()
+        + code.gas_cost(fork)
+    )
+    floor = fork.transaction_data_floor_cost_calculator()(data=b"")
+    assert floor < expected_tx_gas, "the calldata floor must not bind"
+    tx = Transaction(
+        sender=sender,
+        to=adopter,
+        expected_receipt=TransactionReceipt(
+            cumulative_gas_used=expected_tx_gas
+        ),
+    )
 
-    expected_cold_write = Op.SETCODEFROM(
-        template_b,
-        address_warm=False,
-        source_valid=True,
-        code_changed=True,
-    ).gas_cost(fork)
-    expected_warm_unchanged = Op.SETCODEFROM(
-        template_b,
-        address_warm=True,
-        source_valid=True,
-        code_changed=False,
-    ).gas_cost(fork)
-    expected_warm_restore = Op.ADDRESS.gas_cost(fork) + Op.SETCODEFROM(
-        address_warm=True,
-        source_valid=True,
-        code_changed=True,
-    ).gas_cost(fork)
-
-    blockchain_test(
+    state_test(
         pre=pre,
-        blocks=[
-            Block(
-                txs=[tx],
-                expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations={
-                        adopter: BalAccountExpectation(code_changes=[]),
-                    }
-                ),
-            )
-        ],
         post={
             adopter: Account(
                 code=code,
                 storage={
-                    0: expected_cold_write,
-                    1: expected_warm_unchanged,
-                    2: expected_warm_restore,
+                    0: adopt_b_cold.gas_cost(fork),
+                    1: adopt_b_warm.gas_cost(fork),
+                    2: restore_self.gas_cost(fork),
                 },
             )
         },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                adopter: BalAccountExpectation(code_changes=[]),
+            }
+        ),
     )
 
 
@@ -765,23 +791,34 @@ def test_eip7702_delegate_own_code_check(
 )
 @pytest.mark.with_all_create_opcodes
 def test_initcode_delegated_helper_halts(
-    blockchain_test: BlockchainTestFiller,
+    state_test: StateTestFiller,
     pre: Alloc,
+    fork: Fork,
     create_opcode: Op,
     call_opcode: Op,
 ) -> None:
     """
     Verify initcode invoking a helper via DELEGATECALL or CALLCODE halts
-    exceptionally before reading source (source omitted from BAL), so the
-    constructor deploys its returned runtime bytecode normally.
+    exceptionally (burning all forwarded gas) before reading source (source
+    omitted from BAL), so the constructor deploys its returned runtime
+    bytecode normally.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
     helper = pre.deploy_contract(
         Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(template)) + Op.STOP
     )
+    call_gas = 100_000
+    call_code = call_opcode(
+        gas=call_gas,
+        address=helper,
+        address_warm=False,
+        inner_call_cost=call_gas,
+    )
+    measured_call = Op.TSTORE(0, call_code)
     initcode = Initcode(
         initcode_prefix=(
-            Op.SSTORE(2, call_opcode(gas=100_000, address=helper))
+            CodeGasMeasure(code=measured_call, sstore_key=3)
+            + Op.SSTORE(2, Op.TLOAD(0))
             + Op.SSTORE(1, Op.EXTCODEHASH(Op.ADDRESS))
         ),
         deploy_code=SSTORE_MARKER_B,
@@ -801,23 +838,23 @@ def test_initcode_delegated_helper_halts(
         opcode=create_opcode,
     )
     tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
-    blockchain_test(
+    state_test(
         pre=pre,
-        blocks=[
-            Block(
-                txs=[tx],
-                expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations={template: None}
-                ),
-            )
-        ],
         post={
             factory: Account(storage={0: created, 1: 0}),
             created: Account(
                 code=SSTORE_MARKER_B,
-                storage={1: Bytecode().keccak256(), 2: 0},
+                storage={
+                    1: Bytecode().keccak256(),
+                    2: 0,
+                    3: measured_call.gas_cost(fork),
+                },
             ),
         },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={template: None}
+        ),
     )
 
 
@@ -1146,4 +1183,98 @@ def test_regular_code_delegatecall_into_delegated_eoa(
             )
         ],
         post={r_contract: r_post, **extra_post},
+    )
+
+
+@pytest.mark.parametrize(
+    "child_adopts",
+    [
+        pytest.param(False, id="child-returns-code"),
+        pytest.param(True, id="child-adopts"),
+    ],
+)
+@pytest.mark.with_all_create_opcodes
+def test_creator_pending_hash_isolated_from_create(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    create_opcode: Op,
+    child_adopts: bool,
+) -> None:
+    """
+    Verify a factory holding a pending SETCODEFROM code hash does not affect
+    a subsequent CREATE or CREATE2, and that completing the creation does not
+    commit the factory's pending hash early:
+    - When the child returns bytecode without adopting, creation succeeds
+      rather than halting on the factory's pending hash.
+    - When the child adopts in its initcode, only the child's pending hash is
+      committed on creation completion; the factory still observes its own
+      original code hash until the transaction ends.
+    """
+    factory_template = pre.deploy_contract(SSTORE_MARKER_A)
+    child_template = pre.deploy_contract(SSTORE_MARKER_B)
+    if child_adopts:
+        initcode: Bytecode = (
+            Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(child_template)) + Op.STOP
+        )
+        child_bal_code_changes = adoption(1, SSTORE_MARKER_B)
+        child_storage = {RESULT_SLOT: 1, MARKER_SLOT: MARKER_B}
+    else:
+        initcode = Initcode(deploy_code=SSTORE_MARKER_B)
+        child_bal_code_changes = [
+            BalCodeChange(block_access_index=1, new_code=SSTORE_MARKER_B)
+        ]
+        child_storage = {MARKER_SLOT: MARKER_B}
+
+    factory_code = (
+        Op.SSTORE(0, Op.SETCODEFROM(factory_template))
+        + Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.MSTORE(0, create_opcode(offset=0, size=Op.CALLDATASIZE))
+        + Op.SSTORE(1, Op.MLOAD(0))
+        + Op.SSTORE(2, Op.EXTCODEHASH(Op.ADDRESS))
+        + Op.SSTORE(3, Op.CALL(address=Op.MLOAD(0)))
+        + Op.STOP
+    )
+    factory = pre.deploy_contract(
+        factory_code,
+        storage={0: SENTINEL, 1: SENTINEL, 2: SENTINEL, 3: SENTINEL},
+    )
+    child = compute_create_address(
+        address=factory,
+        nonce=1,
+        salt=0,
+        initcode=initcode,
+        opcode=create_opcode,
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
+
+    state_test(
+        pre=pre,
+        post={
+            factory: Account(
+                code=SSTORE_MARKER_A,
+                nonce=2,
+                storage={
+                    0: 1,
+                    1: child,
+                    2: factory_code.keccak256(),
+                    3: 1,
+                },
+            ),
+            child: Account(
+                code=SSTORE_MARKER_B,
+                nonce=1,
+                storage=child_storage,
+            ),
+        },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                factory: BalAccountExpectation(
+                    code_changes=adoption(1, SSTORE_MARKER_A),
+                ),
+                child: BalAccountExpectation(
+                    code_changes=child_bal_code_changes,
+                ),
+            }
+        ),
     )

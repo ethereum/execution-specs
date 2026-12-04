@@ -177,6 +177,7 @@ def test_atomic_batch(
             Frame.verify(),
             Frame.sender(flags=frame1_flags),
             Frame.sender(),
+            Frame.default(target=pre.deploy_contract(Op.STOP)),
         ],
     )
 

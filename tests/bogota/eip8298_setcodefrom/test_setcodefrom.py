@@ -1150,83 +1150,96 @@ def test_revert_restores_same_tx_delegation(
     )
 
 
-@pytest.mark.parametrize("created_same_tx", [True, False])
 def test_created_adopter_selfdestructed(
-    blockchain_test: BlockchainTestFiller,
+    state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    created_same_tx: bool,
 ) -> None:
     """
-    Verify an adopter running adopted `SELFDESTRUCT` code is deleted only
-    when it was created in the same tx (adopting during initcode so the
-    code is installed when creation completes), and never under EIP-4758,
-    which only sweeps the balance.
+    Verify an adopter created in the same tx that runs adopted `SELFDESTRUCT`
+    code (adopting during initcode so the code is installed when creation
+    completes) is deleted under EIP-6780, and never under EIP-4758, which
+    only sweeps the balance.
+    """
+    source_code = Op.SELFDESTRUCT(Op.ORIGIN)
+    source = pre.deploy_contract(source_code)
+    initcode = Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(source)) + Op.STOP
+    factory = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.MSTORE(32, Op.CREATE2(0, 0, Op.CALLDATASIZE, 0))
+        + Op.POP(call_with(Op.MLOAD(32)))
+        + Op.STOP
+    )
+    adopter = compute_create_address(
+        address=factory, salt=0, initcode=initcode, opcode=Op.CREATE2
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
+    post: dict[Address, Account | None]
+    if fork.is_eip_enabled(4758):
+        post = {
+            adopter: Account(
+                code=source_code, nonce=1, storage={RESULT_SLOT: 1}
+            ),
+        }
+        adopter_bal = BalAccountExpectation(
+            nonce_changes=[BalNonceChange(block_access_index=1, post_nonce=1)],
+            code_changes=adoption(1, source_code),
+        )
+    else:
+        post = {adopter: Account.NONEXISTENT}
+        # EIP-7928: a deleted account keeps no nonce or code changes,
+        # and its written slots become reads.
+        adopter_bal = BalAccountExpectation(
+            nonce_changes=[],
+            code_changes=[],
+            storage_changes=[],
+            storage_reads=[RESULT_SLOT],
+            balance_changes=[],
+        )
+    state_test(
+        pre=pre,
+        post=post,
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={adopter: adopter_bal}
+        ),
+    )
+
+
+def test_preexisting_adopter_selfdestructed(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Verify a pre-existing adopter that adopts `SELFDESTRUCT` in tx 1 and runs
+    it in tx 2 sweeps its balance without deleting the account.
     """
     source_code = Op.SELFDESTRUCT(Op.ORIGIN)
     source = pre.deploy_contract(source_code)
     sender = pre.fund_eoa()
-    post: dict[Address, Account | None]
-    if created_same_tx:
-        initcode = Op.SSTORE(RESULT_SLOT, Op.SETCODEFROM(source)) + Op.STOP
-        factory = pre.deploy_contract(
-            Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
-            + Op.MSTORE(32, Op.CREATE2(0, 0, Op.CALLDATASIZE, 0))
-            + Op.POP(call_with(Op.MLOAD(32)))
-            + Op.STOP
-        )
-        adopter = compute_create_address(
-            address=factory, salt=0, initcode=initcode, opcode=Op.CREATE2
-        )
-        txs = [Transaction(sender=sender, to=factory, data=initcode)]
-        if fork.is_eip_enabled(4758):
-            post = {
-                adopter: Account(
-                    code=source_code, nonce=1, storage={RESULT_SLOT: 1}
-                ),
-            }
-            adopter_bal = BalAccountExpectation(
-                nonce_changes=[
-                    BalNonceChange(block_access_index=1, post_nonce=1)
-                ],
-                code_changes=adoption(1, source_code),
-            )
-        else:
-            post = {adopter: Account.NONEXISTENT}
-            # EIP-7928: a deleted account keeps no nonce or code changes,
-            # and its written slots become reads.
-            adopter_bal = BalAccountExpectation(
-                nonce_changes=[],
-                code_changes=[],
-                storage_changes=[],
-                storage_reads=[RESULT_SLOT],
-                balance_changes=[],
-            )
-    elif not created_same_tx:
-        adopter = pre.deploy_contract(
-            ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}, balance=1
-        )
-        txs = [
-            Transaction(sender=sender, to=adopter, data=word(source), nonce=0),
-            Transaction(sender=sender, to=adopter, nonce=1),
-        ]
-        post = {
-            adopter: Account(
-                code=source_code, storage={RESULT_SLOT: 1}, balance=0
-            ),
-        }
-        adopter_bal = BalAccountExpectation(
-            code_changes=adoption(1, source_code)
-        )
-    else:
-        raise ValueError(f"Unknown created_same_tx: {created_same_tx}")
+    adopter = pre.deploy_contract(
+        ADOPT_FROM_CALLDATA, storage={RESULT_SLOT: SENTINEL}, balance=1
+    )
+    txs = [
+        Transaction(sender=sender, to=adopter, data=word(source), nonce=0),
+        Transaction(sender=sender, to=adopter, nonce=1),
+    ]
+    post = {
+        adopter: Account(
+            code=source_code, storage={RESULT_SLOT: 1}, balance=0
+        ),
+    }
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
                 txs=txs,
                 expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations={adopter: adopter_bal}
+                    account_expectations={
+                        adopter: BalAccountExpectation(
+                            code_changes=adoption(1, source_code)
+                        )
+                    }
                 ),
             )
         ],
