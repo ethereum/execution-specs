@@ -2,6 +2,7 @@
 
 import math
 from abc import ABC, abstractmethod
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import (
     Any,
@@ -181,6 +182,7 @@ class BenchmarkTest(BaseTest):
     pre: Alloc = Field(default_factory=Alloc)
     post: Alloc = Field(default_factory=Alloc)
     tx: Transaction | None = None
+    frame_tx: Transaction | Callable[[], Transaction] | None = None
     setup_blocks: List[Block] = Field(default_factory=list)
     blocks: List[Block] | None = None
     env: Environment = Field(default_factory=Environment)
@@ -236,6 +238,7 @@ class BenchmarkTest(BaseTest):
                 ("code_generator", self.code_generator),
                 ("blocks", self.blocks),
                 ("tx", self.tx),
+                ("frame_tx", self.frame_tx),
             ]
             if val is not None
         ]
@@ -253,6 +256,9 @@ class BenchmarkTest(BaseTest):
 
         elif self.blocks is not None:
             blocks += self.blocks
+
+        elif self.frame_tx is not None:
+            blocks.append(self.generate_block(self.repeat_frame_transaction()))
 
         elif self.tx is not None:
             gas_limit = (
@@ -361,6 +367,52 @@ class BenchmarkTest(BaseTest):
             split_transactions.append(split_tx)
 
         return split_transactions
+
+    def repeat_frame_transaction(self) -> List[Transaction]:
+        """
+        Fill the benchmark gas with copies of `frame_tx`, calling it for
+        each copy when it is a callable. Each sender's copies take
+        consecutive nonces from the nonce its first copy carries.
+        """
+        fork = self.fork.fork_at(block_number=0, timestamp=0)
+        frame_tx = self.frame_tx
+        assert frame_tx is not None
+        sent: Counter[Address] = Counter()
+
+        def copy() -> Transaction:
+            template = frame_tx() if callable(frame_tx) else frame_tx
+            assert template.frames is not None, "not a frame transaction"
+            assert template.signatures is not None
+            assert template.sender is not None
+            sender = Address(template.sender)
+            nonce = template.nonce + sent[sender]
+            sent[sender] += 1
+            # Resolving sets fields on each frame and signing on each
+            # signature, so every copy needs its own.
+            return template.model_copy(
+                update={
+                    "nonce": HexNumber(nonce),
+                    "frames": [f.model_copy() for f in template.frames],
+                    "signatures": [
+                        sig.model_copy() for sig in template.signatures
+                    ],
+                }
+            ).resolve_frames(fork, pin_total_gas=False)
+
+        txs = [copy()]
+        count = (
+            self.gas_benchmark_value
+            // txs[0].frame_settlement(fork).block_gas_used()
+        )
+        if count == 0:
+            pytest.skip("a frame transaction exceeds the benchmark gas value")
+        txs += [copy() for _ in range(1, count)]
+        # The copies leave part of the benchmark gas unused, so expect
+        # what their payers are charged instead.
+        self.expected_benchmark_gas_used = sum(
+            tx.frame_settlement(fork).payer_gas_used() for tx in txs
+        )
+        return txs
 
     def generate_blocks_from_code_generator(self) -> List[Block]:
         """Generate blocks using the code generator."""
