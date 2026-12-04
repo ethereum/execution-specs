@@ -93,7 +93,7 @@ class FrameMode(IntEnum):
     DEFAULT = 0
     VERIFY = 1
     SENDER = 2
-    PROOF = 4
+    PROOF = 3
 
 
 class FrameFlag(IntFlag):

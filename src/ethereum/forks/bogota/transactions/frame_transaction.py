@@ -121,7 +121,7 @@ class FrameMode(UintEnum, boundary=STRICT):
     [s]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameTransaction.sender
     """  # noqa: E501
 
-    PROOF = Uint(4)
+    PROOF = Uint(3)
     """
     Prove a claim with the verifier at the frame's target.
 
