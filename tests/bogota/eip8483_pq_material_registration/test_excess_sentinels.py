@@ -26,6 +26,7 @@ from .helpers import (
     queue_storage,
     record_storage,
     seeded_records,
+    stale_count,
     with_both_registrations,
 )
 from .spec import Spec, ref_spec_8483
@@ -37,21 +38,6 @@ pytestmark = [
     pytest.mark.valid_from("Bogota"),
     pytest.mark.pre_alloc_mutable,
 ]
-
-
-def stale_count(request_class: type[FeeSystemContractRequest]) -> int:
-    """
-    Return a request count high enough that, if the system call kept it or
-    added it to the excess, the next block's fee would be above the minimum.
-
-    Added to either special value of the excess slot, the count wraps around
-    to one or two requests less, which the two extra requests make up for.
-    """
-    return (
-        request_class.target_per_block
-        + request_class.get_n_fee_increments(1)[0]
-        + 2
-    )
 
 
 @with_both_registrations

@@ -1,17 +1,21 @@
 """Helpers shared by the EIP-8483 tests."""
 
+from pathlib import Path
 from typing import Dict, List, Sequence, Tuple, Type
 
 import pytest
 from execution_testing import (
     Address,
     Alloc,
+    BlockAccessListExpectation,
     Bytecode,
+    FactoryDeployment,
     FeeSystemContractRequest,
     Op,
     PQBuilderRegistrationRequest,
     PQRegistrationRequest,
     Storage,
+    compute_create2_address,
 )
 
 PQRequestClass = (
@@ -27,6 +31,68 @@ with_both_registrations = pytest.mark.parametrize(
     ],
 )
 """Parametrize a test with the validator and the builder request classes."""
+
+SYS_ASM_CONTRACTS: Dict[Type[FeeSystemContractRequest], str] = {
+    PQRegistrationRequest: "pq_validator_registrations",
+    PQBuilderRegistrationRequest: "pq_builder_registrations",
+}
+"""The name of each predeploy's contract in sys-asm."""
+
+
+def factory_deployment_path(
+    request_class: Type[FeeSystemContractRequest],
+) -> Path:
+    """
+    Return the file with the EIP-7997 factory deployment of
+    `request_class`'s predeploy, which has the init code of sys-asm.
+    """
+    name = SYS_ASM_CONTRACTS[request_class]
+    return Path(__file__).parent / f"{name}_factory_deploy.json"
+
+
+def factory_deployment(
+    request_class: Type[FeeSystemContractRequest],
+) -> FactoryDeployment:
+    """
+    Load the EIP-7997 factory deployment of `request_class`'s predeploy.
+
+    The fork's address of a predeploy is provisional: it is the one that
+    this deployment gives, so it changes with the init code.
+    """
+    deployment = FactoryDeployment.model_validate_json(
+        factory_deployment_path(request_class).read_text()
+    )
+    assert request_class.system_contract_address == compute_create2_address(
+        deployment.factory, deployment.salt, deployment.initcode
+    ), "the fork's address is not the one of this init code"
+    return deployment
+
+
+def stale_count(request_class: Type[FeeSystemContractRequest]) -> int:
+    """
+    Return a request count high enough that, if the system call kept it or
+    added it to the excess, the next block's fee would be above the minimum.
+
+    Added to either special value of the excess slot, the count wraps around
+    to one or two requests less, which the two extra requests make up for.
+    """
+    return (
+        request_class.target_per_block
+        + request_class.get_n_fee_increments(1)[0]
+        + 2
+    )
+
+
+def without_code_access_list(predeploy: Address) -> BlockAccessListExpectation:
+    """
+    Return the block access list of a block whose system call finds no code
+    at `predeploy`. The transition tool reads that code outside the tracked
+    state, so it leaves the predeploy out of the list. Listing it keeps the
+    list from being a second defect of the block.
+    """
+    return BlockAccessListExpectation().modify(
+        lambda bal: bal.with_accounts([predeploy])
+    )
 
 
 def record_storage(

@@ -32,9 +32,10 @@ from .helpers import (
     queue_storage,
     record_storage,
     seeded_records,
+    stale_count,
     with_both_registrations,
 )
-from .spec import PROOFS_OF_POSSESSION, ref_spec_8483
+from .spec import PROOFS_OF_POSSESSION, Spec, ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
@@ -208,6 +209,54 @@ def test_bal_rejected_registration(
         ],
         # The reverted call returned the fee and wrote nothing.
         post={predeploy: Account(balance=0, storage={})},
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@with_both_registrations
+def test_bal_first_system_call(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: type[FeeSystemContractRequest],
+) -> None:
+    """
+    The first system call finds `EXCESS_PRE_FORK` in the excess slot and a
+    count that nothing reset, and its entry in the block access list has
+    both changing to zero.
+    """
+    predeploy = request_class.system_contract_address
+    pre.update_account(
+        predeploy,
+        storage={
+            request_class.excess_slot: Spec.EXCESS_PRE_FORK,
+            request_class.count_slot: stale_count(request_class),
+        },
+    )
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                header_verify=Header(requests_hash=Requests()),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            storage_reads=[
+                                request_class.queue_head_slot,
+                                request_class.queue_tail_slot,
+                            ],
+                            storage_changes=[
+                                slot_changes(
+                                    request_class.excess_slot, (1, 0)
+                                ),
+                                slot_changes(request_class.count_slot, (1, 0)),
+                            ],
+                        ),
+                    }
+                ),
+            ),
+        ],
+        post={predeploy: Account(storage={})},
     )
 
 
