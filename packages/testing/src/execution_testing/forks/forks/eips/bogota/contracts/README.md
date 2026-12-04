@@ -11,6 +11,11 @@ verifier of `src/common/leanxmss.eas` in its own code:
 | `pq_validator_registrations.bin` | Validator registrations | sys-asm `bytecode/pq_validator_registrations/main.hex` |
 | `pq_builder_registrations.bin` | Builder registrations | sys-asm `bytecode/pq_builder_registrations/main.hex` |
 
+Their init code, sys-asm `bytecode/<contract>/ctor.hex` at the same commit,
+is in the `<contract>_factory_deploy.json` files of
+`tests/bogota/eip8483_pq_material_registration/`, which deploy it through
+the EIP-7997 factory. Their salt is zero until the EIP chooses one.
+
 ## Proofs of possession
 
 The EIP-8483 registration contracts only queue a request with a proof of

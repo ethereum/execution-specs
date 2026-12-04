@@ -13,6 +13,7 @@ from execution_testing import (
     Alloc,
     Block,
     BlockchainTestFiller,
+    BlockException,
     EIPChecklist,
     FeeSystemContractRequest,
     Header,
@@ -24,7 +25,12 @@ from execution_testing import (
     TransitionFork,
 )
 
-from .helpers import deploy_fee_getter, record_storage
+from .helpers import (
+    deploy_fee_getter,
+    record_storage,
+    with_both_registrations,
+    without_code_access_list,
+)
 from .spec import Spec, ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
@@ -92,8 +98,11 @@ def test_registrations_during_fork(
     getters = {}
     getter_storage = {}
     for request_class in REQUEST_CLASSES:
+        # The fork block's transactions run before its system call, so the
+        # fee is still the fixed one there.
         for when, fee in (
             ("pre_fork", Spec.PRE_FORK_FEE),
+            ("fork_block", Spec.PRE_FORK_FEE),
             ("post_fork", request_class.get_fee(0)),
         ):
             getter, storage = deploy_fee_getter(
@@ -122,7 +131,8 @@ def test_registrations_during_fork(
         ),
         Block(
             timestamp=fork.at_timestamp,
-            txs=registration_transactions(2),
+            txs=getter_transactions("fork_block")
+            + registration_transactions(2),
             header_verify=Header(
                 requests_hash=Requests(
                     *(
@@ -168,3 +178,51 @@ def test_registrations_during_fork(
         )
 
     blockchain_test(pre=pre, blocks=blocks, post=post)
+
+
+@pytest.mark.valid_at_transition_to("Bogota")
+@pytest.mark.pre_alloc_mutable
+@pytest.mark.exception_test
+@pytest.mark.parametrize(
+    "has_balance",
+    [
+        pytest.param(False, id="no_account"),
+        pytest.param(True, id="balance_without_code"),
+    ],
+)
+@with_both_registrations
+def test_predeploy_without_code_at_fork(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: TransitionFork,
+    request_class: type[FeeSystemContractRequest],
+    has_balance: bool,
+) -> None:
+    """
+    A block before the fork is valid without code at a registration
+    predeploy, and the first block of the fork is invalid.
+    """
+    predeploy = request_class.system_contract_address
+    if has_balance:
+        pre[predeploy] = Account(balance=1)
+    else:
+        del pre[predeploy]
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                timestamp=fork.at_timestamp - 1,
+                header_verify=Header(requests_hash=Requests()),
+            ),
+            Block(
+                timestamp=fork.at_timestamp,
+                exception=BlockException.SYSTEM_CONTRACT_EMPTY,
+                expected_block_access_list=without_code_access_list(predeploy),
+            ),
+        ],
+        post={},
+        # Every block of the fork calls the predeploy, so no block can
+        # follow this one.
+        sync_block=False,
+    )
