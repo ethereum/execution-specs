@@ -3,21 +3,19 @@ Tests for ecrecover inside the frames of an
 [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) frame transaction under
 [EIP-8151: Account Code Restricted ecRecover](https://eips.ethereum.org/EIPS/eip-8151).
 
-The protocol validates a secp256k1 signature entry without looking at the
-signer's code, while ecrecover in a frame withholds a signer whose code is
-not a delegation designation. The sender starts the transaction warm, and a
-signature entry leaves its signer cold.
+The secp256k1 protocol verifier evaluates a proof frame without looking at
+the signer's code, while ecrecover in a frame withholds a signer whose code
+is not a delegation designation. The sender starts the transaction warm,
+and a proof frame leaves its signer cold.
 """
 
 import pytest
 from execution_testing import (
-    EOA,
     Account,
     Alloc,
     Conditional,
     Fork,
     Frame,
-    FrameSignature,
     Op,
     StateTestFiller,
     Storage,
@@ -45,11 +43,6 @@ APPROVE_ALL = Op.APPROVE(0, 0, Spec8141.APPROVE_EXECUTION_AND_PAYMENT)
 """Code of a sender that approves the transaction unconditionally."""
 
 
-def sender_entry(sender: EOA) -> FrameSignature:
-    """Return the sender's secp256k1 entry over the canonical hash."""
-    return FrameSignature(scheme=Spec8141.SCHEME_SECP256K1, signer=sender)
-
-
 @pytest.mark.parametrize(
     "sender_has_code",
     [
@@ -57,13 +50,13 @@ def sender_entry(sender: EOA) -> FrameSignature:
         pytest.param(True, id="contract", marks=pytest.mark.pre_alloc_mutable),
     ],
 )
-def test_signature_entry_ignores_signer_code(
+def test_proof_frame_ignores_signer_code(
     state_test: StateTestFiller,
     pre: Alloc,
     sender_has_code: bool,
 ) -> None:
     """
-    Test that the protocol accepts the sender's secp256k1 signature entry
+    Test that the protocol accepts the sender's secp256k1 proof frame
     whatever the sender's code, while ecrecover of the same key in a later
     frame withholds a sender whose code is not a delegation designation.
     """
@@ -88,10 +81,10 @@ def test_signature_entry_ignores_signer_code(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
             Frame.verify(),
             Frame.default(target=probe, data=signed_input(sender)),
         ],
-        signatures=[sender_entry(sender)],
     )
 
     # The probe's storage shows the transaction was included.
@@ -109,7 +102,7 @@ def test_signature_entry_ignores_signer_code(
     "signer_is_sender",
     [
         pytest.param(True, id="sender"),
-        pytest.param(False, id="signature-entry-signer"),
+        pytest.param(False, id="proof-frame-signer"),
     ],
 )
 def test_frame_signer_warmth(
@@ -122,12 +115,12 @@ def test_frame_signer_warmth(
 ) -> None:
     """
     Test that ecrecover in a frame prices the transaction sender's code
-    check warm, and a second signature entry's signer cold, even though
-    the protocol recovered that signer while validating the entry.
+    check warm, and a second proof frame's signer cold, even though the
+    protocol recovered that signer while evaluating the proof frame.
     """
     sender = pre.fund_eoa()
-    entry_signer = pre.fund_eoa()
-    signer = sender if signer_is_sender else entry_signer
+    proof_signer = pre.fund_eoa()
+    signer = sender if signer_is_sender else proof_signer
 
     storage = Storage()
     probe = pre.deploy_contract(
@@ -149,14 +142,10 @@ def test_frame_signer_warmth(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(proof_signer),
             Frame.default(target=probe, data=signed_input(signer)),
             Frame.verify(),
-        ],
-        signatures=[
-            sender_entry(sender),
-            FrameSignature(
-                scheme=Spec8141.SCHEME_SECP256K1, signer=entry_signer
-            ),
         ],
     )
 
