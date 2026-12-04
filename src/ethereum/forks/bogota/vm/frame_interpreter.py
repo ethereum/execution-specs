@@ -542,7 +542,6 @@ def verify_claim(
         return_data=b"",
         # Accrued Effects
         logs=(),
-        accounts_to_delete=set(),
         accessed_addresses=accessed_addresses,
         accessed_storage_keys=accessed_storage_keys,
         # Outcome
