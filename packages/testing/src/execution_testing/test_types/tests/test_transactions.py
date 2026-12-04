@@ -10,9 +10,14 @@ from ethereum.forks.bogota.transactions import (
     get_transaction_hash,
 )
 from ethereum.forks.bogota.transactions.frame_transaction import (
+    FrameMode as SpecFrameMode,
+)
+from ethereum.forks.bogota.transactions.frame_transaction import (
     FrameTransaction,
+    calculate_frame_transaction_intrinsic_cost,
     compute_frame_signature_hash,
 )
+from ethereum_types.bytes import Bytes0
 from pydantic import ValidationError
 from spec256k1 import PublicKey
 
@@ -1185,14 +1190,16 @@ EIP_HASH_VECTORS = json.loads(
         Path(__file__).resolve().parents[6]
         / "tests"
         / "bogota"
-        / "eip8141_frame_transactions"
+        / "eip8250_keyed_nonces"
         / "transaction_hash_vectors.json"
     ).read_text()
 )
 """
-The transaction hash vectors of EIP-8141: the copy of the EIP's
-`assets/eip-8141/transaction-hash-vectors.json` kept with the EIP's tests,
-which read the same file.
+The transaction hash vectors of EIP-8250: the copy of the EIP's
+`assets/eip-8250/transaction-hash-vectors.json` kept with the EIP's tests,
+which read the same file. EIP-8250 extends the EIP-8141 frame
+transaction envelope with `nonce_keys`, superseding the unkeyed EIP-8141
+vectors on Bogota.
 """
 
 
@@ -1202,13 +1209,74 @@ which read the same file.
 def test_frame_tx_hash_eip_vectors(vector: Dict[str, Any]) -> None:
     """
     The spec gives each of the EIP's example transactions the canonical
-    signature hash and the identifying hash that the EIP lists for it.
+    signature hash, witness digests, identifying hash and intrinsic gas
+    that the EIP and framework expect for it.
     """
     encoded = bytes(Bytes(vector["rawTransaction"]))
     tx = decode_transaction(encoded)
     assert isinstance(tx, FrameTransaction)
     assert compute_frame_signature_hash(tx) == Hash(vector["sigHash"])
+    proof_digests = [
+        Hash(keccak256(bytes(frame.data[64:])))
+        for frame in tx.frames
+        if frame.mode == SpecFrameMode.PROOF
+    ]
+    assert proof_digests == [Hash(digest) for digest in vector["proofDigests"]]
+    assert Hash(
+        keccak256(b"".join(bytes(digest) for digest in proof_digests))
+    ) == Hash(vector["witnessHash"])
     assert get_transaction_hash(encoded) == Hash(vector["txHash"])
+
+    # Verify spec and framework intrinsic gas and calldata floor agree.
+    spec_intrinsic = calculate_frame_transaction_intrinsic_cost(tx)
+    testing_frames = [
+        Frame(
+            mode=int(frame.mode),
+            flags=int(frame.flags),
+            target=None if isinstance(frame.to, Bytes0) else Address(frame.to),
+            gas_limit=int(frame.gas_limits.execution),
+            state_gas_limit=int(frame.gas_limits.state),
+            value=int(frame.value),
+            data=Bytes(frame.data),
+        )
+        for frame in tx.frames
+    ]
+    nonce_keys = [int(key) for key in tx.nonce_keys]
+    nonce_seq = int(tx.nonce_seq)
+    sender = Address(tx.sender)
+    assert int(spec_intrinsic.execution) == (
+        Bogota.frame_transaction_intrinsic_cost_calculator()(
+            frames=testing_frames,
+            sender=sender,
+            nonce_keys=nonce_keys,
+            nonce_seq=nonce_seq,
+            return_cost_deducted_prior_execution=True,
+        )
+    )
+    assert int(spec_intrinsic.calldata_floor) == (
+        Bogota.frame_transaction_data_floor_cost_calculator()(
+            frames=testing_frames,
+            sender=sender,
+            nonce_keys=nonce_keys,
+            nonce_seq=nonce_seq,
+        )
+    )
+
+
+def test_keyed_nonce_tx_does_not_mutate_eoa_nonce() -> None:
+    """
+    Constructing a keyed-nonce frame transaction without an explicit
+    `nonce` keeps `nonce == 0` and leaves the sender EOA's account nonce
+    counter untouched.
+    """
+    sender = EOA(key=SIGNING_KEY, nonce=5)
+    tx = Transaction(
+        sender=sender,
+        nonce_keys=[1],
+        frames=[Frame.verify()],
+    )
+    assert tx.nonce == 0
+    assert sender.nonce == 5
 
 
 @pytest.mark.parametrize(
