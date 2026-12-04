@@ -314,7 +314,8 @@ def test_account_deploys_itself(
     )
 
 
-def test_self_destructed_new_account_replays_its_transaction(
+@pytest.mark.exception_test
+def test_self_destructed_new_account_cannot_replay_its_transaction(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
@@ -323,10 +324,10 @@ def test_self_destructed_new_account_replays_its_transaction(
     Include one sponsored frame transaction in two blocks: it deploys
     its sender, and the sender then self-destructs.
 
-    The sender is created in the transaction, so `SELFDESTRUCT` deletes
-    it and its nonce returns to zero. Nothing else binds the transaction
-    to one inclusion: the proofs and the sponsor's approval hold again,
-    so the same transaction is valid in the next block.
+    Under EIP-4758 `SELFDESTRUCT` no longer deletes an account, not even
+    one created in the same transaction, so the sender keeps its nonce.
+    The proofs and the sponsor's approval would hold again, but the
+    nonce does not: the second inclusion is rejected.
     """
     owner = make_owner("secp256k1", pre, 1)
     beneficiary = pre.fund_eoa(amount=1)
@@ -350,31 +351,38 @@ def test_self_destructed_new_account_replays_its_transaction(
     )
     payer = pre.fund_eoa()
 
-    tx = Transaction(
-        sender=sender,
-        nonce=0,
-        frames=[
-            owner.proof(),
-            Frame.proof(payer),
-            Frame.default(
-                target=factory,
-                data=bytes(SALT) + bytes(initcode),
-                **DEPLOY_GAS,
-            ),
-            Frame.verify(flags=Spec.APPROVE_EXECUTION),
-            Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
-            Frame.sender(target=counter),
-            Frame.sender(target=sender, data=b"\x01"),
-        ],
-    )
+    def inclusion(error: TransactionException | None = None) -> Transaction:
+        return Transaction(
+            sender=sender,
+            nonce=0,
+            frames=[
+                owner.proof(),
+                Frame.proof(payer),
+                Frame.default(
+                    target=factory,
+                    data=bytes(SALT) + bytes(initcode),
+                    **DEPLOY_GAS,
+                ),
+                Frame.verify(flags=Spec.APPROVE_EXECUTION),
+                Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
+                Frame.sender(target=counter),
+                Frame.sender(target=sender, data=b"\x01"),
+            ],
+            error=error,
+        )
 
+    replay_error = TransactionException.NONCE_MISMATCH_TOO_LOW
     blockchain_test(
         pre=pre,
-        blocks=[Block(txs=[tx]), Block(txs=[tx])],
+        blocks=[
+            Block(txs=[inclusion()]),
+            Block(txs=[inclusion(replay_error)], exception=replay_error),
+        ],
         post={
-            sender: Account.NONEXISTENT,
-            # Each inclusion counts once.
-            counter: Account(storage={SLOT_EXECUTED: 2}),
+            # The deployment and the transaction each advance the nonce.
+            sender: Account(code=code, nonce=2),
+            # Only the first inclusion ran.
+            counter: Account(storage={SLOT_EXECUTED: 1}),
         },
     )
 
