@@ -16,6 +16,7 @@ from execution_testing import (
     BlockException,
     Bytecode,
     Bytes,
+    CodeGasMeasure,
     Conditional,
     EIPChecklist,
     Fork,
@@ -507,7 +508,12 @@ def test_initcode_return_data_halts(
     unused gas.
     """
     template = pre.deploy_contract(SSTORE_MARKER_A)
-    adopt = Op.SSTORE(0, Op.SETCODEFROM(template))
+    adopt = Op.SSTORE(
+        0,
+        Op.SETCODEFROM(
+            template, address_warm=False, source_valid=True, code_changed=True
+        ),
+    )
     initcode: Bytecode
     if payload == "one_byte":
         initcode = adopt + Op.RETURN(0, 1)
@@ -522,7 +528,7 @@ def test_initcode_return_data_halts(
     elif payload == "adopted_template_bytes":
         initcode = Initcode(initcode_prefix=adopt, deploy_code=SSTORE_MARKER_A)
     elif payload == "revert_control":
-        initcode = adopt + Op.REVERT(0, 1)
+        initcode = adopt + Op.REVERT(0, 1, new_memory_size=1)
     else:
         raise ValueError(f"unexpected payload: {payload}")
 
@@ -541,21 +547,48 @@ def test_initcode_return_data_halts(
     elif creation_path in ("create", "create2"):
         create_opcode = Op.CREATE if creation_path == "create" else Op.CREATE2
         is_revert = payload == "revert_control"
-        # Relies on the implicit test max gas limit being far larger than the
-        # initcode execution cost: an exceptional halt consumes all forwarded
-        # (63/64) gas, leaving < gas_before // 32 (slot 2 == 1), whereas a
-        # REVERT returns unused gas (slot 2 == 0 in the revert_control case).
-        factory = pre.deploy_contract(
-            Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
-            + Op.TSTORE(0, Op.GAS)
-            + Op.TSTORE(1, create_opcode(offset=0, size=Op.CALLDATASIZE))
-            + Op.TSTORE(2, Op.GAS)
-            + Op.SSTORE(0, Op.TLOAD(1))
-            + Op.SSTORE(1, Op.RETURNDATASIZE)
-            + Op.SSTORE(2, Op.LT(Op.TLOAD(2), Op.DIV(Op.TLOAD(0), 32)))
-            + Op.STOP,
-            storage={0: SENTINEL, 1: SENTINEL, 2: SENTINEL},
+        initcode_size = len(initcode)
+        copy_initcode = Op.CALLDATACOPY(
+            0,
+            0,
+            Op.CALLDATASIZE,
+            data_size=initcode_size,
+            new_memory_size=initcode_size,
         )
+        create_code = copy_initcode + create_opcode(
+            offset=0,
+            size=Op.CALLDATASIZE,
+            init_code_size=initcode_size,
+            old_memory_size=initcode_size,
+            new_memory_size=initcode_size,
+            # The creation address is pre-funded, so the account exists
+            # and no new-account state gas is charged.
+            account_new=False,
+        )
+        # The factory returns its results instead of storing them, so that
+        # the measured call charges no state gas, whose source (`gas_left`
+        # or the reservoir) differs between transaction types.
+        factory_code = (
+            Op.MSTORE(
+                0,
+                create_code,
+                old_memory_size=initcode_size,
+                new_memory_size=max(initcode_size, 32),
+            )
+            + Op.MSTORE(
+                32,
+                Op.RETURNDATASIZE,
+                old_memory_size=max(initcode_size, 32),
+                new_memory_size=max(initcode_size, 64),
+            )
+            + Op.RETURN(
+                0,
+                64,
+                old_memory_size=max(initcode_size, 64),
+                new_memory_size=max(initcode_size, 64),
+            )
+        )
+        factory = pre.deploy_contract(factory_code)
         created = compute_create_address(
             address=factory,
             nonce=1,
@@ -563,17 +596,58 @@ def test_initcode_return_data_halts(
             initcode=initcode,
             opcode=create_opcode,
         )
-        tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
+        pre.fund_address(created, 1)
+        # The fixed gas of the call into the factory makes the gas left at
+        # the CREATE known: enough for the initcode to reach its last
+        # instruction, with a kept 64th (EIP-150) that pays for the factory
+        # code after the CREATE.
+        gas_after_create = factory_code.gas_cost(fork) - create_code.gas_cost(
+            fork
+        )
+        gas_at_create = 64 * (gas_after_create + initcode.gas_cost(fork))
+        factory_call_gas = create_code.gas_cost(fork) + gas_at_create
+        if is_revert:
+            # REVERT returns the child's unused gas and refills the state
+            # gas of its SSTORE.
+            child_gas_used = initcode.execution_cost(fork)
+        else:
+            # The halt burns all gas forwarded to the child: all but one
+            # 64th (EIP-150).
+            # TODO: use `fork.max_call_gas_forwarded(gas_at_create)` once
+            # the base branch includes it.
+            child_gas_used = gas_at_create - gas_at_create // 64
+        measured_call = Op.CALL(
+            gas=factory_call_gas,
+            address=factory,
+            args_size=Op.CALLDATASIZE,
+            address_warm=False,
+            old_memory_size=initcode_size,
+            new_memory_size=initcode_size,
+            inner_call_cost=factory_code.gas_cost(fork) + child_gas_used,
+        )
+        caller = pre.deploy_contract(
+            copy_initcode
+            + CodeGasMeasure(
+                code=measured_call, extra_stack_items=1, sstore_key=0
+            )
+            + Op.RETURNDATACOPY(0, 0, 64)
+            + Op.SSTORE(1, Op.MLOAD(0))
+            + Op.SSTORE(2, Op.MLOAD(32))
+            + Op.STOP,
+            storage={1: SENTINEL, 2: SENTINEL},
+        )
+        tx = Transaction(sender=pre.fund_eoa(), to=caller, data=initcode)
         post = {
-            factory: Account(
+            caller: Account(
                 storage={
-                    0: 0,
-                    1: 1 if is_revert else 0,
-                    2: 0 if is_revert else 1,
+                    0: measured_call.gas_cost(fork),
+                    1: 0,
+                    2: 1 if is_revert else 0,
                 },
-                nonce=2,
             ),
-            created: Account.NONEXISTENT,
+            factory: Account(nonce=2),
+            # The failed creation leaves the pre-funded account untouched.
+            created: Account(nonce=0, balance=1, code=b"", storage={}),
         }
     else:
         raise ValueError(f"unexpected creation_path: {creation_path}")
