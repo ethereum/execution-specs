@@ -48,6 +48,8 @@ from .requests import (
     BUILDER_EXIT_REQUEST_TYPE,
     CONSOLIDATION_REQUEST_TYPE,
     DEPOSIT_REQUEST_TYPE,
+    PQ_BUILDER_REGISTRATION_REQUEST_TYPE,
+    PQ_VALIDATOR_REGISTRATION_REQUEST_TYPE,
     WITHDRAWAL_REQUEST_TYPE,
     compute_requests_hash,
     parse_deposit_requests,
@@ -126,6 +128,32 @@ BUILDER_DEPOSIT_CONTRACT_ADDRESS = hex_to_address(
 BUILDER_EXIT_CONTRACT_ADDRESS = hex_to_address(
     "0x000064D678505AD48F8CCB093BC65613800E8282"
 )
+PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = hex_to_address(
+    "0xF9DEEA4E3482CDACF690D97A3E82C555B73BDDCC"
+)
+"""
+Address of the system contract that queues the post-quantum registration
+requests of validators, per [EIP-8483]. The EIP does not set the address
+yet, so this one is provisional. It is the address at which the [EIP-7997]
+factory deploys the contract's current initialization code, and it changes
+whenever that code does.
+
+[EIP-8483]: https://eips.ethereum.org/EIPS/eip-8483
+[EIP-7997]: https://eips.ethereum.org/EIPS/eip-7997
+"""
+PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = hex_to_address(
+    "0x17D2091847C9B8FCD5E91A7CC31AEED4D8E4C8F0"
+)
+"""
+Address of the system contract that queues the post-quantum registration
+requests of builders, per [EIP-8483]. The EIP does not set the address yet,
+so this one is provisional. It is the address at which the [EIP-7997]
+factory deploys the contract's current initialization code, and it changes
+whenever that code does.
+
+[EIP-8483]: https://eips.ethereum.org/EIPS/eip-8483
+[EIP-7997]: https://eips.ethereum.org/EIPS/eip-7997
+"""
 HISTORY_STORAGE_ADDRESS = hex_to_address(
     "0x0000F90827F1C53a10cb7A02335B175320002935"
 )
@@ -935,6 +963,34 @@ def process_general_purpose_requests(
         requests_from_execution.append(
             BUILDER_EXIT_REQUEST_TYPE
             + system_builder_exit_tx_output.return_data
+        )
+
+    system_pq_validator_registration_tx_output = (
+        process_checked_system_transaction(
+            block_env=block_env,
+            target_address=PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+            data=b"",
+        )
+    )
+
+    if len(system_pq_validator_registration_tx_output.return_data) > 0:
+        requests_from_execution.append(
+            PQ_VALIDATOR_REGISTRATION_REQUEST_TYPE
+            + system_pq_validator_registration_tx_output.return_data
+        )
+
+    system_pq_builder_registration_tx_output = (
+        process_checked_system_transaction(
+            block_env=block_env,
+            target_address=PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+            data=b"",
+        )
+    )
+
+    if len(system_pq_builder_registration_tx_output.return_data) > 0:
+        requests_from_execution.append(
+            PQ_BUILDER_REGISTRATION_REQUEST_TYPE
+            + system_pq_builder_registration_tx_output.return_data
         )
 
 
