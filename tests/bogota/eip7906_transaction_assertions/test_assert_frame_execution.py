@@ -346,7 +346,9 @@ def test_frameparam_reads_assert_mode(
     earlier frame and by the `ASSERT` frame itself.
     """
     sender = pre.fund_eoa()
-    assert_index = 2
+    # The sender's proof frame, the `VERIFY` frame and the body frame
+    # precede the `ASSERT` frame.
+    assert_index = 3
     mode = Op.FRAMEPARAM(assert_index, Spec8141.FRAMEPARAM_MODE)
     recorder = pre.deploy_contract(code=Op.SSTORE(SLOT_A, mode) + Op.STOP)
     assertion = pre.deploy_contract(

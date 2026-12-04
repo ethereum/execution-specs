@@ -491,12 +491,13 @@ def test_system_contract_call_phases(fork: Fork) -> None:
 
 def test_frame_mode_count() -> None:
     """
-    Count no frame modes before frame transactions, the three EIP-8141
-    modes, and EIP-7906's `ASSERT` on top of them.
+    Leave every frame mode undefined before frame transactions, and
+    the first one after EIP-8141's `PROOF` once EIP-7906's `ASSERT`
+    fills the value below it.
     """
     assert Osaka.frame_mode_count() == 0
     assert Amsterdam.frame_mode_count() == 0
-    assert Bogota.frame_mode_count() == 4
+    assert Bogota.frame_mode_count() == 5
 
 
 def test_tx_types() -> None:  # noqa: D103

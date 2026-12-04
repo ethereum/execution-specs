@@ -91,7 +91,10 @@ class EIP8141(BaseFork):
 
     @classmethod
     def frame_mode_count(cls) -> int:
-        """The `DEFAULT`, `VERIFY` and `SENDER` frame modes are introduced."""
+        """
+        The `DEFAULT`, `VERIFY` and `SENDER` frame modes are introduced
+        as 0 to 2 and `PROOF` as 4, so 3 is the first undefined mode.
+        """
         return 3
 
     @classmethod

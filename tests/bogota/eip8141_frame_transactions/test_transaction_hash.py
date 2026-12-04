@@ -20,6 +20,7 @@ from execution_testing import (
     Address,
     Alloc,
     Bytes,
+    Fork,
     Frame,
     Hash,
     Transaction,
@@ -118,12 +119,18 @@ def vector_transaction(name: str) -> Transaction:
 @pytest.mark.parametrize("name", VECTOR_PROOF_FRAMES)
 def test_transaction_hash_vectors(
     transaction_test: TransactionTestFiller,
+    fork: Fork,
     name: str,
 ) -> None:
     """
     Identify each transaction of the EIP's hash vectors by the hash the
     vector gives for it.
     """
+    if fork.is_eip_enabled(8250):
+        pytest.skip(
+            "the vectors encode a single nonce, which EIP-8250 replaces "
+            "with `nonce_keys` and `nonce_seq`"
+        )
     vector = HASH_VECTORS[name]
     tx = vector_transaction(name)
 

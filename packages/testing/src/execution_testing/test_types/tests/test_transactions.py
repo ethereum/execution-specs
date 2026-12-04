@@ -1,6 +1,7 @@
 """Test suite for transaction signing and serialization."""
 
 import json
+from dataclasses import fields
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
 
@@ -38,6 +39,7 @@ from execution_testing.vm import Op
 
 from .. import transaction_types
 from ..account_types import EOA, P256Signer
+from ..receipt_types import FrameReceipt, TransactionReceipt
 from ..transaction_types import (
     Frame,
     FrameFlag,
@@ -701,6 +703,49 @@ def test_frame_receipt_requires_resolution() -> None:
     assert receipt == tx.expected_receipt.frame_receipts[2]
 
 
+def test_expected_receipt_as_sent_adds_the_proof_receipt() -> None:
+    """
+    Frame receipts written by hand gain the receipt of the proof frame
+    the transaction added, and only then.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    written = [FrameReceipt(status=1, gas_used=7)]
+    tx = Transaction(
+        sender=sender,
+        frames=[Frame.verify()],
+        expected_receipt=TransactionReceipt(frame_receipts=written),
+    )
+    as_sent = tx.expected_receipt_as_sent()
+    assert tx.frames is not None and as_sent is not None
+    assert as_sent.frame_receipts == [tx.frames[0].receipt(Bogota), *written]
+    assert tx.with_signature_and_sender().expected_receipt_as_sent() == (
+        as_sent
+    )
+
+    assigned = Transaction(sender=sender, frames=[Frame.verify()])
+    assigned.expected_receipt = TransactionReceipt(frame_receipts=written)
+    assert assigned.expected_receipt_as_sent() == as_sent
+
+    for complete in (
+        Transaction(
+            sender=sender,
+            frames=[Frame.proof(sender), Frame.verify()],
+            expected_receipt=TransactionReceipt(frame_receipts=written * 2),
+        ),
+        Transaction(
+            sender=sender,
+            frames=[Frame.verify()],
+            prove_sender=False,
+            expected_receipt=TransactionReceipt(frame_receipts=written),
+        ),
+        Transaction(sender=sender, frames=[Frame.verify()]).resolve_frames(
+            Bogota
+        ),
+    ):
+        assert complete.expected_receipt is not None
+        assert complete.expected_receipt_as_sent() == complete.expected_receipt
+
+
 SIGNERS = [
     pytest.param(EOA(key=SIGNING_KEY), id="eoa"),
     pytest.param(P256Signer(1), id="p256"),
@@ -1196,6 +1241,13 @@ which read the same file.
 """
 
 
+@pytest.mark.skipif(
+    any(field.name == "nonce_keys" for field in fields(FrameTransaction)),
+    reason=(
+        "the vectors encode a single nonce, which EIP-8250 replaces with "
+        "`nonce_keys` and `nonce_seq`"
+    ),
+)
 @pytest.mark.parametrize(
     "vector", EIP_HASH_VECTORS, ids=lambda vector: vector["name"]
 )

@@ -41,6 +41,7 @@ from .helpers import (
     keyed_nonce_first_use,
     nonce_field_calldata,
     nonce_manager_with_slots,
+    proof_frames_gas,
     used_key_slots,
     verify_only_tx_gas_used,
 )
@@ -552,37 +553,34 @@ def test_nonce_fields_priced_as_calldata(
         nonce=nonce_seq,
     )
     tx.sign()
-    assert tx.frames is not None and tx.signatures is not None
+    assert tx.frames is not None
     intrinsic_calculator = fork.frame_transaction_intrinsic_cost_calculator()
     intrinsic = intrinsic_calculator(
         frames=tx.frames,
-        signatures=tx.signatures,
         nonce_keys=nonce_keys,
         nonce_seq=nonce_seq,
         return_cost_deducted_prior_execution=True,
     )
     execution_used = (
         intrinsic
+        + proof_frames_gas(tx)
         + fork.frame_entry_gas_calculator()(target_warm=True)
         + burner_gas
     )
     floor = fork.frame_transaction_data_floor_cost_calculator()(
         frames=tx.frames,
-        signatures=tx.signatures,
         nonce_keys=nonce_keys,
         nonce_seq=nonce_seq,
     )
     if nonce_keys and nonce_seq == Spec.MAX_NONCE_SEQ:
         sequential_intrinsic = intrinsic_calculator(
             frames=tx.frames,
-            signatures=tx.signatures,
             nonce_keys=nonce_keys,
             nonce_seq=1,
             return_cost_deducted_prior_execution=True,
         )
         sequential_floor = fork.frame_transaction_data_floor_cost_calculator()(
             frames=tx.frames,
-            signatures=tx.signatures,
             nonce_keys=nonce_keys,
             nonce_seq=1,
         )
@@ -636,17 +634,15 @@ def test_nonce_fields_in_calldata_floor(
             nonce=nonce_seq,
         )
         tx.sign()
-        assert tx.frames is not None and tx.signatures is not None
+        assert tx.frames is not None
         floor = fork.frame_transaction_data_floor_cost_calculator()(
             frames=tx.frames,
-            signatures=tx.signatures,
             nonce_keys=nonce_keys,
             nonce_seq=nonce_seq,
         )
         standard_gas_limit = (
             fork.frame_transaction_intrinsic_cost_calculator()(
                 frames=tx.frames,
-                signatures=tx.signatures,
                 nonce_keys=nonce_keys,
                 nonce_seq=nonce_seq,
                 return_cost_deducted_prior_execution=True,
@@ -736,13 +732,12 @@ def test_keyed_nonce_access_cost(
             nonce=nonce_seq,
         )
         tx.sign()
-        assert tx.frames is not None and tx.signatures is not None
+        assert tx.frames is not None
         # Price the transaction with the empty key set, which carries no
         # access cost, then swap in its own nonce fields and add the cost.
         intrinsic = (
             intrinsic_calculator(
                 frames=tx.frames,
-                signatures=tx.signatures,
                 nonce_keys=[],
                 nonce_seq=0,
                 return_cost_deducted_prior_execution=True,
@@ -754,7 +749,6 @@ def test_keyed_nonce_access_cost(
         floor = (
             floor_calculator(
                 frames=tx.frames,
-                signatures=tx.signatures,
                 nonce_keys=[],
                 nonce_seq=0,
             )
@@ -762,7 +756,10 @@ def test_keyed_nonce_access_cost(
             * floor_gas_per_byte
             + access
         )
-        return tx, intrinsic + verify_gas + worker_gas, floor
+        execution_used = (
+            intrinsic + proof_frames_gas(tx) + verify_gas + worker_gas
+        )
+        return tx, execution_used, floor
 
     def floor_binds(padding: int) -> bool:
         _, execution_used, floor = build(padding)
@@ -1104,7 +1101,7 @@ def max_key_set_at_gas_cap(
             Frame.default(gas_limit=0, data=Bytes(bytes(data_length))),
         ]
     else:
-        # A contract sender carries no signature entries and the frame no
+        # A contract sender carries no proof frame and the frame no
         # data, so the calculator prices the intrinsic cost exactly.
         intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
             frames=1,
@@ -1292,8 +1289,8 @@ def test_escrow_counts_keyed_nonce_access(
     """
     nonce_keys = list(range(1, Spec.MAX_NONCE_KEYS + 1))
     funds = 10**18
-    # A contract sender carries no signature entries, so the calculator
-    # prices the maximum gas exactly.
+    # A contract sender carries no proof frame, so the frames as written
+    # are the frames priced.
     sender = pre.deploy_contract(
         code=Op.APPROVE(0, 0, Spec8141.APPROVE_EXECUTION_AND_PAYMENT),
         balance=funds,
@@ -1756,15 +1753,18 @@ def test_sponsor_pays_first_use(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec8141.APPROVE_EXECUTION),
             Frame.verify(flags=Spec8141.APPROVE_PAYMENT, target=payer),
         ],
-        signatures=[sender, payer],
         nonce_keys=[NONCE_KEY],
         nonce=0,
         expected_receipt=TransactionReceipt(
             payer=payer,
             frame_receipts=[
+                Frame.proof(sender).receipt(fork),
+                Frame.proof(payer).receipt(fork),
                 default_verify_receipt(fork, 0),
                 FrameReceipt(
                     status=Spec8141.STATUS_SUCCESS,
@@ -2087,7 +2087,11 @@ def test_signature_binds_nonce_fields(
     changed_field: str,
     resign: bool,
 ) -> None:
-    """Reject changed nonce fields unless the sender signs them again."""
+    """
+    Reject changed nonce fields unless the sender signs them again: the
+    canonical signature hash covers the key set and the sequence, so the
+    sender's proof over the original fields no longer proves its claim.
+    """
     sender = pre.fund_eoa()
     signed = Transaction(
         sender=sender,
@@ -2108,20 +2112,28 @@ def test_signature_binds_nonce_fields(
             keyed_nonce_slot(sender, key): changed_seq + 1
             for key in changed_keys
         }
+    assert signed.frames is not None
+    stale_proof, verify = signed.frames
+    assert stale_proof.mode == Spec8141.MODE_PROOF
+    assert stale_proof.proof_bytes != bytes(len(stale_proof.proof_bytes))
     tx = Transaction(
         sender=sender,
-        frames=[Frame.verify()],
-        # Carried over unchanged, the signature no longer recovers the
-        # signer from the changed digest.
-        signatures=None if resign else signed.signatures,
+        # Carried over unchanged, the proof frame's signature no longer
+        # recovers the sender from the changed digest, so the frame
+        # fails. Without it the transaction gets a fresh proof frame,
+        # signed over the changed fields.
+        frames=[verify] if resign else [stale_proof, verify],
         nonce_keys=changed_keys,
         nonce=changed_seq,
         error=(
             None
             if resign
-            else TransactionException.TYPE_6_INVALID_FRAME_FORMAT
+            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
         ),
     )
+    tx.sign()
+    assert tx.frames is not None
+    assert (tx.frames[0].proof_bytes != stale_proof.proof_bytes) == resign
     state_test(
         pre=pre,
         tx=tx,

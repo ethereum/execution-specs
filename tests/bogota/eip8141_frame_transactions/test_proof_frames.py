@@ -1485,6 +1485,12 @@ STATIC_CONTEXT_HALTING_OPS = [
 ]
 """State writes, which halt as in any static call."""
 
+ASSERTION_OPS = [Op.TXTRACE, Op.EVENTDATACOPY]
+"""
+The instructions of EIP-7906, which read the transaction's outcome and
+halt outside an `ASSERT` frame.
+"""
+
 
 def run_opcode(op: Opcode) -> Bytecode:
     """Return code running `op` on zero operands, then stopping."""
@@ -1537,6 +1543,8 @@ def pure_context_opcode_cases(fork: Fork) -> Iterator[ParameterSet]:
     """
     valid_opcodes = fork.valid_opcodes()
     halting = PURE_CONTEXT_HALTING_OPS + STATIC_CONTEXT_HALTING_OPS
+    if fork.is_eip_enabled(7906):
+        halting = halting + ASSERTION_OPS
     for op in halting:
         assert op in valid_opcodes, f"{op} is not valid on {fork}"
         yield pytest.param(

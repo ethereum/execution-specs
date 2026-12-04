@@ -1316,11 +1316,12 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
     @abstractmethod
     def frame_mode_count(cls) -> int:
         """
-        Return the number of frame modes an EIP-8141 frame may carry at
-        the fork, zero before frame transactions exist.
+        Return the smallest mode value an EIP-8141 frame cannot carry
+        at the fork, zero before frame transactions exist.
 
-        Modes are numbered from zero, so the count is also the smallest
-        mode value a frame cannot carry.
+        It is the number of frame modes whenever the fork defines every
+        value below it, which EIP-8141 alone does not: its `PROOF` mode
+        is 4 while 3 is left to a later EIP.
         """
         pass
 
