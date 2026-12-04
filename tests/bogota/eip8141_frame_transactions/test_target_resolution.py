@@ -493,6 +493,8 @@ def test_default_code_entry_gas_shortfall(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             # The transaction touches the sponsor nowhere else, so
             # this frame pays the cold access.
@@ -502,7 +504,6 @@ def test_default_code_entry_gas_shortfall(
                 gas_limit_delta=0 if affordable else -1,
             ),
         ],
-        signatures=[sender, payer],
         error=(
             None
             if affordable
@@ -530,8 +531,8 @@ def test_verify_frame_delegated_to_precompile_target(
     codeless.
 
     Deciding the default code from the resolved code hash instead would
-    run it here, revert for want of a signature entry resolving to the
-    target, and reject the transaction.
+    run it here, revert for want of a proof frame proving the target's
+    signature, and reject the transaction.
     """
     sender = pre.fund_eoa()
     authority = pre.fund_eoa(delegation=IDENTITY)

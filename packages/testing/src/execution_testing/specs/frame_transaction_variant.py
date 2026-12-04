@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Set, Type
 
 import pytest
 
+from execution_testing.base_types import Address
 from execution_testing.fixtures import BaseFixture, LabeledFixtureFormat
 from execution_testing.fixtures.base import FixtureFillingPhase
 from execution_testing.forks import Fork, TransitionFork
@@ -27,6 +28,8 @@ from execution_testing.test_types import (
     DEFAULT_FRAME_STATE_GAS_LIMIT,
     Account,
     Alloc,
+    BalAccountExpectation,
+    BlockAccessListExpectation,
     Frame,
     FrameFlag,
     FrameMode,
@@ -79,8 +82,8 @@ FRAME_INTRINSIC_HEADROOM = 150_000
 """
 Execution gas reserved out of the EIP-7825 cap for everything beyond
 the ``SENDER`` frame's budget and the calldata cost: the VERIFY
-frame's budget and the base, per-frame, and signature intrinsic
-charges.
+frame's budget, the proof frame's budget, and the base and
+per-frame intrinsic charges.
 """
 
 FRAME_VERIFY_TOTAL_GAS = (
@@ -225,7 +228,7 @@ def as_frame_transaction(
 
     The rewrite builds a fresh ``Transaction`` rather than copying:
     a model copy round-trips through serialization and loses the
-    sender's private key, which the frame signature derivation needs.
+    sender's private key, which the sender's proof frame needs.
     """
     if int(tx.ty) == FRAME_TRANSACTION_TYPE:
         skip_frame_variant("the transaction is already a frame transaction")
@@ -244,7 +247,7 @@ def as_frame_transaction(
     if tx.error is not None:
         skip_frame_variant("transaction-validity errors do not carry over")
     if tx.sender is None or tx.sender.key is None:
-        skip_frame_variant("frame signatures need the sender's key")
+        skip_frame_variant("the sender's proof frame needs its key")
     if "state_gas_reservoir" in tx.model_fields_set:
         skip_frame_variant("frame budgets replace the state gas reservoir")
     if pre is not None:
@@ -311,6 +314,29 @@ def as_frame_transaction(
     )
 
 
+def with_proof_verifier_reads(
+    expectation: BlockAccessListExpectation, tx: Transaction
+) -> BlockAccessListExpectation:
+    """
+    Return the block access list expectation of a test whose transaction
+    was rewritten as `tx`, expecting each verifier precompile that `tx`'s
+    proof frames call to be read.
+
+    The original transaction calls no verifier, so a test may expect one
+    absent from the block access list; the rewrite's proof frames call it,
+    which EIP-7928 records as a read.
+    """
+    assert tx.frames is not None
+    accounts = dict(expectation.account_expectations)
+    for frame in tx.frames:
+        if int(frame.mode) != FrameMode.PROOF or frame.target is None:
+            continue
+        verifier = Address(frame.target)
+        if verifier in accounts and accounts[verifier] is None:
+            accounts[verifier] = BalAccountExpectation.empty()
+    return expectation.model_copy(update={"account_expectations": accounts})
+
+
 def convert_to_frame_transaction_variant(test: "StateTest") -> "StateTest":
     """
     Return a copy of a state test with its transaction rewritten as a
@@ -347,6 +373,11 @@ def convert_to_frame_transaction_variant(test: "StateTest") -> "StateTest":
         pre=test.pre,
     )
     update["tx"] = tx
+
+    if test.expected_block_access_list is not None:
+        update["expected_block_access_list"] = with_proof_verifier_reads(
+            test.expected_block_access_list, tx
+        )
 
     # A pinned sender balance encodes the exact gas spent, which a
     # frame transaction cannot reproduce. Fail with the fix rather

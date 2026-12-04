@@ -6140,71 +6140,36 @@ class Opcodes(Opcode, Enum):
     Gas: 2
     """
 
-    SIGPARAM = Opcode(
+    PROOFPARAM = Opcode(
         0xB4,
         popped_stack_items=2,
         pushed_stack_items=1,
-        kwargs=["signature_index", "param"],
+        kwargs=["frame_index", "param"],
     )
     """
-    SIGPARAM(signature_index, param)
+    PROOFPARAM(frame_index, param)
     ----
 
     Description
     ----
-    Push signature-scoped metadata of the chosen signature entry of the
-    executing EIP-8141 frame transaction (effective signer, scheme,
-    msg, signature length — the last for ARBITRARY entries only).
+    Push a field of the claim of the chosen proof frame of the executing
+    EIP-8141 frame transaction (key, verifier, msg). Exceptionally halts
+    when the frame is not a proof frame.
 
     Inputs
     ----
-    - signature_index: index of the signature entry
-    - param: parameter selector (0x00-0x03)
+    - frame_index: index of the proof frame
+    - param: parameter selector (0x00-0x02)
 
     Outputs
     ----
-    - value: the requested signature parameter
+    - value: the requested claim field
 
     Fork
     ----
     Bogota
 
     Gas: 2
-    """
-
-    SIGDATACOPY = Opcode(
-        0xB5,
-        popped_stack_items=4,
-        pushed_stack_items=0,
-        kwargs=["dest_offset", "offset", "size", "signature_index"],
-        metadata={"data_size": 0, "new_memory_size": 0, "old_memory_size": 0},
-    )
-    """
-    SIGDATACOPY(dest_offset, offset, size, signature_index)
-    ----
-
-    Description
-    ----
-    Copy an ARBITRARY signature entry's raw signature bytes into memory
-    with CALLDATACOPY semantics (EIP-8141). Exceptionally halts for a
-    protocol-validated entry or an out-of-bounds index.
-
-    Inputs
-    ----
-    - dest_offset: byte offset in memory to copy to
-    - offset: byte offset in the signature bytes to copy from
-    - size: number of bytes to copy
-    - signature_index: index of the signature entry
-
-    Outputs
-    ----
-    None
-
-    Fork
-    ----
-    Bogota
-
-    Gas: 3 + 3 * ceil(size / 32) (plus memory expansion)
     """
 
 

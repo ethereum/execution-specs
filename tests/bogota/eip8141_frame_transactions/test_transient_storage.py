@@ -13,7 +13,9 @@ a `TSTORE` returns the stored value.
 
 Most tests run a recorder contract in several frames. In each frame it
 reads its transient slot at entry, writes it, and reads it back,
-recording both reads in storage slots keyed by the frame's index.
+recording both reads in storage slots keyed by the frame's index. The
+sender's proof frame leads every transaction, so the first frame after
+its `VERIFY` frame is at index 2.
 """
 
 from typing import Any, Dict
@@ -157,7 +159,7 @@ def test_transient_storage_discarded_between_frames(
         tx=tx,
         post={
             sender: Account(nonce=1),
-            recorder: Account(storage=recorded(1, 2)),
+            recorder: Account(storage=recorded(2, 3)),
         },
     )
 
@@ -206,7 +208,7 @@ def test_transient_storage_discarded_between_atomic_batch_frames(
         tx=tx,
         post={
             sender: Account(nonce=1),
-            recorder: Account(storage=recorded(1, 2, 3)),
+            recorder: Account(storage=recorded(2, 3, 4)),
         },
     )
 
@@ -293,7 +295,7 @@ def test_transient_storage_discarded_after_failed_frame(
         tx=tx,
         post={
             sender: Account(nonce=1),
-            recorder: Account(storage=recorded(1, len(frames) - 1)),
+            recorder: Account(storage=recorded(2, len(frames))),
         },
     )
 
@@ -417,8 +419,8 @@ def test_transient_storage_discarded_for_called_account(
             sender: Account(nonce=1),
             callee: Account(
                 storage={
-                    SLOT_SEEN_BY_CALLEE + 1: TRANSIENT_VALUE + 1,
-                    SLOT_SEEN_BY_CALLEE + 2: 1,
+                    SLOT_SEEN_BY_CALLEE + 2: TRANSIENT_VALUE + 1,
+                    SLOT_SEEN_BY_CALLEE + 3: 1,
                 }
             ),
         },

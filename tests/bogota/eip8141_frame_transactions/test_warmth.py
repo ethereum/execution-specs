@@ -309,11 +309,12 @@ def test_payer_warm_after_default_code_payment_approval(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
             probe.measure_frame(),
         ],
-        signatures=[sender, payer],
     ).resolve_frames(fork, payer=payer)
 
     state_test(

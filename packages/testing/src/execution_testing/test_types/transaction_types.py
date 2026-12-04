@@ -3,7 +3,7 @@
 import numbers
 from dataclasses import dataclass
 from enum import Enum, IntEnum, IntFlag, auto, unique
-from functools import cached_property
+from functools import cache, cached_property
 from typing import (
     Annotated,
     Any,
@@ -15,6 +15,7 @@ from typing import (
     Optional,
     Self,
     Sequence,
+    Tuple,
 )
 
 import ethereum_rlp as eth_rlp
@@ -25,6 +26,7 @@ from pydantic import (
     Field,
     InstanceOf,
     PrivateAttr,
+    SerializationInfo,
     computed_field,
     field_validator,
     model_serializer,
@@ -33,11 +35,14 @@ from pydantic import (
 from spec256k1 import PrivateKey, PublicKey
 
 from execution_testing.base_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    PROOF_CLAIM_LENGTH,
+    SECP256K1_VERIFIER,
     AccessList,
     Address,
     Bytes,
     CamelModel,
-    FrameSignatureScheme,
     Hash,
     HexNumber,
     NumberBoundTypeVar,
@@ -49,6 +54,7 @@ from execution_testing.base_types import (
     encoded_prefixed_size,
     encoded_size,
 )
+from execution_testing.base_types.conversions import BytesConvertible
 from execution_testing.exceptions import TransactionException
 from execution_testing.forks import Fork
 from execution_testing.forks.forks.eips.bogota.eip_8141 import (
@@ -59,7 +65,7 @@ from execution_testing.logging import (
 )
 from execution_testing.vm import Bytecode
 
-from .account_types import EOA
+from .account_types import EOA, LeanSphincsKey, P256Signer
 from .blob_types import Blob
 from .chain_config_types import ChainConfigDefaults
 from .phase_manager import TestPhase, TestPhaseManager
@@ -89,6 +95,7 @@ class FrameMode(IntEnum):
     DEFAULT = 0
     VERIFY = 1
     SENDER = 2
+    PROOF = 4
 
 
 class FrameFlag(IntFlag):
@@ -101,6 +108,8 @@ class FrameFlag(IntFlag):
     APPROVE_PAYMENT = 1
     APPROVE_EXECUTION = 2
     ATOMIC_BATCH = 4
+    PROOF_COMMIT = 8
+    PROOF_READ = 16
 
 
 class FrameStatus(IntEnum):
@@ -289,6 +298,19 @@ sender's default code, a value transfer, or a small call. Tests that
 are gas-sensitive should set `gas_limit` explicitly.
 """
 
+VERIFIER_PRECOMPILE_GAS = {
+    SECP256K1_VERIFIER: 3_000,
+    P256_VERIFIER: 6_900,
+    LEANSPHINCS_VERIFIER: 13_200,
+}
+"""The fixed cost of each verifier precompile."""
+
+PROOF_FRAME_PRECOMPILE_ENTRY_GAS = 100
+"""
+A proof frame's entry access charge for a verifier precompile, warm in
+the frame's own access sets.
+"""
+
 DEFAULT_FRAME_STATE_GAS_LIMIT = 400_000
 """
 Default state gas budget of a frame, with ample headroom for an
@@ -314,6 +336,11 @@ class FrameGeneric(CamelModel, Generic[NumberBoundTypeVar], RLPSerializable):
     )
     value: NumberBoundTypeVar = Field(0)  # type: ignore
     data: Bytes = Field(Bytes(b""))
+    stripped_proof_length: NumberBoundTypeVar | None = None
+    """
+    The proof length a proof frame stripped under EIP-8288 declares, its
+    `data` then holding only the claim; `None` for any other frame.
+    """
 
     rlp_fields: ClassVar[List[str]] = [
         "mode",
@@ -321,8 +348,18 @@ class FrameGeneric(CamelModel, Generic[NumberBoundTypeVar], RLPSerializable):
         "target",
         "gas_limits",
         "value",
-        "data",
+        "rlp_data",
     ]
+
+    @property
+    def rlp_data(self) -> Any:
+        """
+        Return the frame's `data` as encoded: a byte string, or for a
+        stripped proof frame the list of its claim and proof length.
+        """
+        if self.stripped_proof_length is not None:
+            return [self.data, self.stripped_proof_length]
+        return self.data
 
     @property
     def gas_limits(self) -> List[NumberBoundTypeVar]:
@@ -422,7 +459,54 @@ class Frame(FrameGeneric[HexNumber]):
     )
     """Logs the receipt reports."""
 
+    signed_by: Optional[InstanceOf[Signer]] = Field(None, exclude=True)
+    """
+    The signer whose signature over the canonical signature hash fills
+    a proof frame's proof when its transaction is signed.
+    """
+
+    strip: bool = Field(False, exclude=True)
+    """
+    Whether a block carries the proof frame stripped under EIP-8288: its
+    `data` elided to its claim and proof length, the proof it keeps here
+    covered by the block's dependency proof.
+    """
+
     _resolved: bool = PrivateAttr(False)
+
+    @model_serializer(mode="wrap")
+    def serialize_stripped(
+        self, serializer: Any, info: SerializationInfo
+    ) -> Any:
+        """
+        Serialize a frame to strip as its block carries it: its claim and
+        the length of its proof.
+        """
+        data = serializer(self)
+        if not self.strip or data is None:
+            return data
+        claim = Bytes(self.proof_claim)
+        length = HexNumber(len(self.proof_bytes))
+        key = (
+            "strippedProofLength" if info.by_alias else "stripped_proof_length"
+        )
+        if info.mode == "json":
+            data["data"] = claim.hex()
+            data[key] = hex(length)
+        else:
+            data["data"] = claim
+            data[key] = length
+        return data
+
+    @property
+    def rlp_data(self) -> Any:
+        """
+        Return the frame's `data` as its block encodes it, stripped when
+        `strip` is set.
+        """
+        if self.strip:
+            return [self.proof_claim, len(self.proof_bytes)]
+        return super().rlp_data
 
     @property
     def requires_resolution(self) -> bool:
@@ -467,6 +551,117 @@ class Frame(FrameGeneric[HexNumber]):
             "flags", FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT
         )
         return cls(**overrides)
+
+    @classmethod
+    def proof(
+        cls,
+        signer: Optional[Signer] = None,
+        *,
+        key: Optional[BytesConvertible] = None,
+        msg: Optional[BytesConvertible] = None,
+        proof: Optional[BytesConvertible] = None,
+        commit: bool = False,
+        read: bool = False,
+        strip: bool = False,
+        **overrides: Any,
+    ) -> Self:
+        """
+        Return a `PROOF` frame proving the claim `(target, key, msg)`.
+
+        With a `signer`, the verifier defaults to the signer's verifier
+        precompile, the `key` to the signer's identifying bytes, and the
+        proof to the signer's signature of `msg`. A `msg` left unset
+        stands for the canonical signature hash, which the signer signs
+        when the transaction is signed; until then the proof is a
+        placeholder of the signature's length, which prices the same.
+        An explicit `msg`, which must not be zero, is signed right away.
+        `commit` and `read` set `PROOF_COMMIT` and `PROOF_READ`, and
+        `strip` strips the proof from the block under EIP-8288. The
+        execution budget defaults to exactly what a verifier precompile
+        charges.
+        """
+        mode = overrides.setdefault("mode", FrameMode.PROOF)
+        assert mode == FrameMode.PROOF, f"not a PROOF frame: mode {mode}"
+        if signer is not None:
+            overrides.setdefault("target", signer.proof_verifier)
+            if key is None:
+                key = bytes(signer)
+        assert key is not None, "a proof frame needs a key or a signer"
+        claim_key = Bytes(bytes(Bytes(key)).rjust(32, b"\x00"))
+        claim_msg = Bytes(b"\x00" * 32 if msg is None else Bytes(msg))
+        assert len(claim_key) == 32 and len(claim_msg) == 32
+
+        sign_later = False
+        if proof is None:
+            assert signer is not None, (
+                "a proof frame needs a proof or a signer"
+            )
+            if msg is None:
+                proof = bytes(signer.signature_length)
+                sign_later = True
+            else:
+                assert claim_msg != bytes(32), (
+                    "a zero msg stands for the canonical signature hash: "
+                    "leave msg unset, or pass the proof explicitly"
+                )
+                proof = signer.sign_message(Hash(claim_msg))
+
+        flags = FrameFlag(int(overrides.get("flags", 0)))
+        if commit:
+            flags |= FrameFlag.PROOF_COMMIT
+        if read:
+            flags |= FrameFlag.PROOF_READ
+        overrides["flags"] = flags
+        overrides.setdefault("state_gas_limit", 0)
+        target = overrides.get("target")
+        if (
+            "gas_limit" not in overrides
+            and target is not None
+            and Address(target) in VERIFIER_PRECOMPILE_GAS
+        ):
+            overrides["gas_limit"] = (
+                PROOF_FRAME_PRECOMPILE_ENTRY_GAS
+                + VERIFIER_PRECOMPILE_GAS[Address(target)]
+            )
+        overrides["data"] = Bytes(claim_key + claim_msg + Bytes(proof))
+        if sign_later:
+            overrides["signed_by"] = signer
+        if strip:
+            overrides["strip"] = True
+        return cls(**overrides)
+
+    @property
+    def proof_claim(self) -> Bytes:
+        """Return a proof frame's claim, `key || msg`."""
+        return Bytes(self.data[:PROOF_CLAIM_LENGTH])
+
+    @property
+    def proof_bytes(self) -> Bytes:
+        """Return a proof frame's proof, the rest of its data."""
+        return Bytes(self.data[PROOF_CLAIM_LENGTH:])
+
+    def signing_form(self) -> "Frame | List[Any]":
+        """
+        Return the frame as the canonical signature hash includes it: a
+        proof frame's `data` is replaced by its claim and its proof's
+        length, and, with `PROOF_COMMIT`, the proof's keccak256 digest.
+        """
+        if int(self.mode) != FrameMode.PROOF:
+            return self
+        proof = self.proof_bytes
+        elided: List[Any] = [self.proof_claim, len(proof)]
+        if self.stripped_proof_length is not None:
+            elided = [self.data, int(self.stripped_proof_length)]
+        elif int(self.flags) & FrameFlag.PROOF_COMMIT:
+            elided.append(bytes(keccak256(proof)))
+        return [
+            int(self.mode),
+            int(self.flags),
+            self.target,
+            [int(self.gas_limit), int(self.state_gas_limit)],
+            int(self.value),
+            elided,
+        ]
 
     @classmethod
     def expiry(cls, **overrides: Any) -> Self:
@@ -549,6 +744,11 @@ class Frame(FrameGeneric[HexNumber]):
             case True, None, FrameOutcome.HALT:
                 # A halting frame forfeits its entire execution budget.
                 gas_used = int(self.gas_limit)
+            case True, None, FrameOutcome.SUCCESS if (
+                int(self.mode) == FrameMode.PROOF
+            ):
+                # A proof frame is charged its full execution budget.
+                gas_used = int(self.gas_limit)
             case True, None, (
                 FrameOutcome.SUCCESS
                 | FrameOutcome.REVERT
@@ -579,118 +779,20 @@ class Frame(FrameGeneric[HexNumber]):
         )
 
 
-class FrameSignatureGeneric(
-    CamelModel, Generic[NumberBoundTypeVar], RLPSerializable
-):
+@cache
+def proof_verifier_input(verifier: Address) -> Bytes:
     """
-    Signature entry within an
-    [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) frame transaction.
+    Return an input that the EIP-8141 verifier precompile at `verifier`
+    accepts: a claim `key || msg` and a valid proof of it.
+
+    For tests that call every precompile and need each call to succeed.
     """
-
-    scheme: NumberBoundTypeVar = Field(0)  # type: ignore
-    signer: Bytes = Field(Bytes(b""))
-    msg: Bytes = Field(Bytes(b""))
-    signature: Bytes = Field(Bytes(b""))
-
-    rlp_fields: ClassVar[List[str]] = [
-        "scheme",
-        "signer",
-        "msg",
-        "signature",
-    ]
-
-    @property
-    def signature_length(self) -> int:
-        """Return the length of the raw signature bytes."""
-        return len(self.signature)
-
-
-class FrameSignature(FrameSignatureGeneric[HexNumber]):
-    """
-    Signature entry within an EIP-8141 frame transaction (test authoring).
-
-    When the entry has a `signed_by` signer and no `signature` bytes, the
-    raw `signature` bytes are filled in automatically: entries with an
-    explicit 32-byte `msg` sign that digest as soon as they are built,
-    while entries with an empty `msg` sign the canonical transaction
-    signature hash when the transaction is signed. Until then, the
-    `signature_length` of an unsigned entry is its signer's.
-
-    `signer` also accepts a `Signer`, which becomes `signed_by`, while the
-    `signer` field keeps the bytes written in the entry: `bytes(signer)`,
-    or empty for `ARBITRARY` entries. Without an explicit `scheme`, the
-    signer's preferred scheme is used. Pass `signed_by` and `signer`
-    separately for entries whose bytes differ from the signer's.
-    """
-
-    signed_by: InstanceOf[Signer] | None = Field(None, exclude=True)
-
-    @model_validator(mode="before")
-    @classmethod
-    def split_signer(cls, data: Any) -> Any:
-        """
-        Split a `Signer` passed as `signer` into `signed_by`.
-
-        The scheme defaults to the signer's own, or to `ARBITRARY` for a
-        signer no scheme verifies natively. An explicit scheme must be the
-        signer's own or `ARBITRARY`, which any signer can sign for.
-        """
-        if not isinstance(data, dict):
-            return data
-        signer = data.get("signer")
-        if not isinstance(signer, Signer):
-            return data
-        data = dict(data)
-        data.setdefault("signed_by", signer)
-        native_scheme = signer.signature_scheme
-        if data.get("scheme") is None:
-            data["scheme"] = (
-                native_scheme
-                if native_scheme is not None
-                else FrameSignatureScheme.ARBITRARY
-            )
-        elif data["scheme"] not in (
-            native_scheme,
-            FrameSignatureScheme.ARBITRARY,
-        ):
-            raise ValueError(
-                f"{type(signer).__name__} cannot sign scheme "
-                f"{data['scheme']}: it signs "
-                f"{native_scheme!r} or ARBITRARY entries"
-            )
-        if data["scheme"] == FrameSignatureScheme.ARBITRARY:
-            data["signer"] = Bytes(b"")
-        else:
-            data["signer"] = Bytes(bytes(signer))
-        return data
-
-    @model_validator(mode="after")
-    def sign_explicit_digest(self) -> Self:
-        """
-        Sign an explicit 32-byte `msg` right away, since its signature does
-        not depend on the transaction and is priced by its content.
-        """
-        if (
-            self.signed_by is not None
-            and len(self.msg) == 32
-            and len(self.signature) == 0
-        ):
-            self.signed_over(Hash(self.msg), self.signed_by)
-        return self
-
-    @property
-    def signature_length(self) -> int:
-        """
-        Return the length of the raw signature bytes, or of the bytes its
-        signer will produce while the entry is unsigned.
-        """
-        if len(self.signature) == 0 and self.signed_by is not None:
-            return self.signed_by.signature_length
-        return len(self.signature)
-
-    def signed_over(self, digest: Hash, signer: Signer) -> None:
-        """Fill the raw signature bytes by signing `digest` with `signer`."""
-        self.signature = signer.sign_message(digest)
+    signers: Dict[Address, Signer] = {
+        SECP256K1_VERIFIER: EOA(key=1),
+        P256_VERIFIER: P256Signer(1),
+        LEANSPHINCS_VERIFIER: LeanSphincsKey(b"\x01" * 32),
+    }
+    return Frame.proof(signers[Address(verifier)], msg=Hash(1)).data
 
 
 class TransactionGeneric(BaseModel, Generic[NumberBoundTypeVar]):
@@ -882,28 +984,6 @@ class Transaction(
                 data.pop("hash", None)
         return data
 
-    @field_validator("signatures", mode="before")
-    @classmethod
-    def signers_to_frame_signatures(cls, signatures: Any) -> Any:
-        """
-        Turn each `Signer` in the signature list into an entry signed by it
-        over the canonical signature hash.
-
-        Entries are copied, since signing fills in their raw bytes and must
-        not modify entries shared with the caller.
-        """
-        if signatures is None:
-            return None
-        entries = []
-        for sig in signatures:
-            if isinstance(sig, Signer):
-                entries.append(FrameSignature(signer=sig))
-            elif isinstance(sig, FrameSignature):
-                entries.append(sig.model_copy())
-            else:
-                entries.append(sig)
-        return entries
-
     @field_validator("frames", mode="before")
     @classmethod
     def copy_frames(cls, frames: Any) -> Any:
@@ -924,7 +1004,7 @@ class Transaction(
         validated.
 
         Frame transactions are not supported: the copy is rebuilt from the
-        serialized fields, which leave out each signature entry's signer
+        serialized fields, which leave out each proof frame's signer
         and each frame's expectations, so the copy would never be signed.
         """
         if self.frames is not None:
@@ -955,7 +1035,13 @@ class Transaction(
     authorization_list: List[AuthorizationTuple] | None = None
 
     frames: List[Frame] | None = None
-    signatures: List[FrameSignature] | None = None
+    prove_sender: bool = Field(True, exclude=True)
+    """
+    Whether a frame transaction whose sender holds a key and whose frames
+    hold no proof frame gets a leading proof frame proving the sender's
+    signature over the canonical signature hash, as the default code
+    consumes.
+    """
 
     secret_key: Hash | None = None
     error: List[TransactionException] | TransactionException | None = Field(
@@ -1080,21 +1166,12 @@ class Transaction(
 
         if self.frames is not None:
             # EIP-8141: Frame transactions carry an explicit sender and
-            # a signature list instead of a single v/r/s signature.
+            # prove its signature in a proof frame instead of a single
+            # v/r/s signature.
             assert self.sender is not None, (
                 "frame transactions require an explicit sender"
             )
-            if self.signatures is None:
-                # A sender holding a key signs the canonical signature
-                # hash, as consumed by the default code; the entry stays
-                # unsigned until the transaction is signed. Contract
-                # senders authorize via their code; no protocol-validated
-                # signature is required.
-                self.signatures = (
-                    [FrameSignature(signer=self.sender)]
-                    if self.sender.key is not None
-                    else []
-                )
+            self._prove_sender()
         elif "v" not in self.model_fields_set and self.secret_key is None:
             if self.sender is not None:
                 self.secret_key = self.sender.key
@@ -1174,7 +1251,6 @@ class Transaction(
 
         if self.ty != TransactionType.FRAME:
             assert self.frames is None, "frames must be None"
-            assert self.signatures is None, "signatures must be None"
 
         if "nonce" not in self.model_fields_set and self.sender is not None:
             self.nonce = HexNumber(self.sender.get_nonce())
@@ -1217,22 +1293,90 @@ class Transaction(
         return [self.max_fee, self.max_priority_fee_per_gas]
 
     @property
-    def signing_signatures(self) -> List[FrameSignature]:
+    def signing_frames(self) -> List[Any]:
         """
-        Return the signature entries as included in the canonical frame
-        transaction signature hash: entries with an empty `msg` have
-        their raw `signature` bytes replaced by their length, encoded as
-        an unsigned integer.
+        Return the frames as included in the canonical frame transaction
+        signature hash: each proof frame's proof is elided.
         """
-        assert self.signatures is not None
-        return [
-            sig.model_copy(
-                update={"signature": Bytes(int_to_bytes(len(sig.signature)))}
+        assert self.frames is not None
+        return [frame.signing_form() for frame in self.frames]
+
+    def stripped_dependencies(self) -> List[Tuple[bytes, bytes]]:
+        """
+        Return the `(msg, key)` of each proof frame the block carries
+        stripped, its zero `msg` resolved to the canonical signature hash,
+        whether or not the frame is valid.
+        """
+        dependencies: List[Tuple[bytes, bytes]] = []
+        for frame in self.frames or []:
+            if not frame.strip and frame.stripped_proof_length is None:
+                continue
+            if int(frame.mode) != FrameMode.PROOF:
+                continue
+            claim = bytes(frame.proof_claim)
+            msg = claim[32:]
+            if msg == bytes(32):
+                msg = bytes(self.rlp_signing_bytes().keccak256())
+            dependencies.append((msg, claim[:32]))
+        return dependencies
+
+    def stripped_witnesses(self) -> List[Tuple[bytes, bytes, bytes]]:
+        """
+        Return the `(key, msg, proof)` of each proof frame the block
+        carries stripped, its zero `msg` resolved to the canonical
+        signature hash, for the block's EIP-8288 dependency proof.
+        """
+        witnesses: List[Tuple[bytes, bytes, bytes]] = []
+        for frame in self.frames or []:
+            if not frame.strip:
+                continue
+            key = bytes(frame.proof_claim[:32])
+            msg = bytes(frame.proof_claim[32:])
+            if msg == bytes(32):
+                msg = bytes(self.rlp_signing_bytes().keccak256())
+            witnesses.append((key, msg, bytes(frame.proof_bytes)))
+        return witnesses
+
+    def _prove_sender(self) -> None:
+        """
+        Prove the sender's signature in a leading proof frame, unless the
+        frames already hold a proof frame, and point every `VERIFY` frame
+        whose data is unset at the proof frame proving its resolved
+        target's signature over the canonical signature hash, as the
+        default code requires.
+
+        A sender holding a key signs the canonical signature hash; the
+        proof stays a placeholder until the transaction is signed.
+        Contract senders authorize via their code, so no proof is added.
+        """
+        assert self.frames is not None and self.sender is not None
+        has_proof = any(
+            int(frame.mode) == FrameMode.PROOF for frame in self.frames
+        )
+        if not has_proof and self.prove_sender and self.sender.key is not None:
+            self.frames = [Frame.proof(self.sender)] + list(self.frames)
+        for frame in self.frames:
+            if (
+                int(frame.mode) != FrameMode.VERIFY
+                or "data" in frame.model_fields_set
+            ):
+                continue
+            resolved = Address(
+                frame.target if frame.target is not None else self.sender
             )
-            if len(sig.msg) == 0
-            else sig
-            for sig in self.signatures
-        ]
+            for index, proof in enumerate(self.frames):
+                if int(proof.mode) != FrameMode.PROOF:
+                    break
+                proof_target = (
+                    proof.target if proof.target is not None else self.sender
+                )
+                if (
+                    Address(proof_target) == SECP256K1_VERIFIER
+                    and proof.data[:32] == bytes(resolved).rjust(32, b"\x00")
+                    and proof.data[32:PROOF_CLAIM_LENGTH] == bytes(32)
+                ):
+                    frame.data = Bytes(bytes([index]))
+                    break
 
     def frame_settlement(
         self, fork: Fork, *, refund: int = 0
@@ -1247,7 +1391,6 @@ class Transaction(
         execution gas must be pinned.
         """
         assert self.frames is not None, "not a frame transaction"
-        assert self.signatures is not None
         assert all(frame.resolved for frame in self.frames), (
             "call `resolve_frames` before settling the transaction's gas"
         )
@@ -1258,7 +1401,6 @@ class Transaction(
         )
         anchors: Dict[str, Any] = dict(
             frames=self.frames,
-            signatures=self.signatures,
             sender=self.sender,
         )
         intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
@@ -1294,7 +1436,8 @@ class Transaction(
         Resolve the frames against `fork`: deduce their warmth, resolve the
         budgets they declare as deltas on their cost, and expect the
         receipt their outcomes follow from. A frame whose `warm` is unset
-        is warm when its resolved target is the sender or a precompile.
+        is warm when its resolved target is the sender or a precompile; a
+        proof frame's own access sets hold only the precompiles.
 
         Encoding the transaction, a frame's receipt and the transaction's
         gas settlement all require the frames to be resolved first.
@@ -1315,7 +1458,8 @@ class Transaction(
         # and they stay warm: a frame's revert only restores the warmth the
         # frame started with. Other warm targets, such as the coinbase or
         # an address an earlier frame touched, are set explicitly.
-        initially_warm = {Address(a) for a in fork.precompiles()}
+        precompiles = {Address(a) for a in fork.precompiles()}
+        initially_warm = set(precompiles)
         if self.sender is not None:
             initially_warm.add(Address(self.sender))
         for frame in self.frames:
@@ -1324,9 +1468,14 @@ class Transaction(
             resolved_target = (
                 frame.target if frame.target is not None else self.sender
             )
+            warm_set = (
+                precompiles
+                if int(frame.mode) == FrameMode.PROOF
+                else initially_warm
+            )
             if (
                 resolved_target is not None
-                and Address(resolved_target) in initially_warm
+                and Address(resolved_target) in warm_set
             ):
                 frame.warm = True
         for frame in self.frames:
@@ -1360,17 +1509,15 @@ class Transaction(
                 if isinstance(attribute, cached_property):
                     self.__dict__.pop(name, None)
 
-    def _sign_frame_signatures(self) -> None:
+    def _sign_proof_frames(self) -> None:
         """
-        Fill in the raw signature bytes of the frame transaction's
-        signature entries.
+        Fill in the proofs of the proof frames whose signer signs the
+        canonical signature hash.
 
-        Entries with an explicit 32-byte `msg` were signed when built, so
-        their raw bytes are in place before the canonical hash commits to
-        them.
+        The hash commits only to the length of each proof, so the
+        placeholders the proofs replace give the same hash.
         """
         assert self.frames is not None
-        assert self.signatures is not None
         assert all(
             frame.resolved or not frame.requires_resolution
             for frame in self.frames
@@ -1378,34 +1525,30 @@ class Transaction(
             "the frames' expectations only take effect once resolved: call "
             "`resolve_frames` before encoding the transaction"
         )
-
-        # Explicit-digest entries are already signed, as they are built.
-        # The canonical signature hash commits to the length of each
-        # empty-msg entry's raw bytes, so reserve the signature's length
-        # before hashing.
-        empty_msg_entries = []
-        for sig in self.signatures:
-            if len(sig.msg) != 0 or len(sig.signature) != 0:
-                continue
-            signer = sig.signed_by
-            if signer is not None:
-                sig.signature = Bytes(bytes(signer.signature_length))
-                empty_msg_entries.append((sig, signer))
-
+        unsigned = [f for f in self.frames if f.signed_by is not None]
+        if not unsigned:
+            return
         sig_hash = self.rlp_signing_bytes().keccak256()
-        for sig, signer in empty_msg_entries:
-            sig.signed_over(sig_hash, signer)
+        for frame in unsigned:
+            signer = frame.signed_by
+            assert signer is not None
+            frame.data = Bytes(
+                frame.proof_claim + signer.sign_message(sig_hash)
+            )
+            # `signed_by` marks a frame still to be signed, so a later
+            # `sign()` leaves this one alone.
+            frame.signed_by = None
 
     def sign(self: "Transaction") -> None:
         """
         Sign the transaction.
 
         Set `v`, `r` and `s` from `secret_key` or the sender's key. For a
-        frame transaction, fill in the raw bytes of its unsigned signature
-        entries instead.
+        frame transaction, fill in the proofs of its proof frames over
+        the canonical signature hash instead.
         """
         if self.frames is not None:
-            self._sign_frame_signatures()
+            self._sign_proof_frames()
             return
         needs_signature = (
             "v" not in self.model_fields_set
@@ -1600,24 +1743,20 @@ class Transaction(
         updated_values: Dict[str, Any] = {}
 
         if self.frames is not None:
-            # EIP-8141: The sender is explicit; fill in the signature
-            # entries instead of v/r/s. Sign a copy, as the other types
-            # return one: the entries are signed in place, so signing
+            # EIP-8141: The sender is explicit; fill in the proofs of the
+            # proof frames instead of v/r/s. Sign a copy, as the other
+            # types return one: the frames are signed in place, so signing
             # `self` would also sign a transaction the caller keeps. The
-            # copy is shallow, like the other types', so the entries are
+            # copy is shallow, like the other types', so the frames are
             # copied too. It also carries over any hash or encoding the
             # caller cached before signing, which signing makes stale.
             signed = self.model_copy(
                 update={
-                    "signatures": (
-                        None
-                        if self.signatures is None
-                        else [sig.model_copy() for sig in self.signatures]
-                    )
+                    "frames": [frame.model_copy() for frame in self.frames]
                 }
             )
             signed._drop_cached_properties()
-            signed._sign_frame_signatures()
+            signed._sign_proof_frames()
             return signed
 
         if (
@@ -1716,8 +1855,7 @@ class Transaction(
                 "chain_id",
                 "nonce",
                 "sender",
-                "frames",
-                "signing_signatures",
+                "signing_frames",
                 "fees",
                 "blob_versioned_hashes",
             ]
@@ -1807,9 +1945,9 @@ class Transaction(
         fields = self.get_rlp_signing_fields()
         if self.ty == TransactionType.FRAME and self.frames is not None:
             # EIP-8141: The transaction is not wrapped in a signature;
-            # the full encoding carries the raw signature entries.
+            # the full encoding carries the proof frames' proofs.
             return [
-                "signatures" if field == "signing_signatures" else field
+                "frames" if field == "signing_frames" else field
                 for field in fields
             ]
         if self.ty == 0 and self.protected:

@@ -12,6 +12,9 @@ recorded.
 
 import pytest
 from execution_testing import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    SECP256K1_VERIFIER,
     Account,
     Address,
     Alloc,
@@ -27,6 +30,8 @@ from execution_testing import (
     Frame,
     FrameOutcome,
     GasFee,
+    Hash,
+    LeanSphincsKey,
     Op,
     P256Signer,
     Transaction,
@@ -43,10 +48,13 @@ REFERENCE_SPEC_VERSION = ref_spec_8141.version
 pytestmark = pytest.mark.valid_from("Bogota")
 
 ECRECOVER_ADDRESS = EcrecoverSpec.ECRECOVER
-"""The `ecrecover` precompile, which validates SECP256K1 signature entries."""
+"""The `ecrecover` precompile, which no secp256k1 proof calls."""
 
 P256VERIFY_ADDRESS = Address(Spec7951.P256VERIFY)
-"""The `P256VERIFY` precompile (EIP-7951), which validates P256 entries."""
+"""The `P256VERIFY` precompile (EIP-7951), which no P-256 proof calls."""
+
+IDENTITY_ADDRESS = Address(0x04)
+"""The identity precompile, which a contract verifier may `STATICCALL`."""
 
 SLOT = 0x01
 """Storage slot the target contracts write."""
@@ -346,6 +354,8 @@ def test_bal_sponsored_payer_and_sender(
         sender=sender,
         max_priority_fee_per_gas=0,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
             Frame.sender(
@@ -354,7 +364,6 @@ def test_bal_sponsored_payer_and_sender(
                 gas_limit=WRITE_FRAME_GAS,
             ),
         ],
-        signatures=[sender, payer],
     ).resolve_frames(fork, payer=payer)
     payer_post_balance = (
         start_balance
@@ -415,46 +424,48 @@ def test_bal_sponsored_payer_and_sender(
     )
 
 
-def test_bal_omits_signature_validation_precompiles(
+def test_bal_proof_frame_accounts(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
 ) -> None:
     """
-    Signature validation must leave no trace in the block access list.
+    Record in the block access list the verifier each proof frame calls,
+    and a precompile a contract verifier `STATICCALL`s, but not the
+    `ecrecover` and `P256VERIFY` precompiles.
 
-    A frame transaction's protocol-validated signatures are checked before
-    execution, outside the EVM, so `ecrecover` and `P256VERIFY` are never
-    *called* by the transaction: "since the signature validation does not
-    happen in EVM execution, the related precompiles `ecrecover` and
-    `P256VERIFY` must not be added to the block-level access list."
-
-    The distinction is invisible in state -- a precompile has no storage,
-    balance or nonce to change -- but the BAL is committed to in the block
-    header, so an implementation that validates signatures by dispatching
-    through its own EVM adds the precompile as a touched address, produces a
-    different block access list hash, and has its block rejected. Nothing
-    else in the transaction's result differs, which is what makes this worth
-    pinning.
-
-    The transaction carries one signature of each protocol-validated scheme
-    so both precompiles are exercised, and asserts each is absent.
+    A proof frame's verifier is accessed by the frame's call (EIP-7928),
+    whether a verifier precompile or a contract. The secp256k1 and P-256
+    verifier precompiles check their signatures themselves: they do not
+    call `ecrecover` or `P256VERIFY`, so neither is accessed by the
+    transaction. The distinction is invisible in state -- a precompile
+    has no storage, balance or nonce to change -- but the BAL is
+    committed to in the block header, so it alone shows the difference.
     """
     sender = pre.fund_eoa()
     target = pre.deploy_contract(code=Op.STOP)
+    contract_verifier = pre.deploy_contract(
+        code=Op.POP(Op.STATICCALL(gas=10_000, address=IDENTITY_ADDRESS))
+        + Op.STOP
+    )
 
     tx = Transaction(
         sender=sender,
         frames=[
+            # Proof 0 authorizes the default code; no frame references
+            # the others.
+            Frame.proof(sender),
+            Frame.proof(P256Signer(1)),
+            Frame.proof(LeanSphincsKey(b"\x01" * 32), msg=Hash(1)),
+            Frame.proof(
+                key=Hash(1),
+                msg=Hash(1),
+                proof=b"",
+                target=contract_verifier,
+                gas_limit=100_000,
+            ),
             Frame.verify(),
             Frame.sender(target=target),
-        ],
-        signatures=[
-            # Index 0 authorizes the default code, and is validated with
-            # `ecrecover`.
-            sender,
-            # Carried only to exercise `P256VERIFY`; no frame references it.
-            P256Signer(1),
         ],
     ).resolve_frames(fork)
 
@@ -462,8 +473,12 @@ def test_bal_omits_signature_validation_precompiles(
         txs=[tx],
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
-                # `None` asserts absence: neither precompile belongs in the
-                # list, because neither was reached from EVM execution.
+                SECP256K1_VERIFIER: BalAccountExpectation.empty(),
+                P256_VERIFIER: BalAccountExpectation.empty(),
+                LEANSPHINCS_VERIFIER: BalAccountExpectation.empty(),
+                contract_verifier: BalAccountExpectation.empty(),
+                IDENTITY_ADDRESS: BalAccountExpectation.empty(),
+                # `None` asserts absence.
                 ECRECOVER_ADDRESS: None,
                 P256VERIFY_ADDRESS: None,
             },

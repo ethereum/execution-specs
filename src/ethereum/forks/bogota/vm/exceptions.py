@@ -137,3 +137,21 @@ class KZGProofError(ExceptionalHalt):
     """
 
     pass
+
+
+class InvalidProof(ExceptionalHalt):
+    """
+    Raised when a proof verifier precompile rejects its input.
+    """
+
+    pass
+
+
+class InvalidInPureContext(ExceptionalHalt):
+    """
+    Raised when a proof frame's verifier, running in the pure context,
+    executes an instruction the pure context does not admit, or calls an
+    account other than an active precompile.
+    """
+
+    pass

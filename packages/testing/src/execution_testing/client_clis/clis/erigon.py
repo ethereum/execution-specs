@@ -163,10 +163,6 @@ class ErigonExceptionMapper(ExceptionMapper):
             r"decoding into \(types\.frameTransactionRLP\)\.(?:"
             r"Nonce|Frames\[\d+\]\.Limits\.(?:Execution|State))$"
         ),
-        TransactionException.TYPE_6_INVALID_SIGNATURE: (
-            r"invalid frame signature \d+: (?:"
-            r"invalid signature length|signature verification failed)"
-        ),
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"verification frame \d+ failed:"
             r"|frame transaction without payment approval"

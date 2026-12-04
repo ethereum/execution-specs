@@ -1,6 +1,9 @@
 """Framework to generate cross-client Ethereum execution layer tests."""
 
 from .base_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    SECP256K1_VERIFIER,
     AccessList,
     Address,
     Bytes,
@@ -70,6 +73,7 @@ from .test_types import (
     DEFAULT_FRAME_GAS_LIMIT,
     DEFAULT_FRAME_STATE_GAS_LIMIT,
     DETERMINISTIC_FACTORY_ADDRESS,
+    EMPTY_DEPENDENCY_PROOF_HASH,
     EOA,
     Account,
     Alloc,
@@ -96,10 +100,9 @@ from .test_types import (
     FrameOutcome,
     FrameReceipt,
     FrameSettlement,
-    FrameSignature,
-    FrameSignatureScheme,
     FrameStatus,
     GasFee,
+    LeanSphincsKey,
     NetworkWrappedTransaction,
     P256Signature,
     P256Signer,
@@ -124,6 +127,7 @@ from .test_types import (
     fee_increment_blocks,
     keccak256,
     p256_sign,
+    proof_verifier_input,
     relay_contract_code,
 )
 from .tools import (
@@ -167,6 +171,9 @@ from .vm import (
 )
 
 __all__ = (
+    "LEANSPHINCS_VERIFIER",
+    "P256_VERIFIER",
+    "SECP256K1_VERIFIER",
     "DETERMINISTIC_FACTORY_ADDRESS",
     "AccessList",
     "Account",
@@ -224,10 +231,9 @@ __all__ = (
     "FrameOutcome",
     "FrameSettlement",
     "FrameReceipt",
-    "FrameSignature",
-    "FrameSignatureScheme",
     "FrameStatus",
     "EOA",
+    "LeanSphincsKey",
     "P256Signer",
     "FactoryDeployment",
     "FeeSystemContractRequest",
@@ -260,6 +266,7 @@ __all__ = (
     "RecipientType",
     "ReferenceSpec",
     "ReferenceSpecTypes",
+    "EMPTY_DEPENDENCY_PROOF_HASH",
     "RefundTypes",
     "Removable",
     "Requests",
@@ -314,5 +321,6 @@ __all__ = (
     "generate_system_contract_error_test",
     "keccak256",
     "p256_sign",
+    "proof_verifier_input",
     "relay_contract_code",
 )

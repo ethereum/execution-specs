@@ -100,9 +100,6 @@ class GethExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             "invalid frame tx format"
         ),
-        TransactionException.TYPE_6_INVALID_SIGNATURE: (
-            "invalid frame tx signature"
-        ),
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             "invalid frame execution"
         ),

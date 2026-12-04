@@ -1,6 +1,13 @@
 """Common definitions and types."""
 
-from .account_types import EOA, Account, Alloc, AllocGroupHash, P256Signer
+from .account_types import (
+    EOA,
+    Account,
+    Alloc,
+    AllocGroupHash,
+    LeanSphincsKey,
+    P256Signer,
+)
 from .balance_expectations import (
     BalanceExpression,
     BlobFee,
@@ -24,6 +31,7 @@ from .block_access_list import (
     BlockAccessListExpectation,
 )
 from .block_types import (
+    EMPTY_DEPENDENCY_PROOF_HASH,
     Environment,
     EnvironmentDefaults,
     Withdrawal,
@@ -71,14 +79,13 @@ from .transaction_types import (
     FrameMode,
     FrameOutcome,
     FrameSettlement,
-    FrameSignature,
-    FrameSignatureScheme,
     FrameStatus,
     NetworkWrappedTransaction,
     Transaction,
     TransactionDefaults,
     TransactionTestMetadata,
     TransactionType,
+    proof_verifier_input,
 )
 from .utils import Removable, keccak256
 
@@ -110,6 +117,7 @@ __all__ = (
     "EnvironmentDefaults",
     "EmptyPostStateContext",
     "EOA",
+    "LeanSphincsKey",
     "P256Signer",
     "fee_increment_blocks",
     "GasFee",
@@ -119,13 +127,12 @@ __all__ = (
     "FrameOutcome",
     "FrameSettlement",
     "FrameReceipt",
-    "FrameSignature",
-    "FrameSignatureScheme",
     "FrameStatus",
     "LogMismatchError",
     "NetworkWrappedTransaction",
     "P256Signature",
     "PostStateContext",
+    "EMPTY_DEPENDENCY_PROOF_HASH",
     "Removable",
     "SystemContractInteractionBase",
     "SystemContractInteractionContract",
@@ -154,6 +161,7 @@ __all__ = (
     "eoa_from_hash",
     "keccak256",
     "p256_sign",
+    "proof_verifier_input",
     "relay_contract_code",
     "verify_frame_transaction_receipt",
     "verify_log",

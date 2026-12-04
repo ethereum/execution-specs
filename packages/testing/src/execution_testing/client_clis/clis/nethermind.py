@@ -470,7 +470,7 @@ class NethermindExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             r"frame transaction must contain between 1 and 64 frames"
             r"|frame transaction sender must be set"
-            r"|frame mode must be DEFAULT, VERIFY, SENDER, or POST_TX"
+            r"|frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF"
             r"|POST_TX frames must form a trailing suffix of the frame list"
             r"|POST_TX frames are not enabled"
             r"|frame flags must not use reserved bits"
@@ -487,6 +487,11 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"|expiry verifier frame must have zero flags, zero value, and"
             r" 8-byte data"
             r"|at most one expiry verifier frame is allowed"
+            r"|PROOF frames must precede every other frame"
+            r"|PROOF frames must have a zero state gas limit"
+            r"|PROOF frame data must start with a 64-byte claim"
+            r"|PROOF frame key must not be zero"
+            r"|a committed PROOF frame must name an explicit msg"
             r"|unknown signature scheme"
             r"|ARBITRARY signatures must not name a signer"
             r"|signature msg must be empty or a 32-byte digest"
@@ -509,24 +514,12 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"|Collection count"
             r"|An RLP limit exceeded"
         ),
-        # Signature entries that fail protocol validation. Disjoint from the
-        # format set above, which files a signer not matching the recovered
-        # key as a format failure rather than a signature failure.
-        TransactionException.TYPE_6_INVALID_SIGNATURE: (
-            r"frame transaction has an invalid signature"
-            r"|frame transaction signature has the wrong length"
-            r"|frame transaction signature must use a 0/1 recovery id and a"
-            r" canonical low s value"
-            r"|frame transaction P256 signature must be canonical with a low"
-            r" s value"
-            r"|frame transaction P256 signatures require the secp256r1"
-            r" precompile"
-        ),
         # A well-formed, correctly signed transaction that frame execution
         # then invalidates. Never a bare "frame": that would also catch the
-        # format and signature wordings above.
+        # format wordings above.
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"VERIFY frame reverted"
+            r"|PROOF frame claim does not hold"
             r"|validation prefix frame reverted"
             r"|SENDER frame before execution approval"
             r"|never set a payer"

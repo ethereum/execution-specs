@@ -140,6 +140,21 @@ class TransactionLoad:
             ),
         )
 
+    def json_to_frame_data(self, frame_data: Any) -> Any:
+        """
+        Get the data of a frame: bytes, or the claim and declared proof
+        length of a proof stripped under EIP-8288.
+        """
+        data = hex_to_bytes(frame_data.get("data", "0x"))
+        if "strippedProofLength" not in frame_data:
+            return data
+        return self.fork.StrippedProof(
+            claim=data,
+            proof_length=parse_hex_or_int(
+                frame_data["strippedProofLength"], Uint
+            ),
+        )
+
     def json_to_frames(self) -> Any:
         """Get the frames of a frame transaction."""
         frames = []
@@ -167,7 +182,7 @@ class TransactionLoad:
                         ),
                     ),
                     value=parse_hex_or_int(frame_data.get("value", 0), U256),
-                    data=hex_to_bytes(frame_data.get("data", "0x")),
+                    data=self.json_to_frame_data(frame_data),
                 )
             except (ValueError, OverflowError) as e:
                 # A field value the transaction types reject as they
@@ -179,38 +194,6 @@ class TransactionLoad:
                 ) from e
             frames.append(frame)
         return tuple(frames)
-
-    def json_to_signatures(self) -> Any:
-        """Get the signature entries of a frame transaction."""
-        signatures = []
-        for sig_data in self.raw.get("signatures", []):
-            msg = hex_to_bytes(sig_data.get("msg", "0x"))
-            message: Any
-            if len(msg) == 0:
-                message = Bytes0(b"")
-            elif len(msg) == 32:
-                message = Bytes32(msg)
-            else:
-                message = msg
-            try:
-                signature = self.fork.FrameSignature(
-                    scheme=self.fork.FrameSignatureScheme(
-                        parse_hex_or_int(sig_data.get("scheme", 0), Uint)
-                    ),
-                    signer=hex_to_bytes(sig_data.get("signer", "0x")),
-                    message=message,
-                    signature=hex_to_bytes(sig_data.get("signature", "0x")),
-                )
-            except (ValueError, OverflowError) as e:
-                # A field value the transaction types reject as they
-                # are constructed — notably an undefined signature
-                # scheme. Such a transaction never decodes, so reject
-                # it instead of crashing.
-                raise UnsupportedTxError(
-                    None, f"invalid frame signature field: {e}"
-                ) from e
-            signatures.append(signature)
-        return tuple(signatures)
 
     def json_to_v(self) -> U256:
         """Get the v value of the transaction."""

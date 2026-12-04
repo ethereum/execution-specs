@@ -88,6 +88,9 @@ from execution_testing.fixtures.common import (
 )
 from execution_testing.fixtures.post_verifications import PostVerifications
 from execution_testing.forks import Fork, Requests, TransitionFork
+from execution_testing.forks.forks.eips.bogota.eip_8288 import (
+    prove_dependencies,
+)
 from execution_testing.logging import get_logger
 from execution_testing.test_types import (
     Account,
@@ -307,6 +310,8 @@ class Header(CamelModel):
     requests_hash: Removable | Hash | None = None
     block_access_list_hash: Removable | Hash | None = None
     slot_number: Removable | HexNumber | None = None
+    dependency_proof_hash: Removable | Hash | None = None
+    block_deps_hash: Removable | Hash | None = None
 
     REMOVE_FIELD: ClassVar[Removable] = Removable()
     """
@@ -369,6 +374,9 @@ class Header(CamelModel):
                 f"{target.__class__.__name__}. Check for field name "
                 f"mismatches between Header and {target.__class__.__name__}."
             )
+        # The dependency proof is excluded from serialization, so the copy
+        # would drop it.
+        overrides.setdefault("dependency_proof", target.dependency_proof)
         return target.copy(**overrides)
 
     def verify(self, target: FixtureHeader) -> None:
@@ -453,6 +461,15 @@ class Block(Header):
     """Override only the engine payload blockHash (a hash mismatch)."""
     engine_new_payload_parent_hash: Hash | None = None
     """Override only the engine payload parentHash."""
+    dependency_proof: Bytes | None = None
+    """
+    EIP-8288: the dependency proof the block carries and its header commits
+    to, instead of the aggregate of its stripped proof frames.
+    """
+    engine_new_payload_dependency_proof: Bytes | None = None
+    """EIP-8288: override only the engine payload dependencyProof field."""
+    engine_new_payload_without_dependency_proof: bool = False
+    """EIP-8288: omit the engine payload dependencyProof field."""
     expected_gas_used: int | None = None
     """Expected gas used for the block."""
 
@@ -494,6 +511,10 @@ class Block(Header):
             overrides.append("engine_new_payload_block_hash")
         if self.engine_new_payload_parent_hash is not None:
             overrides.append("engine_new_payload_parent_hash")
+        if self.engine_new_payload_dependency_proof is not None:
+            overrides.append("engine_new_payload_dependency_proof")
+        if self.engine_new_payload_without_dependency_proof:
+            overrides.append("engine_new_payload_without_dependency_proof")
         if (
             self.expected_block_access_list is not None
             and self.expected_block_access_list.has_rlp_modifier
@@ -613,6 +634,8 @@ class BuiltBlock(CamelModel):
     engine_new_payload_slot_number: HexNumber | None = None
     engine_new_payload_block_hash: Hash | None = None
     engine_new_payload_parent_hash: Hash | None = None
+    engine_new_payload_dependency_proof: Bytes | None = None
+    engine_new_payload_without_dependency_proof: bool = False
 
     def record_landings(self, context: RecordedPostStateContext) -> None:
         """Record in `context` that this block's transactions landed."""
@@ -681,6 +704,11 @@ class BuiltBlock(CamelModel):
             block_access_list=self.block_access_list
             if self.block_access_list
             else None,
+            dependency_proof=(
+                self.header.dependency_proof
+                if self.header.dependency_proof_hash is not None
+                else None
+            ),
             fork=self.fork,
         ).with_rlp(txs=self.txs)
 
@@ -688,6 +716,7 @@ class BuiltBlock(CamelModel):
             return InvalidFixtureBlock(
                 rlp=fixture_block.rlp,
                 expect_exception=self.expected_exception,
+                dependency_proof=fixture_block.dependency_proof,
                 rlp_decoded=(
                     None
                     if BlockException.RLP_STRUCTURES_ENCODING
@@ -728,6 +757,14 @@ class BuiltBlock(CamelModel):
             )
             if value is not None
         }
+        if self.engine_new_payload_without_dependency_proof:
+            overrides["dependency_proof"] = (
+                FixtureExecutionPayloadModifier.REMOVE_FIELD
+            )
+        elif self.engine_new_payload_dependency_proof is not None:
+            overrides["dependency_proof"] = (
+                self.engine_new_payload_dependency_proof
+            )
         # Only a removed header hash changes the payload: a changed hash shows
         # in blockHash, and synthesizing a body would add an unsupported
         # pre-fork payload field. API field-presence tests use an explicit
@@ -1193,6 +1230,19 @@ class BlockchainTest(BaseTest):
             ).with_rlp(txs=[]),
         )
 
+    @staticmethod
+    def prove_stripped_frames(txs: List[Transaction]) -> Bytes:
+        """
+        Return the EIP-8288 dependency proof of the proof frames the block
+        carries stripped, or the empty proof when it strips none.
+        """
+        witnesses = [
+            witness for tx in txs for witness in tx.stripped_witnesses()
+        ]
+        if not witnesses:
+            return Bytes(b"")
+        return Bytes(prove_dependencies(witnesses))
+
     def generate_block_data(
         self,
         t8n: FillerBackend,
@@ -1288,6 +1338,31 @@ class BlockchainTest(BaseTest):
                 int(env.slot_number) if env.slot_number is not None else 0
             )
 
+        dependency_proof_fields: Dict[str, Any] = {}
+        if fork.header_dependency_proof_required():
+            dependency_proof = block.dependency_proof
+            if dependency_proof is None:
+                dependency_proof = self.prove_stripped_frames(txs)
+            # Every stripped frame counts, as a client derives the digest
+            # from the payload's transactions before it validates them.
+            block_dependencies = sorted(
+                {d for tx in txs for d in tx.stripped_dependencies()}
+            )
+            block_deps_hash = Bytes(
+                b"".join(msg + key for msg, key in block_dependencies)
+            ).keccak256()
+            t8n_deps_hash = transition_tool_output.result.block_deps_hash
+            if not any(tx.error for tx in txs) and t8n_deps_hash is not None:
+                assert t8n_deps_hash == block_deps_hash, (
+                    f"block_deps_hash {block_deps_hash} does not match the "
+                    f"transition tool's {t8n_deps_hash}"
+                )
+            dependency_proof_fields = {
+                "dependency_proof": dependency_proof,
+                "dependency_proof_hash": dependency_proof.keccak256(),
+                "block_deps_hash": block_deps_hash,
+            }
+
         # ``env`` is the block the test asked for and the result is the
         # block the backend built, so the result wins wherever it reports
         # a field: a client chooses some of them itself (``gas_limit``).
@@ -1312,10 +1387,12 @@ class BlockchainTest(BaseTest):
                         "blob_gas_used",
                         "transactions_trie",
                         "block_hash",
+                        "block_deps_hash",
                     },
                 )
             ),
             transactions_trie=Transaction.list_root(txs),
+            **dependency_proof_fields,
             fork=fork,
         )
 
@@ -1566,6 +1643,12 @@ class BlockchainTest(BaseTest):
             engine_new_payload_parent_hash=(
                 block.engine_new_payload_parent_hash
             ),
+            engine_new_payload_dependency_proof=(
+                block.engine_new_payload_dependency_proof
+            ),
+            engine_new_payload_without_dependency_proof=(
+                block.engine_new_payload_without_dependency_proof
+            ),
         )
 
         try:
@@ -1585,6 +1668,9 @@ class BlockchainTest(BaseTest):
                 and block.engine_new_payload_block_hash is None
                 and block.engine_new_payload_parent_hash is None
                 and not block.sets_block_access_list()
+                and block.dependency_proof is None
+                and block.engine_new_payload_dependency_proof is None
+                and not block.engine_new_payload_without_dependency_proof
             ):
                 # Only verify block level exception if: - No transaction
                 # exception was raised, because these are not reported as block

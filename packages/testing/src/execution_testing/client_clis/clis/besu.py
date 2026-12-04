@@ -473,15 +473,6 @@ class BesuExceptionMapper(ExceptionMapper):
             r"Frame signature signer must be empty or a 20-byte address|"
             r"Frame transaction must have at least one frame"
         ),
-        TransactionException.TYPE_6_INVALID_SIGNATURE: (
-            r"secp256k1 frame signature must be 65 bytes|"
-            r"secp256k1 frame signature values out of range|"
-            r"secp256k1 frame signature recovery failed|"
-            r"P256 frame signature must be 128 bytes|"
-            r"P256 frame signature values out of range|"
-            r"P256 frame signature public key is not on the curve|"
-            r"P256 frame signature verification failed"
-        ),
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"SENDER frame \d+ executed before execution approval|"
             r"VERIFY frame \d+ failed|"

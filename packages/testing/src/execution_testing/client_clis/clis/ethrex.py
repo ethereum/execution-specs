@@ -67,9 +67,6 @@ class EthrexExceptionMapper(ExceptionMapper):
         BlockException.INVALID_BASEFEE_PER_GAS: (
             "Base fee per gas is incorrect"
         ),
-        TransactionException.TYPE_6_INVALID_SIGNATURE: (
-            "Invalid frame transaction: signature validation failed"
-        ),
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             "Invalid frame transaction: VERIFY frame did not call APPROVE "
             "or payer not approved"

@@ -13,7 +13,7 @@ implementations.
 """
 
 import enum
-from typing import Callable, Dict
+from typing import Callable, Dict, FrozenSet
 
 from . import arithmetic as arithmetic_instructions
 from . import bitwise as bitwise_instructions
@@ -215,8 +215,7 @@ class Ops(enum.Enum):
     FRAMEDATALOAD = 0xB1
     FRAMEDATACOPY = 0xB2
     FRAMEPARAM = 0xB3
-    SIGPARAM = 0xB4
-    SIGDATACOPY = 0xB5
+    PROOFPARAM = 0xB4
 
     # System Operations
     CREATE = 0xF0
@@ -380,8 +379,7 @@ op_implementation: Dict[Ops, Callable] = {
     Ops.FRAMEDATALOAD: frame_instructions.framedataload,
     Ops.FRAMEDATACOPY: frame_instructions.framedatacopy,
     Ops.FRAMEPARAM: frame_instructions.frameparam,
-    Ops.SIGPARAM: frame_instructions.sigparam,
-    Ops.SIGDATACOPY: frame_instructions.sigdatacopy,
+    Ops.PROOFPARAM: frame_instructions.proofparam,
     Ops.CREATE: system_instructions.create,
     Ops.RETURN: system_instructions.return_,
     Ops.CALL: system_instructions.call,
@@ -392,3 +390,55 @@ op_implementation: Dict[Ops, Callable] = {
     Ops.REVERT: system_instructions.revert,
     Ops.CREATE2: system_instructions.create2,
 }
+
+
+def instructions_from(first: Ops, last: Ops) -> FrozenSet[Ops]:
+    """
+    Return the instructions from `first` through `last`, inclusive.
+    """
+    return frozenset(op for op in Ops if first.value <= op.value <= last.value)
+
+
+PURE_CONTEXT_ADMITTED_OPS = frozenset(
+    {
+        # Arithmetic, comparison, bitwise logic, and hashing.
+        *instructions_from(Ops.STOP, Ops.SIGNEXTEND),
+        *instructions_from(Ops.LT, Ops.CLZ),
+        Ops.KECCAK,
+        # The verifier's input, its own code, and return data.
+        *instructions_from(Ops.CALLVALUE, Ops.CODECOPY),
+        Ops.RETURNDATASIZE,
+        Ops.RETURNDATACOPY,
+        # Stack, memory, and control flow.
+        *instructions_from(Ops.POP, Ops.MSTORE8),
+        *instructions_from(Ops.JUMP, Ops.JUMPDEST),
+        Ops.MCOPY,
+        *instructions_from(Ops.PUSH0, Ops.SWAP16),
+        Ops.DUPN,
+        Ops.SWAPN,
+        Ops.EXCHANGE,
+        Ops.RETURN,
+        Ops.REVERT,
+        # Calls, to an active precompile only.
+        Ops.STATICCALL,
+        # State writes, which halt as in any static call.
+        Ops.SSTORE,
+        Ops.TSTORE,
+        *instructions_from(Ops.LOG0, Ops.LOG4),
+        Ops.CREATE,
+        Ops.CREATE2,
+        Ops.SELFDESTRUCT,
+    }
+)
+"""
+Instructions admitted in the pure context of a [`PROOF`][p] frame's
+verifier, which computes a function of its input and its gas limit alone.
+Any other instruction halts exceptionally there: those that read the
+call's context, other accounts, the chain, the block, storage, or the
+transaction, calls to code other than a precompile, and any instruction a
+later EIP introduces without admitting it. `STATICCALL` is admitted only
+to an active precompile, and the restrictions of a static call apply on
+top.
+
+[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+"""  # noqa: E501

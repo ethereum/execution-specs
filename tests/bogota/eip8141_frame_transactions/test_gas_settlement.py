@@ -296,11 +296,11 @@ def test_batch_unroll_refill_restores_spent_gas(
     probe_code = (
         Op.SSTORE(
             SLOT_OWNER_USED,
-            Op.FRAMEPARAM(1, Spec.FRAMEPARAM_STATE_GAS_USED),
+            Op.FRAMEPARAM(2, Spec.FRAMEPARAM_STATE_GAS_USED),
         )
         + Op.SSTORE(
             SLOT_STATUS,
-            Op.ADD(1, Op.FRAMEPARAM(3, Spec.FRAMEPARAM_STATUS)),
+            Op.ADD(1, Op.FRAMEPARAM(4, Spec.FRAMEPARAM_STATUS)),
         )
         + Op.STOP
     )
@@ -334,9 +334,9 @@ def test_batch_unroll_refill_restores_spent_gas(
     tx = Transaction(
         sender=sender,
         frames=[
-            # Frame 0: approve execution and payment.
+            # Frame 1: approve execution and payment, after the proof frame.
             Frame.verify(),
-            # Frame 1: create the slot (0 -> 1), keeping its full
+            # Frame 2: create the slot (0 -> 1), keeping its full
             # attribution once the unroll undoes the refill applied to
             # this receipt.
             Frame.default(
@@ -344,10 +344,10 @@ def test_batch_unroll_refill_restores_spent_gas(
                 code=create_body,
                 data=(1).to_bytes(32, "big"),
             ),
-            # Frame 2: open the batch and return the slot to its start
-            # value (1 -> 0), refilling frame 1's receipt. The unroll
+            # Frame 3: open the batch and return the slot to its start
+            # value (1 -> 0), refilling frame 2's receipt. The unroll
             # re-appends this receipt with its state gas zeroed.
-            # Frame 1's success left the worker warm.
+            # Frame 2's success left the worker warm.
             Frame.default(
                 flags=Spec.ATOMIC_BATCH_FLAG,
                 target=worker,
@@ -355,13 +355,13 @@ def test_batch_unroll_refill_restores_spent_gas(
                 warm=True,
                 outcome=FrameOutcome.UNROLLED,
             ),
-            # Frame 3: terminate the batch with a revert, unrolling it.
+            # Frame 4: terminate the batch with a revert, unrolling it.
             Frame.default(
                 target=reverter,
                 code=reverter_code,
                 outcome=FrameOutcome.REVERT,
             ),
-            # Frame 4: read frame 1's restored attribution and frame 3's
+            # Frame 5: read frame 2's restored attribution and frame 4's
             # status after the unroll.
             Frame.default(target=probe, code=probe_code),
         ],
@@ -417,11 +417,11 @@ def test_frame_revert_refill_restores_spent_gas(
     probe_code = (
         Op.SSTORE(
             SLOT_OWNER_USED,
-            Op.FRAMEPARAM(1, Spec.FRAMEPARAM_STATE_GAS_USED),
+            Op.FRAMEPARAM(2, Spec.FRAMEPARAM_STATE_GAS_USED),
         )
         + Op.SSTORE(
             SLOT_STATUS,
-            Op.ADD(1, Op.FRAMEPARAM(2, Spec.FRAMEPARAM_STATUS)),
+            Op.ADD(1, Op.FRAMEPARAM(3, Spec.FRAMEPARAM_STATUS)),
         )
         + Op.STOP
     )
@@ -457,9 +457,9 @@ def test_frame_revert_refill_restores_spent_gas(
     tx = Transaction(
         sender=sender,
         frames=[
-            # Frame 0: approve execution and payment.
+            # Frame 1: approve execution and payment, after the proof frame.
             Frame.verify(),
-            # Frame 1: create the slot (0 -> 1), storing, evaluating the
+            # Frame 2: create the slot (0 -> 1), storing, evaluating the
             # branch and falling through to the trailing stop. The
             # revert restores the refill applied to this receipt.
             Frame.default(
@@ -469,9 +469,9 @@ def test_frame_revert_refill_restores_spent_gas(
                 + branch_control,
                 data=(1).to_bytes(32, "big"),
             ),
-            # Frame 2: return the slot to its start value (1 -> 0),
-            # refilling frame 1's receipt, then take the branch into the
-            # revert. Frame 1's success left the worker warm.
+            # Frame 3: return the slot to its start value (1 -> 0),
+            # refilling frame 2's receipt, then take the branch into the
+            # revert. Frame 2's success left the worker warm.
             Frame.default(
                 target=worker,
                 code=refill_store,
@@ -481,7 +481,7 @@ def test_frame_revert_refill_restores_spent_gas(
                 warm=True,
                 outcome=FrameOutcome.REVERT,
             ),
-            # Frame 3: read frame 1's restored attribution and frame 2's
+            # Frame 4: read frame 2's restored attribution and frame 3's
             # status after the revert.
             Frame.default(target=probe, code=probe_code),
         ],

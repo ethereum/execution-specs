@@ -36,7 +36,7 @@ from ..exceptions import (
     TransactionTypeError,
 )
 from ..fork_types import Authorization, ExecutionGas, VersionedHash
-from .frame_transaction import FrameTransaction
+from .frame_transaction import FrameTransaction, compute_frame_transaction_id
 
 
 @final
@@ -1160,10 +1160,19 @@ def get_transaction_hash(tx: Bytes | LegacyTransaction) -> Hash32:
     keccak256 hash of the transaction. It can handle both legacy transactions
     and typed transactions (`AccessListTransaction`, `FeeMarketTransaction`,
     etc.).
-    """
+
+    A frame transaction is identified by its [`tx-id`][txid] instead,
+    whichever of its aggregatable proofs it carries inline.
+
+    [txid]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_transaction_id
+    """  # noqa: E501
     assert isinstance(tx, (LegacyTransaction, Bytes))
     if isinstance(tx, LegacyTransaction):
         return keccak256(rlp.encode(tx))
+    elif tx[:1] == b"\x06":
+        return compute_frame_transaction_id(
+            rlp.decode_to(FrameTransaction, tx[1:])
+        )
     else:
         return keccak256(tx)
 
