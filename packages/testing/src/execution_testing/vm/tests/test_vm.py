@@ -429,6 +429,8 @@ def test_bytecode_concatenation_with_bytes() -> None:
         pytest.param(Op.JUMPDEST, id="JUMPDEST"),
         pytest.param(Op.PUSH1(1), id="PUSH1"),
         pytest.param(Op.POP, id="POP"),
+        pytest.param(Op.ADD, id="ADD"),
+        pytest.param(Op.DUP2, id="DUP2"),
         pytest.param(Op.SSTORE(0, 1), id="SSTORE"),
         pytest.param(Op.STOP, id="STOP"),
     ],
