@@ -131,25 +131,30 @@ class FeeSystemContractRequest(SystemContractRequest):
         return max(0, previous_excess + count - cls.target_per_block)
 
     @classmethod
-    def get_enqueue_fees(cls, count: int) -> List[int]:
+    def get_enqueue_fee(cls, excess: int, queued: int) -> int:
         """
-        Return the fee each of `count` requests enqueued in one block must pay
-        when no excess is stored.
+        Return the fee a request must pay while `excess` is stored, after
+        `queued` requests in its block.
 
         With "call" processing, requests already queued this block beyond the
         target raise the fee for the next one; with "block" processing the fee
         changes only at the block's system call.
         """
         if cls.excess_fee_processing == "call":
-            return [
-                cls.get_fee(max(i - cls.target_per_block, 0))
-                for i in range(count)
-            ]
+            return cls.get_fee(excess + max(queued - cls.target_per_block, 0))
         elif cls.excess_fee_processing == "block":
-            return [cls.get_fee(0)] * count
+            return cls.get_fee(excess)
         raise ValueError(
             f"unhandled fee processing {cls.excess_fee_processing}"
         )
+
+    @classmethod
+    def get_enqueue_fees(cls, count: int) -> List[int]:
+        """
+        Return the fee each of `count` requests enqueued in one block must pay
+        when no excess is stored.
+        """
+        return [cls.get_enqueue_fee(0, queued) for queued in range(count)]
 
     @classmethod
     def get_n_fee_increments(cls, n: int) -> List[int]:
