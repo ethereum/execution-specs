@@ -21,6 +21,7 @@ from execution_testing import (
     Frame,
     Op,
     Transaction,
+    TransactionException,
 )
 
 from .helpers import NONCE_KEY
@@ -189,61 +190,55 @@ def test_keyed_transaction_in_first_post_fork_block(
     blockchain_test(pre=pre, blocks=blocks, post=post)
 
 
+@pytest.mark.exception_test
 @pytest.mark.pre_alloc_mutable
-def test_keyed_transactions_before_nonce_manager_deployed(
+@pytest.mark.parametrize(
+    "nonce_manager",
+    [
+        pytest.param(None, id="absent"),
+        pytest.param(Account(nonce=0, balance=1, code=b""), id="codeless"),
+        pytest.param(Account(nonce=1, code=Op.STOP), id="other_code"),
+    ],
+)
+def test_keyed_transaction_without_nonce_manager_code(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
+    nonce_manager: Account | None,
 ) -> None:
     """
-    Consume a key from the fork block on a chain that has not deployed
-    the nonce manager, whose address holds only a balance. The sequence
-    lives in the storage of the codeless account.
+    Reject a keyed transaction in the fork block on a chain whose nonce
+    manager does not hold its canonical code.
     """
-    # The balance keeps the address in the state without code or nonce.
-    pre[Spec.NONCE_MANAGER] = Account(nonce=0, balance=1, code=b"")
+    if nonce_manager is None:
+        del pre[Spec.NONCE_MANAGER]
+    else:
+        pre[Spec.NONCE_MANAGER] = nonce_manager
     sender = pre.fund_eoa()
-    slot = keyed_nonce_slot(sender, NONCE_KEY)
-
-    # No deployment follows: creation over the written slot is undefined
-    # until EIP-8253.
-    blocks = [Block(timestamp=FORK_TIMESTAMP - 1)] + [
+    tx = Transaction(
+        sender=sender,
+        frames=[Frame.verify()],
+        nonce_keys=[NONCE_KEY],
+        nonce=0,
+        error=TransactionException.TYPE_6_NONCE_MANAGER_MISSING,
+    )
+    blocks = [
+        Block(timestamp=FORK_TIMESTAMP - 1),
         Block(
-            timestamp=FORK_TIMESTAMP + nonce,
-            txs=[
-                Transaction(
-                    sender=sender,
-                    frames=[Frame.verify()],
-                    nonce_keys=[NONCE_KEY],
-                    nonce=nonce,
-                )
-            ],
-            expected_block_access_list=BlockAccessListExpectation(
-                account_expectations={
-                    Spec.NONCE_MANAGER: BalAccountExpectation(
-                        nonce_changes=[],
-                        balance_changes=[],
-                        code_changes=[],
-                        storage_reads=[],
-                        storage_changes=[
-                            BalStorageSlot(
-                                slot=slot,
-                                slot_changes=[
-                                    BalStorageChange(
-                                        block_access_index=1,
-                                        post_value=nonce + 1,
-                                    )
-                                ],
-                            )
-                        ],
-                    ),
-                }
-            ),
-        )
-        for nonce in range(2)
+            timestamp=FORK_TIMESTAMP,
+            txs=[tx],
+            exception=TransactionException.TYPE_6_NONCE_MANAGER_MISSING,
+        ),
     ]
     post = {
-        Spec.NONCE_MANAGER: Account(
-            nonce=0, balance=1, code=b"", storage={slot: 2}
+        Spec.NONCE_MANAGER: (
+            Account.NONEXISTENT
+            if nonce_manager is None
+            else Account(
+                nonce=nonce_manager.nonce,
+                balance=nonce_manager.balance,
+                code=nonce_manager.code,
+                storage={},
+            )
         ),
         sender: Account(nonce=0),
     }
