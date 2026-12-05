@@ -200,14 +200,23 @@ def test_keyed_transaction_in_first_post_fork_block(
         pytest.param(Account(nonce=1, code=Op.STOP), id="other_code"),
     ],
 )
+@pytest.mark.parametrize(
+    "nonce_seq",
+    [
+        pytest.param(0, id="zero_seq"),
+        pytest.param(Spec.MAX_NONCE_SEQ, id="max_seq"),
+    ],
+)
 def test_keyed_transaction_without_nonce_manager_code(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     nonce_manager: Account | None,
+    nonce_seq: int,
 ) -> None:
     """
     Reject a keyed transaction in the fork block on a chain whose nonce
-    manager does not hold its canonical code.
+    manager does not hold its canonical code, at any sequence, while
+    still accepting a transaction with the empty key set.
     """
     if nonce_manager is None:
         del pre[Spec.NONCE_MANAGER]
@@ -218,8 +227,15 @@ def test_keyed_transaction_without_nonce_manager_code(
         sender=sender,
         frames=[Frame.verify()],
         nonce_keys=[NONCE_KEY],
-        nonce=0,
+        nonce=nonce_seq,
         error=TransactionException.TYPE_6_NONCE_MANAGER_MISSING,
+    )
+    legacy_sender = pre.fund_eoa()
+    legacy_tx = Transaction(
+        sender=legacy_sender,
+        frames=[Frame.verify()],
+        nonce_keys=[],
+        nonce=0,
     )
     blocks = [
         Block(timestamp=FORK_TIMESTAMP - 1),
@@ -228,6 +244,7 @@ def test_keyed_transaction_without_nonce_manager_code(
             txs=[tx],
             exception=TransactionException.TYPE_6_NONCE_MANAGER_MISSING,
         ),
+        Block(timestamp=FORK_TIMESTAMP, txs=[legacy_tx]),
     ]
     post = {
         Spec.NONCE_MANAGER: (
@@ -241,6 +258,7 @@ def test_keyed_transaction_without_nonce_manager_code(
             )
         ),
         sender: Account(nonce=0),
+        legacy_sender: Account(nonce=1),
     }
 
     blockchain_test(pre=pre, blocks=blocks, post=post)
