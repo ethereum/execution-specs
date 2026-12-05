@@ -211,5 +211,10 @@ class TransactionException(ExceptionBase):
     frame ran before execution approval, a VERIFY frame reverted or
     halted exceptionally, or no frame approved gas payment).
     """
+    TYPE_6_NONCE_MANAGER_MISSING = auto()
+    """
+    Transaction is type 6 and selects nonce keys, but the nonce manager
+    does not hold its canonical code.
+    """
     LOG_MISMATCH = auto()
     """Transaction receipt logs do not match expected logs."""

@@ -93,15 +93,27 @@ keyed nonce sequences of every sender (see [`nonce_slot`][ns]).
 The nonce manager is an ordinary contract, deployed by the pre-signed
 creation transaction that [EIP-8250] publishes, from a synthetic sender
 whose only transaction it is. The protocol does not install it, and it
-must already be in the state when the fork activates. A chain without
-it violates the EIP, which leaves keyed transactions on such a chain
-undefined, as does this specification. The EIP gives its canonical
-runtime code, which reverts on every ordinary call: only the protocol
-writes keyed nonces.
+must already be in the state when the fork activates. On a chain
+without it, every keyed transaction is invalid (see
+[`NONCE_MANAGER_CODE`][nmc]).
 
 [EIP-8250]: https://eips.ethereum.org/EIPS/eip-8250
 [ns]: ref:ethereum.forks.bogota.keyed_nonces.nonce_slot
+[nmc]: ref:ethereum.forks.bogota.transactions.frame_transaction.NONCE_MANAGER_CODE
+"""  # noqa: E501
+
+NONCE_MANAGER_CODE: Final[Bytes] = Bytes(bytes.fromhex("60006000fd"))
 """
+Canonical runtime code of [`NONCE_MANAGER`][nm], which reverts on every
+ordinary call: only the protocol writes keyed nonces.
+
+A keyed transaction is valid only while the nonce manager holds this
+code. Once deployed, the code can never be removed, so the check only
+rejects keyed transactions on a chain that activated the fork without
+the nonce manager.
+
+[nm]: ref:ethereum.forks.bogota.transactions.frame_transaction.NONCE_MANAGER
+"""  # noqa: E501
 
 MAX_NONCE_KEYS: Final[Uint] = Uint(16)
 """
