@@ -22,6 +22,15 @@ class EthrexExceptionMapper(ExceptionMapper):
         BlockException.INVALID_GASLIMIT: (
             "Gas limit changed more than allowed from the parent"
         ),
+        BlockException.INVALID_BLOCK_NUMBER: (
+            "Block number is not one greater than parent number"
+        ),
+        BlockException.INVALID_BLOCK_TIMESTAMP_OLDER_THAN_PARENT: (
+            "Timestamp is not greater than parent timestamp"
+        ),
+        BlockException.INVALID_GAS_USED_ABOVE_LIMIT: (
+            "Gas used is greater than gas limit"
+        ),
         TransactionException.TYPE_3_TX_MAX_BLOB_GAS_ALLOWANCE_EXCEEDED: (
             "Exceeded MAX_BLOB_GAS_PER_BLOCK"
         ),
