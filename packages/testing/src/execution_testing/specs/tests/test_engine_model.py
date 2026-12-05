@@ -580,6 +580,70 @@ def test_serving_what_the_client_lacks_opens_the_sync_window() -> None:
         annotate_steps(steps, ClientModel(dag=dag_linear_with_fork()), Cancun)
 
 
+def on_side_branch(head: str, *later: Step) -> List[Step]:
+    """
+    a1..a2 applied, then the side blocks up to ``head`` sent, a
+    forkchoiceUpdated to ``head`` answered SYNCING, and ``later``.
+    """
+    side = [label for label in ("b2", "b3") if label <= head]
+    return [
+        NewPayloadStep(block="a1"),
+        ForkchoiceUpdatedStep(head="a1"),
+        NewPayloadStep(block="a2"),
+        ForkchoiceUpdatedStep(head="a2"),
+        *(
+            NewPayloadStep(
+                block=label,
+                expect=[Outcome(id="accepted", status="ACCEPTED")],
+            )
+            for label in side
+        ),
+        ForkchoiceUpdatedStep(
+            head=head,
+            expect=[Outcome(id="syncing", status="SYNCING")],
+            branches={"syncing": list(later)},
+        ),
+    ]
+
+
+def test_await_head_from_blocks_the_client_holds() -> None:
+    """
+    With every block of b2's chain sent, no peer is needed: the client
+    reaches b2 from its own data.
+    """
+    model = ClientModel(dag=dag_linear_with_fork())
+    annotate_steps(
+        on_side_branch("b2", AwaitHeadStep(latest="b2")), model, Cancun
+    )
+    assert model.head == "b2"
+
+
+@pytest.mark.parametrize(
+    "steps,match",
+    [
+        (
+            [
+                NewPayloadStep(block="a3"),
+                ForkchoiceUpdatedStep(head="a3"),
+                AwaitHeadStep(latest="a3"),
+            ],
+            "the client lacks 'a2' and the peer does not serve it",
+        ),
+        (
+            on_side_branch("b3", AwaitHeadStep(latest="b3")),
+            "its chain holds an invalid block",
+        ),
+    ],
+    ids=["lacks_a_block", "invalid_chain"],
+)
+def test_await_head_without_a_peer_is_refused(
+    steps: List[Step], match: str
+) -> None:
+    """Without a peer, the client must hold every block of a valid chain."""
+    with pytest.raises(ValueError, match=match):
+        annotate_steps(steps, ClientModel(dag=dag_linear_with_fork()), Cancun)
+
+
 @pytest.mark.parametrize(
     "safe,finalized", [("a2", "a2"), ("a2", GENESIS_LABEL)]
 )
