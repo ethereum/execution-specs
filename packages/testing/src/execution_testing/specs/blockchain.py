@@ -134,6 +134,32 @@ trillion.
 """
 
 
+def record_sync_payload_candidate(
+    candidates: Dict[Hash, Tuple["BuiltBlock", Alloc | LazyAlloc]],
+    built_block: "BuiltBlock",
+    alloc: Alloc | LazyAlloc,
+    *,
+    valid: bool,
+    leaf: bool,
+) -> None:
+    """
+    Record an authored block as a sync-payload candidate if it is a leaf.
+
+    A block authored more than once keeps one candidate. A block first
+    rejected for a defect outside its header, such as the block access
+    list its payload carried, can later be accepted under the same hash.
+    The rejected copy's candidate, built on the parent's state, is then
+    dropped: an accepted leaf takes its place, last and on the block's
+    post-state, and an accepted block below a later leaf travels with
+    that leaf.
+    """
+    block_hash = built_block.header.block_hash
+    if valid:
+        candidates.pop(block_hash, None)
+    if leaf and block_hash not in candidates:
+        candidates[block_hash] = (built_block, alloc)
+
+
 def sync_block_context_unavailable(
     head: "FixtureHeader", test_fork: Fork | TransitionFork
 ) -> str | None:
@@ -1944,10 +1970,9 @@ class BlockchainTest(BaseTest):
     ) -> FillResult:
         """Create a hive fixture from the blocktest definition."""
         fixture_payloads: List[FixtureEngineNewPayload] = []
-        sync_payload_candidates: List[
-            Tuple[BuiltBlock, Alloc | LazyAlloc]
-        ] = []
-        sync_payload_leaf_hashes: set[Hash] = set()
+        sync_payload_candidates: Dict[
+            Hash, Tuple[BuiltBlock, Alloc | LazyAlloc]
+        ] = {}
         # A format carries sync payloads by declaring the field, so a
         # future format opts in without a new comparison here or at the
         # build step below.
@@ -2001,14 +2026,17 @@ class BlockchainTest(BaseTest):
             else:
                 invalid_blocks += 1
 
-            if block_index in sync_payload_leaf_indices:
+            if carries_sync_payloads:
                 # A valid leaf uses its post-state. An invalid leaf did
                 # not advance ``alloc``, so it retains its valid parent's
                 # state - exactly the context build_sync_payload needs.
-                leaf_hash = built_block.header.block_hash
-                if leaf_hash not in sync_payload_leaf_hashes:
-                    sync_payload_candidates.append((built_block, alloc))
-                    sync_payload_leaf_hashes.add(leaf_hash)
+                record_sync_payload_candidate(
+                    sync_payload_candidates,
+                    built_block,
+                    alloc,
+                    valid=block.exception is None,
+                    leaf=block_index in sync_payload_leaf_indices,
+                )
 
             if block.expected_post_state:
                 self.verify_post_state(
@@ -2103,7 +2131,7 @@ class BlockchainTest(BaseTest):
             )
         if carries_sync_payloads:
             sync_payloads: List[FixtureEngineNewPayload] = []
-            for head, leaf_alloc in sync_payload_candidates:
+            for head, leaf_alloc in sync_payload_candidates.values():
                 sync_payload = self.build_sync_payload(
                     t8n, head=head, alloc=leaf_alloc
                 )

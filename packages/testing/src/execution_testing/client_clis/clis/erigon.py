@@ -126,6 +126,11 @@ class ErigonExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_3_TX_ZERO_BLOBS: (
             r"blob txn must contain at least one blob versioned hash"
         ),
+        # Erigon looks the parent's total difficulty up by number minus
+        # one, so a block whose number is off from its parent's finds none.
+        BlockException.INVALID_BLOCK_NUMBER: (
+            r"total difficulty not found (for parent|with hash)"
+        ),
         # In-range r that is not an x-coordinate on the curve: the range
         # check passes and libsecp256k1 recovery itself fails.
         TransactionException.INVALID_SIGNATURE_VRS: r"recovery failed",

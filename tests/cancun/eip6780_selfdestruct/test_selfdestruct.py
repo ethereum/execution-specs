@@ -16,6 +16,7 @@ from execution_testing import (
     Block,
     BlockchainTestFiller,
     Bytecode,
+    CalldataCase,
     Conditional,
     Fork,
     Hash,
@@ -23,6 +24,7 @@ from execution_testing import (
     Op,
     StateTestFiller,
     Storage,
+    Switch,
     Transaction,
     TransactionReceipt,
     compute_create_address,
@@ -808,6 +810,91 @@ def test_recreate_self_destructed_contract_different_txs(
         )
 
     blockchain_test(pre=pre, post=post, blocks=[Block(txs=txs)])
+
+
+@pytest.mark.valid_from("Shanghai")
+def test_recreated_contract_storage_in_next_block(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    sender: EOA,
+) -> None:
+    """
+    Test that the next block reads the storage a contract was recreated
+    with, after an earlier transaction in the same block created and
+    self-destructed it.
+    """
+    stored_slot = 1
+    stored_value = 0xC0FFEE
+    witness_slot = 2
+    destroyed_slot = 3
+    runtime = Conditional(
+        condition=Op.CALLDATASIZE,
+        # Only the destroyed incarnation writes this slot.
+        if_true=Op.SSTORE(destroyed_slot, 1) + Op.SELFDESTRUCT(Op.CALLER),
+        if_false=Op.SSTORE(witness_slot, Op.SLOAD(stored_slot)),
+    )
+    initcode = Initcode(
+        deploy_code=runtime,
+        initcode_prefix=Op.SSTORE(stored_slot, stored_value),
+    )
+    initcode_holder = pre.deploy_contract(initcode)
+
+    create_and_destroy = 1
+    recreate = 2
+    destroyed_creation_slot = 1
+    recreation_slot = 2
+    create2 = Op.CREATE2(size=len(initcode))
+    factory = pre.deploy_contract(
+        Op.EXTCODECOPY(address=initcode_holder, size=len(initcode))
+        + Switch(
+            cases=[
+                CalldataCase(
+                    value=create_and_destroy,
+                    # Any calldata makes the new contract self-destruct.
+                    action=Op.SSTORE(destroyed_creation_slot, create2)
+                    + Op.CALL(
+                        address=Op.SLOAD(destroyed_creation_slot),
+                        args_size=1,
+                    ),
+                ),
+                CalldataCase(
+                    value=recreate,
+                    action=Op.SSTORE(recreation_slot, create2),
+                ),
+            ]
+        )
+    )
+    recreated = compute_create_address(
+        address=factory, salt=0, initcode=initcode, opcode=Op.CREATE2
+    )
+
+    blocks = [
+        Block(
+            txs=[
+                Transaction(
+                    sender=sender, to=factory, data=Hash(create_and_destroy)
+                ),
+                Transaction(sender=sender, to=factory, data=Hash(recreate)),
+            ]
+        ),
+        # Read from a later block, so the value comes from the committed
+        # state rather than the block that recreated the contract.
+        Block(txs=[Transaction(sender=sender, to=recreated)]),
+    ]
+    post = {
+        factory: Account(
+            storage={
+                destroyed_creation_slot: recreated,
+                recreation_slot: recreated,
+            }
+        ),
+        recreated: Account(
+            code=runtime,
+            storage={stored_slot: stored_value, witness_slot: stored_value},
+        ),
+    }
+
+    blockchain_test(pre=pre, post=post, blocks=blocks)
 
 
 @pytest.mark.parametrize(
