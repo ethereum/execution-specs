@@ -542,17 +542,20 @@ def test_repeated_adoption_gas_and_self_restore_bal(
     )
 
 
+@pytest.mark.parametrize("creation", ["returned", "adopted"])
 @pytest.mark.with_all_create_opcodes
 def test_same_tx_created_adopt_and_restore_bal(
     state_test: StateTestFiller,
     pre: Alloc,
     create_opcode: Op,
+    creation: str,
 ) -> None:
     """
-    Verify a contract created in the same transaction with code `X` that
-    adopts `Y` and then adopts a pre-existing twin of `X` records the
-    2-element creation code change (`[idx, X bytecode]`) in the BAL rather
-    than an adopted-code hash-only entry, and keeps final code `X`.
+    Verify a contract created in the transaction with code `X` that adopts
+    `Y` and then a pre-existing twin of `X` writes nothing at the end of the
+    transaction, so its BAL code change keeps the form of its creation: the
+    bytecode when its initcode returned `X`, the code hash when its initcode
+    adopted `X`.
     """
     template_y = pre.deploy_contract(SSTORE_MARKER_B)
     contract_x_code = (
@@ -561,7 +564,17 @@ def test_same_tx_created_adopt_and_restore_bal(
         + Op.STOP
     )
     twin_x = pre.deploy_contract(contract_x_code)
-    initcode = Initcode(deploy_code=contract_x_code)
+    initcode: Bytecode
+    if creation == "returned":
+        initcode = Initcode(deploy_code=contract_x_code)
+        code_changes = [
+            BalCodeChange(block_access_index=1, new_code=contract_x_code)
+        ]
+    elif creation == "adopted":
+        initcode = Op.POP(Op.SETCODEFROM(twin_x)) + Op.STOP
+        code_changes = adoption(1, contract_x_code)
+    else:
+        raise ValueError(f"Unknown creation: {creation}")
     factory = pre.deploy_contract(
         Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
         + Op.MSTORE(0, create_opcode(offset=0, size=Op.CALLDATASIZE))
@@ -604,11 +617,7 @@ def test_same_tx_created_adopt_and_restore_bal(
                     nonce_changes=[
                         BalNonceChange(block_access_index=1, post_nonce=1)
                     ],
-                    code_changes=[
-                        BalCodeChange(
-                            block_access_index=1, new_code=contract_x_code
-                        )
-                    ],
+                    code_changes=code_changes,
                 ),
                 template_y: BalAccountExpectation.empty(),
                 twin_x: BalAccountExpectation.empty(),
