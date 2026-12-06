@@ -322,18 +322,17 @@ def test_frame2_adoption_and_bal(
     )
 
 
+@pytest.mark.parametrize("adoption_of_y", ["kept", "unrolled"])
 def test_created_account_last_write_decides_bal_form(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
+    adoption_of_y: str,
 ) -> None:
     """
-    Verify the BAL form of an account created in a frame transaction is
-    decided by the last write to its code hash:
-    - Frame 1 creates the account with code `X`.
-    - Frame 2 adopts `Y`, which is written when the frame ends.
-    - Frame 3 adopts a pre-existing twin of `X`. The write restores `X`, but
-      the last write is an adoption, so the BAL records the hash-only form
-      `[idx, b"", keccak(X)]` and not the creation form `[idx, X]`.
+    Verify the BAL form of an account created in a frame transaction with
+    code `X` is decided by the last write to its code hash that was not
+    reverted, after a later frame adopts `Y`, which is written when the
+    frame ends.
     """
     x_code = Op.SSTORE(0, Op.SETCODEFROM(Op.CALLDATALOAD(0))) + Op.STOP
     y_code = Op.SSTORE(1, Op.SETCODEFROM(Op.CALLDATALOAD(0))) + Op.STOP
@@ -347,6 +346,35 @@ def test_created_account_last_write_decides_bal_form(
     )
     created = compute_create_address(address=factory, nonce=1)
     sender = pre.deploy_contract(approve_then(Op.STOP), balance=10**18)
+    if adoption_of_y == "kept":
+        # The next frame adopts a twin of `X`: the write restores `X`, but
+        # the last write is an adoption, so the BAL records its hash form.
+        frames = [
+            Frame.default(target=created, data=word(template_y)),
+            Frame.default(target=created, data=word(twin_x)),
+        ]
+        code_changes = adoption(1, x_code)
+        absent_code_changes = [
+            BalCodeChange(block_access_index=1, new_code=x_code),
+            *adoption(1, y_code),
+        ]
+        storage = {0: 1, 1: 1}
+    elif adoption_of_y == "unrolled":
+        # A reverting frame fails the atomic batch, which unrolls the write,
+        # so the creation is the last write.
+        frames = [
+            Frame.default(
+                target=created,
+                data=word(template_y),
+                flags=Spec8141.ATOMIC_BATCH_FLAG,
+            ),
+            Frame.default(target=pre.deploy_contract(Op.REVERT(0, 0))),
+        ]
+        code_changes = [BalCodeChange(block_access_index=1, new_code=x_code)]
+        absent_code_changes = adoption(1, x_code) + adoption(1, y_code)
+        storage = {}
+    else:
+        raise ValueError(f"Unknown adoption_of_y: {adoption_of_y}")
 
     tx = Transaction(
         sender=sender,
@@ -354,8 +382,7 @@ def test_created_account_last_write_decides_bal_form(
         frames=[
             Frame.verify(),
             Frame.default(target=factory, data=initcode),
-            Frame.default(target=created, data=word(template_y)),
-            Frame.default(target=created, data=word(twin_x)),
+            *frames,
         ],
     )
 
@@ -372,15 +399,9 @@ def test_created_account_last_write_decides_bal_form(
                                     block_access_index=1, post_nonce=1
                                 )
                             ],
-                            code_changes=adoption(1, x_code),
+                            code_changes=code_changes,
                             absent_values=BalAccountAbsentValues(
-                                code_changes=[
-                                    BalCodeChange(
-                                        block_access_index=1,
-                                        new_code=x_code,
-                                    ),
-                                    *adoption(1, y_code),
-                                ]
+                                code_changes=absent_code_changes
                             ),
                         ),
                     }
@@ -388,8 +409,79 @@ def test_created_account_last_write_decides_bal_form(
             )
         ],
         post={
-            created: Account(code=x_code, nonce=1, storage={0: 1, 1: 1}),
+            created: Account(code=x_code, nonce=1, storage=storage),
             twin_x: Account(code=x_code, storage={}),
             template_y: Account(code=y_code, storage={}),
+        },
+    )
+
+
+def test_created_account_selfdestructs_across_frames(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Verify an account created in one frame that adopts code and
+    self-destructs in a later frame holds the adopted code in the frames
+    after it, and is deleted once, after the last frame, with no code change
+    in the BAL.
+    """
+    template_code = Op.MSTORE(0, MARKER_A) + Op.RETURN(0, 32)
+    template = pre.deploy_contract(template_code)
+    initcode = Initcode(
+        deploy_code=Conditional(
+            condition=Op.SETCODEFROM(template),
+            if_true=Op.SELFDESTRUCT(Op.ORIGIN),
+            if_false=Op.REVERT(0, 0),
+        )
+    )
+    factory = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.POP(Op.CREATE(0, 0, Op.CALLDATASIZE))
+        + Op.STOP
+    )
+    created = compute_create_address(address=factory, nonce=1)
+    probe = pre.deploy_contract(
+        Op.SSTORE(0, Op.EXTCODEHASH(created))
+        + Op.POP(Op.CALL(address=created, ret_size=32))
+        + Op.SSTORE(1, Op.MLOAD(0))
+        + Op.STOP
+    )
+    sender = pre.deploy_contract(approve_then(Op.STOP), balance=10**18)
+
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[
+            Frame.verify(),
+            Frame.default(target=factory, data=initcode),
+            Frame.default(target=created),
+            Frame.default(target=probe),
+        ],
+    )
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[tx],
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        # EIP-7928: an account deleted at the end of the
+                        # transaction that created it records no changes.
+                        created: BalAccountExpectation(
+                            nonce_changes=[],
+                            code_changes=[],
+                            balance_changes=[],
+                        ),
+                    }
+                ),
+            )
+        ],
+        post={
+            probe: Account(
+                storage={0: template_code.keccak256(), 1: MARKER_A}
+            ),
+            created: Account.NONEXISTENT,
         },
     )
