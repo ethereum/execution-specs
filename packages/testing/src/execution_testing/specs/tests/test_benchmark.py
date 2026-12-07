@@ -10,7 +10,7 @@ import pytest
 
 from execution_testing.base_types import HexNumber
 from execution_testing.benchmark import JumpLoopGenerator
-from execution_testing.forks import Osaka
+from execution_testing.forks import Amsterdam, Osaka
 from execution_testing.specs.benchmark import BenchmarkTest
 from execution_testing.test_types import Alloc, Environment, Transaction
 from execution_testing.vm import Bytecode, Op
@@ -178,10 +178,30 @@ def test_attack_block_iterable() -> None:
     assert bytes(code) == expected
 
 
+def test_attack_block_iterable_runs_out() -> None:
+    """Stop at the end of a finite iterable of attack blocks."""
+    generator = JumpLoopGenerator(attack_block=[Op.ADD, Op.MUL])
+    code = generator.generate_repeated_code(
+        repeated_code=generator.attack_block, fork=Amsterdam
+    )
+    assert bytes(code) == bytes(
+        Op.JUMPDEST + Op.ADD + Op.MUL + Op.PUSH0 + Op.JUMP
+    )
+
+
 def test_attack_block_iterable_empty() -> None:
     """Reject an empty iterable of attack blocks."""
     generator = JumpLoopGenerator(attack_block=iter([]))
     with pytest.raises(AssertionError, match="no block"):
         generator.generate_repeated_code(
             repeated_code=generator.attack_block, fork=Osaka
+        )
+
+
+def test_attack_block_iterable_empty_block() -> None:
+    """Reject an empty block among the attack blocks."""
+    generator = JumpLoopGenerator(attack_block=iter([Bytecode()]))
+    with pytest.raises(AssertionError, match="cannot be empty"):
+        generator.generate_repeated_code(
+            repeated_code=generator.attack_block, fork=Amsterdam
         )
