@@ -26,7 +26,7 @@ class ReferenceSpec:
 
 
 ref_spec_8141 = ReferenceSpec(
-    "EIPS/eip-8141.md", "83dfd67e34e009355dce4788145b396433381593"
+    "EIPS/eip-8141.md", "c4c0e6c422e7b26ec80c61bb2e7549fa56c11f08"
 )
 
 
@@ -49,6 +49,8 @@ class Spec:
     MODE_VERIFY = FrameMode.VERIFY
     MODE_SENDER = FrameMode.SENDER
     MODE_PROOF = FrameMode.PROOF
+    # The mode just past the highest defined one.
+    UNDEFINED_MODE = max(FrameMode) + 1
 
     APPROVE_NONE = FrameFlag(0)
     APPROVE_PAYMENT = FrameFlag.APPROVE_PAYMENT

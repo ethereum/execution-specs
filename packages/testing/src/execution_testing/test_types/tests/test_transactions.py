@@ -1182,12 +1182,17 @@ def test_frame_tx_hash_covers_every_proof(
 
 EIP_HASH_VECTORS = json.loads(
     (
-        Path(__file__).parent / "vectors" / "eip8141_transaction_hash.json"
+        Path(__file__).resolve().parents[6]
+        / "tests"
+        / "bogota"
+        / "eip8141_frame_transactions"
+        / "transaction_hash_vectors.json"
     ).read_text()
 )
 """
-The transaction hash vectors of EIP-8141, a copy of the EIP's
-`assets/eip-8141/transaction-hash-vectors.json`.
+The transaction hash vectors of EIP-8141: the copy of the EIP's
+`assets/eip-8141/transaction-hash-vectors.json` kept with the EIP's tests,
+which read the same file.
 """
 
 
