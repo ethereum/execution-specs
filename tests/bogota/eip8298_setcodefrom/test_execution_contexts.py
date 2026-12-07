@@ -1145,7 +1145,7 @@ def test_system_call_cannot_adopt(
         ),
     ],
 )
-@pytest.mark.parametrize("later_calls", ["touch", "readopt"])
+@pytest.mark.parametrize("later_calls", ["touch", "readopt", "restore"])
 def test_adoption_across_system_calls(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
@@ -1157,8 +1157,15 @@ def test_adoption_across_system_calls(
     """
     Verify system calls sharing a block access index record the code the
     adopter adopted last, as a code hash, including when later calls write
-    the adopter without changing its code.
+    the adopter without changing its code, and no code change when a later
+    call adopts the code the adopter held when the index started.
     """
+    callers = [
+        address
+        for address, call_phase in fork.system_contract_call_phases().items()
+        if call_phase == phase
+    ]
+    assert len(callers) >= 2, f"fewer than two system calls in {phase}"
     template = pre.deploy_contract(SSTORE_MARKER_A)
     template_b = pre.deploy_contract(SSTORE_MARKER_B)
     shell = pre.deploy_contract(
@@ -1178,16 +1185,21 @@ def test_adoption_across_system_calls(
         )
         final_code = SSTORE_MARKER_B
         marker = MARKER_B
+    elif later_calls == "restore":
+        # The adopted code adopts the shell's code back when the next call
+        # runs it, so an even number of calls ends on the shell's code.
+        assert len(callers) % 2 == 0, f"odd number of calls in {phase}"
+        source = pre.deploy_contract(
+            Op.SSTORE(MARKER_SLOT, MARKER_B)
+            + Op.POP(Op.SETCODEFROM(pre.deploy_contract(ADOPT_FROM_CALLDATA)))
+            + Op.STOP
+        )
+        final_code = ADOPT_FROM_CALLDATA
+        marker = MARKER_B
     else:
         raise ValueError(f"unexpected later_calls: {later_calls}")
-    callers = [
-        address
-        for address, call_phase in fork.system_contract_call_phases().items()
-        if call_phase == phase
-    ]
-    assert len(callers) >= 2, f"fewer than two system calls in {phase}"
-    # Whichever call runs first adopts `source`; the later ones run the
-    # adopted code and add to the adopter's balance.
+    # Each call runs the code the adopter holds when it starts, with
+    # `source` as calldata, and adds to the adopter's balance.
     for caller in callers:
         pre.update_account(
             caller,
@@ -1202,9 +1214,9 @@ def test_adoption_across_system_calls(
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations={
                         shell: BalAccountExpectation(
-                            code_changes=adoption(
-                                block_access_index, final_code
-                            ),
+                            code_changes=[]
+                            if later_calls == "restore"
+                            else adoption(block_access_index, final_code),
                         ),
                     }
                 ),
