@@ -440,9 +440,8 @@ def generate_system_contract_error_test() -> Callable[
                     f"{gas_costs.OPCODE_JUMPDEST}. Generator "
                     "`generate_system_contract_error_test` needs updating."
                 )
-                modified_system_contract_code += sum(
-                    Op.JUMPDEST
-                    for _ in range(effective_max_gas % gas_used_per_storage)
+                modified_system_contract_code += Op.JUMPDEST * (
+                    effective_max_gas % gas_used_per_storage
                 )
 
                 if test_type == SystemContractTestType.OUT_OF_GAS_ERROR:

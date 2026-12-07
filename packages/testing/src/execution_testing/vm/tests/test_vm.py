@@ -423,6 +423,33 @@ def test_bytecode_concatenation_with_bytes() -> None:
     assert code.terminating == base.terminating
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(Op.JUMPDEST, id="JUMPDEST"),
+        pytest.param(Op.PUSH1(1), id="PUSH1"),
+        pytest.param(Op.POP, id="POP"),
+        pytest.param(Op.ADD, id="ADD"),
+        pytest.param(Op.DUP2, id="DUP2"),
+        pytest.param(Op.SSTORE(0, 1), id="SSTORE"),
+        pytest.param(Op.STOP, id="STOP"),
+    ],
+)
+@pytest.mark.parametrize("times", [1, 2, 7])
+def test_bytecode_repeat_matches_sum(code: Bytecode, times: int) -> None:
+    """Test that `code * n` builds the same bytecode as summing n copies."""
+    summed = sum(code for _ in range(times))
+    repeated = code * times
+    assert isinstance(summed, Bytecode)
+    assert bytes(repeated) == bytes(summed)
+    assert repeated.popped_stack_items == summed.popped_stack_items
+    assert repeated.pushed_stack_items == summed.pushed_stack_items
+    assert repeated.min_stack_height == summed.min_stack_height
+    assert repeated.max_stack_height == summed.max_stack_height
+    assert repeated.terminating == summed.terminating
+    assert repeated.opcode_list == summed.opcode_list
+
+
 def test_opcode_kwargs_validation() -> None:
     """Test that invalid keyword arguments raise ValueError."""
     # Test valid kwargs work
