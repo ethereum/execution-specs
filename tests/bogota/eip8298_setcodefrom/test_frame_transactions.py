@@ -361,15 +361,26 @@ def test_created_account_last_write_decides_bal_form(
         ]
         storage = {0: 1, 1: 1}
     elif adoption_of_y == "unrolled":
-        # A reverting frame fails the atomic batch, which unrolls the write,
-        # so the creation is the last write.
+        # The last frame reverts once it sees `Y` installed, which fails the
+        # atomic batch and unrolls the write, so the creation is the last
+        # write.
         frames = [
             Frame.default(
                 target=created,
                 data=word(template_y),
                 flags=Spec8141.ATOMIC_BATCH_FLAG,
             ),
-            Frame.default(target=pre.deploy_contract(Op.REVERT(0, 0))),
+            Frame.default(
+                target=pre.deploy_contract(
+                    Conditional(
+                        condition=Op.EQ(
+                            Op.EXTCODEHASH(created), y_code.keccak256()
+                        ),
+                        if_true=Op.REVERT(0, 0),
+                        if_false=Op.STOP,
+                    )
+                )
+            ),
         ]
         code_changes = [BalCodeChange(block_access_index=1, new_code=x_code)]
         absent_code_changes = adoption(1, x_code) + adoption(1, y_code)
