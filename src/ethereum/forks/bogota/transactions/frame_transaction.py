@@ -332,6 +332,22 @@ class FrameTransaction:
     The ID of the chain on which this transaction is executed.
     """
 
+    nonce_keys: Tuple[U256, ...]
+    """
+    Reserved list of nonce keys, which must be empty.
+
+    A later fork may let a transaction take its replay protection from
+    keyed nonce sequences of its [`sender`][s] instead of the account
+    nonce ([EIP-8250]). Reserving the list now keeps the encoding and
+    canonical signature hash of a frame transaction unchanged when keys
+    are allowed. Since any key is rejected, the element type does not
+    affect validity; `U256` is used for forward compatibility with the
+    keys [EIP-8250] defines.
+
+    [s]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameTransaction.sender
+    [EIP-8250]: https://eips.ethereum.org/EIPS/eip-8250
+    """  # noqa: E501
+
     nonce: U256
     """
     A scalar value equal to the number of transactions sent by the
@@ -464,6 +480,7 @@ def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
 
     elided_tx = (
         tx.chain_id,
+        tx.nonce_keys,
         tx.nonce,
         tx.sender,
         tuple(frames),
@@ -576,10 +593,10 @@ def validate_frame_transaction(
 
     Constraints on individual fields — frame modes, reserved flag bits,
     and field lengths — are mostly enforced by their types while the
-    transaction is decoded. Checked here instead are the nonce and
-    fee-cap upper bounds, which are tighter than the decoded types
-    enforce, the flags each mode may set, and the constraints that span
-    several fields.
+    transaction is decoded. Checked here instead are the reserved nonce
+    keys, which must be empty, the nonce and fee-cap upper bounds, which
+    are tighter than the decoded types enforce, the flags each mode may
+    set, and the constraints that span several fields.
 
     A frame transaction has no gas limit field; its two gas anchors are
     derived instead. The per-transaction gas cap of [EIP-7825] bounds
@@ -591,6 +608,9 @@ def validate_frame_transaction(
     """
     from ..vm.gas import GasCosts
     from . import BLOB_COUNT_LIMIT, VERSIONED_HASH_VERSION_KZG
+
+    if len(tx.nonce_keys) != 0:
+        raise InvalidFrameError("nonce keys must be empty")
 
     if tx.nonce >= U256(U64.MAX_VALUE):
         raise NonceOverflowError("Nonce too high")

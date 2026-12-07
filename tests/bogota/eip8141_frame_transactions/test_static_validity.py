@@ -68,6 +68,20 @@ TX_FIELD_CASES = [
         marks=[pytest.mark.exception_test, pytest.mark.pre_alloc_mutable],
     ),
     pytest.param(
+        # The list is reserved for keyed nonces (EIP-8250) and must be
+        # empty: even the zero key is rejected.
+        dict(nonce_keys=[0]),
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="nonce_keys_zero_key",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        dict(nonce_keys=[1, 2]),
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="nonce_keys_two_keys",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
         dict(max_fee=2**256),
         TransactionException.GASPRICE_OVERFLOW,
         id="max_fee_overflow",

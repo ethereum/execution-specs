@@ -720,6 +720,7 @@ class TransactionGeneric(BaseModel, Generic[NumberBoundTypeVar]):
         default_factory=lambda: ChainConfigDefaults.chain_id,
         validate_default=True,
     )
+    nonce_keys: List[NumberBoundTypeVar] | None = None
     nonce: NumberBoundTypeVar = Field(0)  # type: ignore
     gas_price: NumberBoundTypeVar | None = None
     max_priority_fee_per_gas: NumberBoundTypeVar | None = None
@@ -1085,6 +1086,8 @@ class Transaction(
             assert self.sender is not None, (
                 "frame transactions require an explicit sender"
             )
+            if self.nonce_keys is None:
+                self.nonce_keys = []
             self._prove_sender()
         elif "v" not in self.model_fields_set and self.secret_key is None:
             if self.sender is not None:
@@ -1714,6 +1717,7 @@ class Transaction(
             # EIP-8141: https://eips.ethereum.org/EIPS/eip-8141
             field_list = [
                 "chain_id",
+                "nonce_keys",
                 "nonce",
                 "sender",
                 "signing_frames",
