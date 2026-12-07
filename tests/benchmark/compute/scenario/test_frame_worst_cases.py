@@ -86,7 +86,7 @@ def test_signature_batch_size(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=[
@@ -159,7 +159,7 @@ def test_frame_logs(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(sender=sender, nonce=1, frames=frames),
+        tx=Transaction(sender=sender, nonce=1, frames=frames),
     )
 
 
@@ -231,7 +231,7 @@ def test_late_frame_calls(
 
     benchmark_test(
         pre=pre,
-        frame_tx=lambda: Transaction(
+        tx=lambda: Transaction(
             sender=sender, nonce=1, frames=frames(Spec.MAX_FRAMES)
         ),
     )
@@ -263,7 +263,7 @@ def test_oversized_payload(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=[
@@ -353,7 +353,7 @@ def test_atomic_batch_rollback(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=frames(Spec.MAX_FRAMES),
@@ -403,7 +403,7 @@ def test_state_gas_refill_churn(
         post={
             churner: Account(storage=dict.fromkeys(range(churned_slots), 0))
         },
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=[
@@ -490,7 +490,7 @@ def test_warm_set_amplification(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=frames(Spec.MAX_FRAMES),
@@ -544,7 +544,7 @@ def test_transient_storage_boundaries(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=frames(Spec.MAX_FRAMES),
@@ -602,7 +602,7 @@ def test_cold_storage_cache_eviction(
 
     benchmark_test(
         pre=pre,
-        frame_tx=lambda: Transaction(
+        tx=lambda: Transaction(
             sender=sender, nonce=1, frames=frames(Spec.MAX_FRAMES)
         ),
     )
@@ -686,7 +686,7 @@ def test_rolled_back_state_growth(
 
     benchmark_test(
         pre=pre,
-        frame_tx=lambda: Transaction(
+        tx=lambda: Transaction(
             sender=sender, nonce=1, frames=frames(frames_used)
         ),
     )
@@ -752,7 +752,7 @@ def test_signature_hash_reads(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=frames(frame_gas),

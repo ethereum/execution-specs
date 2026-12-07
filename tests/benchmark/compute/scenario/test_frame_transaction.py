@@ -87,7 +87,7 @@ def test_frame_count(
         )
         return Transaction(sender=sender, nonce=1, frames=frames)
 
-    benchmark_test(pre=pre, frame_tx=transaction)
+    benchmark_test(pre=pre, tx=transaction)
 
 
 @pytest.mark.repricing
@@ -129,7 +129,7 @@ def test_signature_entries(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=[
@@ -169,7 +169,7 @@ def test_block_full_frame_data(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=[
@@ -232,7 +232,7 @@ def test_value_transfer_frames(
 
     benchmark_test(
         pre=pre,
-        frame_tx=lambda: Transaction(
+        tx=lambda: Transaction(
             sender=sender, nonce=1, frames=frames(transfers_per_transaction)
         ),
     )
@@ -253,7 +253,7 @@ def test_sponsored_frame_transactions(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=[
@@ -292,7 +292,7 @@ def test_expiry_verifier_frames(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=[
@@ -327,7 +327,7 @@ def test_gas_cost_transaction_intrinsic(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=[
@@ -350,7 +350,7 @@ def test_gas_cost_per_frame(
     sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=[
@@ -395,7 +395,7 @@ def test_gas_cost_frame_entry(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=[
@@ -431,7 +431,7 @@ def test_gas_cost_value_transfer(
 
     benchmark_test(
         pre=pre,
-        frame_tx=Transaction(
+        tx=Transaction(
             sender=sender,
             nonce=1,
             frames=[

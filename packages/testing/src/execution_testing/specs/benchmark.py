@@ -181,8 +181,7 @@ class BenchmarkTest(BaseTest):
 
     pre: Alloc = Field(default_factory=Alloc)
     post: Alloc = Field(default_factory=Alloc)
-    tx: Transaction | None = None
-    frame_tx: Transaction | Callable[[], Transaction] | None = None
+    tx: Transaction | Callable[[], Transaction] | None = None
     setup_blocks: List[Block] = Field(default_factory=list)
     blocks: List[Block] | None = None
     env: Environment = Field(default_factory=Environment)
@@ -238,7 +237,6 @@ class BenchmarkTest(BaseTest):
                 ("code_generator", self.code_generator),
                 ("blocks", self.blocks),
                 ("tx", self.tx),
-                ("frame_tx", self.frame_tx),
             ]
             if val is not None
         ]
@@ -257,7 +255,9 @@ class BenchmarkTest(BaseTest):
         elif self.blocks is not None:
             blocks += self.blocks
 
-        elif self.frame_tx is not None:
+        elif callable(self.tx) or (
+            self.tx is not None and self.tx.frames is not None
+        ):
             blocks.append(self.generate_block(self.repeat_frame_transaction()))
 
         elif self.tx is not None:
@@ -370,12 +370,13 @@ class BenchmarkTest(BaseTest):
 
     def repeat_frame_transaction(self) -> List[Transaction]:
         """
-        Fill the benchmark gas with copies of `frame_tx`, calling it for
-        each copy when it is a callable. Each sender's copies take
-        consecutive nonces from the nonce its first copy carries.
+        Fill the benchmark gas with copies of the frame transaction `tx`,
+        calling it for each copy when it is a callable. Each sender's
+        copies take consecutive nonces from the nonce its first copy
+        carries.
         """
         fork = self.fork.fork_at(block_number=0, timestamp=0)
-        frame_tx = self.frame_tx
+        frame_tx = self.tx
         assert frame_tx is not None
         sent: Counter[Address] = Counter()
 

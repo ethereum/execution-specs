@@ -404,5 +404,5 @@ def test_frame_introspection(
     benchmark_test(
         pre=pre,
         target_opcode=opcode,
-        frame_tx=transaction(frame_gas),
+        tx=transaction(frame_gas),
     )
