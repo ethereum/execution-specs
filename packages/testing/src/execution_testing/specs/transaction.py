@@ -143,27 +143,30 @@ class TransactionTest(BaseTest):
         A transaction fixture records `tx.error` without running any
         transition tool, and the t8n's JSON loader (`TransactionLoad`)
         rebuilds the transaction a block-based fill passes to the tool from
-        its fields, ignoring `rlpOverride`. Without this check, a wrong
-        expectation or a malformed override fills unchanged.
+        its fields; the JSON does not carry `rlp_override`. Without this
+        check, a wrong expectation or a malformed override fills unchanged.
 
         Bytes the reference implementation cannot decode, including empty
         or truncated bytes, must be expected to fail. A legacy transaction
         (first byte 0xc0 or above, or any bytes before typed transactions)
         is decoded with the fork's legacy class; anything else goes through
         the fork's `decode_transaction`. A decoded frame transaction also
-        runs through `validate_frame_transaction`, which applies every
-        transaction-only rule except the chain ID (checked against the
-        block's chain ID when the transaction is processed), so for it the
-        check runs both ways: a transaction it accepts must be expected
-        valid. A frame transaction whose only fault is its chain ID is
-        therefore reported as an unexpected success. Other types have rules
-        that need the sender's state or the block, which are not run here,
-        so for them only a failed decode is conclusive.
+        runs through `validate_frame_transaction`, the reference
+        implementation's static checks on it, so for it the check runs both
+        ways: a transaction they reject must be expected to fail, and one
+        they accept must be expected valid. Not among those checks are the
+        chain ID, the checks against the block and the sender's state (block
+        gas and blob capacity, the max fee against the base and blob base
+        fees, the nonce matching the sender's) and the rules checked while
+        the frames execute, such as a proof frame's claim holding, so a
+        frame transaction whose only fault is one of these is reported as
+        an unexpected success.
+        Other types are only decoded, as their remaining rules are not run
+        here, so for them only a failed decode is conclusive.
         """
         expected = self.tx.error
-        raw = bytes(self.tx.with_signature_and_sender().rlp())
-        context = {"nonce": self.tx.nonce, "check": "reference decode"}
         fork = self.fork.transitions_from()
+        raw = bytes(self.tx.with_signature_and_sender(fork=fork).rlp())
         hardfork = resolve_fork(fork.transition_tool_name())
         transactions = hardfork.module("transactions")
         decode_typed = getattr(transactions, "decode_transaction", None)
@@ -192,14 +195,16 @@ class TransactionTest(BaseTest):
                     execution_context=ExecutionContext.TRANSACTION,
                     message=str(error) or type(error).__name__,
                     exception=UndefinedException(type(error).__name__),
-                    **context,
+                    nonce=self.tx.nonce,
+                    check="reference decode",
                 ) from error
             return
         if expected is not None:
             raise UnexpectedExecutionSuccessError(
                 execution_context=ExecutionContext.TRANSACTION,
                 expected=expected,
-                **context,
+                nonce=self.tx.nonce,
+                check="reference decode",
             )
 
     def generate(
