@@ -464,7 +464,7 @@ FRAME_CASES = [
     # Decode-time rejections: field values outside their type's
     # domain never construct, so the transaction never decodes.
     pytest.param(
-        [Frame.verify(), Frame(mode=4)],
+        [Frame.verify(), Frame(mode=Spec.UNDEFINED_MODE)],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
         id="undefined_frame_mode",
         marks=pytest.mark.exception_test,

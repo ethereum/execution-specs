@@ -49,6 +49,8 @@ class Spec:
     MODE_VERIFY = FrameMode.VERIFY
     MODE_SENDER = FrameMode.SENDER
     MODE_PROOF = FrameMode.PROOF
+    # The mode just past the highest defined one.
+    UNDEFINED_MODE = max(FrameMode) + 1
 
     APPROVE_NONE = FrameFlag(0)
     APPROVE_PAYMENT = FrameFlag.APPROVE_PAYMENT
