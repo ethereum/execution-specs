@@ -102,16 +102,6 @@ from tests.benchmark.helper.numeric import (
             ),
         ),
         pytest.param(
-            # This keeps the values unchanged
-            # pow(2**256-1, 2**256-1, 2**256) == 2**256-1.
-            Op.EXP,
-            (
-                0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF,
-                0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF,
-            ),
-            marks=pytest.mark.repricing,
-        ),
-        pytest.param(
             # Not great, as we always sign-extend the 4 bytes.
             Op.SIGNEXTEND,
             (
@@ -340,25 +330,62 @@ def test_mod_arithmetic(
     )
 
 
-@pytest.mark.parametrize("base", [3, 5, 7, 11, 13, 136279841])
-@pytest.mark.parametrize("exp", [3, 5, 7, 11, 13, 136279841])
-def test_exp_bench_arithmetic(
-    benchmark_test: BenchmarkTestFiller, base: int, exp: int
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "exponent_size",
+    [
+        pytest.param(1, id="1_byte"),
+        pytest.param(3, id="3_bytes"),
+        pytest.param(32, id="32_bytes"),
+    ],
+)
+def test_exp(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    exponent_size: int,
 ) -> None:
-    """Benchmark EXP instruction."""
-    tx_data = b"".join(
-        arg.to_bytes(32, byteorder="big") for arg in (base, exp)
-    )
+    """
+    Benchmark EXP with the result of each EXP as the next exponent.
 
-    setup = Op.CALLDATALOAD(0) + Op.CALLDATALOAD(32) + Op.DUP2 + Op.DUP2
-    attack_block = Op.DUP2 + Op.EXP
-    cleanup = Op.POP + Op.POP + Op.DUP2 + Op.DUP2
-    benchmark_test(
-        target_opcode=Op.EXP,
-        code_generator=JumpLoopGenerator(
-            setup=setup,
-            attack_block=attack_block,
-            cleanup=cleanup,
-            tx_kwargs={"data": tx_data},
-        ),
+    The exponents are random odd numbers of `exponent_size` bytes with
+    the top bit and 7/8 of all bits set, and the distinct ones are used in
+    a new random order in every round. The chain is a cycle so the loop
+    restarts with the first exponent.
+    """
+    rng = random.Random(1)
+    bits = 8 * exponent_size
+    ones = bits - bits // 8
+
+    def random_exponent() -> int:
+        middle = rng.sample(range(1, bits - 1), ones - 2)
+        return sum(1 << bit for bit in middle) | 1 | 1 << (bits - 1)
+
+    code_prefix = Op.PUSH32[0] + Op.JUMPDEST
+    code_suffix = Op.JUMP(len(Op.PUSH32[0]))
+    room = fork.max_code_size() - len(code_prefix) - len(code_suffix)
+    steps = room // len(Op.PUSH32[0] + Op.EXP)
+
+    pool = sorted({random_exponent() for _ in range(steps)})
+    exponents: list[int] = []
+    while len(exponents) < steps:
+        exponents += rng.sample(pool, len(pool))
+    exponents = exponents[:steps]
+
+    body = Bytecode()
+    for i, exponent in enumerate(exponents):
+        result = exponents[(i + 1) % len(exponents)]
+        # Odd numbers modulo 2**256 form a group of exponent 2**254, so
+        # raising to the inverse of the exponent modulo 2**254 gives the
+        # base that maps this exponent to the next one.
+        base = pow(result, pow(exponent, -1, 2**254), 2**256)
+        assert pow(base, exponent, 2**256) == result
+        body += Op.PUSH32[base] + Op.EXP
+
+    code = Op.PUSH32[exponents[0]] + Op.JUMPDEST + body + code_suffix
+    assert len(code) <= fork.max_code_size()
+    tx = Transaction(
+        to=pre.deploy_contract(code=code),
+        sender=pre.fund_eoa(),
     )
+    benchmark_test(target_opcode=Op.EXP, tx=tx)
