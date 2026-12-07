@@ -212,11 +212,8 @@ def test_mod(
 @pytest.mark.parametrize("opcode", [Op.ADDMOD, Op.MULMOD])
 def test_mod_arithmetic(
     benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-    fork: Fork,
     mod_bits: int,
     opcode: Op,
-    gas_benchmark_value: int,
 ) -> None:
     """
     Benchmark ADDMOD and MULMOD instructions.
@@ -234,8 +231,6 @@ def test_mod_arithmetic(
     """
     fixed_arg = 2**256 - 1
     num_args = 15
-
-    max_code_size = fork.max_code_size()
 
     # Pick the modulus min value so that it is _unlikely_ to drop to the lower
     # word count.
@@ -302,22 +297,13 @@ def test_mod_arithmetic(
         + Op.POP
     )
 
-    code_prefix = code_constant_pool + Op.JUMPDEST
-    code_suffix = Op.JUMP(len(code_constant_pool))
-    overhead = len(code_prefix) + len(code_suffix)
-    num_segments = (max_code_size - overhead) // len(code_segment)
-    code = code_prefix + code_segment * num_segments + code_suffix
-    assert len(code) <= max_code_size
-
-    tx = Transaction(
-        to=pre.deploy_contract(code=code),
-        data=initial_mod.to_bytes(32, byteorder="big"),
-        gas_limit=gas_benchmark_value,
-        sender=pre.fund_eoa(),
-    )
-
     benchmark_test(
-        tx=tx,
+        target_opcode=opcode,
+        code_generator=JumpLoopGenerator(
+            setup=code_constant_pool,
+            attack_block=code_segment,
+            tx_kwargs={"data": initial_mod.to_bytes(32, byteorder="big")},
+        ),
     )
 
 
