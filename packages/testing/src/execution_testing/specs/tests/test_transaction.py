@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from execution_testing import TestAddress
+from execution_testing import EOA, Frame, TestAddress
 from execution_testing.base_types import Bytes
 from execution_testing.client_clis import (
     ExecutionSpecsTransitionTool,
@@ -18,6 +18,7 @@ from execution_testing.fixtures import TransactionFixture
 from execution_testing.forks import (
     Amsterdam,
     Berlin,
+    Bogota,
     Cancun,
     Fork,
     Frontier,
@@ -25,7 +26,10 @@ from execution_testing.forks import (
 )
 from execution_testing.test_types import Transaction
 
-from ..helpers import UnexpectedExecutionFailError
+from ..helpers import (
+    UnexpectedExecutionFailError,
+    UnexpectedExecutionSuccessError,
+)
 from ..transaction import TransactionTest
 from .helpers import remove_info_metadata
 
@@ -174,13 +178,18 @@ UNDECODABLE_RLP = b"\x02\xc1\x80"
             Transaction(gas_limit=0x5208), Berlin, id="legacy_berlin"
         ),
         pytest.param(
-            Transaction(gas_limit=0x5208), Amsterdam, id="legacy_amsterdam"
-        ),
-        pytest.param(
             Transaction(ty=1, gas_limit=0x5208), Berlin, id="type_1_berlin"
         ),
         pytest.param(
             Transaction(ty=2, gas_limit=0x5208), Cancun, id="type_2_cancun"
+        ),
+        pytest.param(
+            Transaction(
+                sender=EOA(TestAddress),
+                frames=[Frame.sender(gas_limit=0x5208)],
+            ),
+            Bogota,
+            id="frame_bogota",
         ),
     ],
 )
@@ -188,9 +197,7 @@ def test_reference_check_accepts_valid_transaction(
     tx: Transaction, fork: Fork
 ) -> None:
     """Fill a transaction the reference implementation decodes."""
-    fill_transaction_test(
-        tx.with_signature_and_sender(), fork, ExecutionSpecsTransitionTool()
-    )
+    fill_transaction_test(tx, fork, ExecutionSpecsTransitionTool())
 
 
 @pytest.mark.parametrize(
@@ -229,3 +236,25 @@ def test_reference_check_skipped_for_other_transition_tools() -> None:
         Mock(spec=TransitionTool),
     )
     assert fixture.transaction == UNDECODABLE_RLP
+
+
+def test_reference_check_rejects_accepted_frame_transaction() -> None:
+    """Reject `error=` on a frame transaction the static checks accept."""
+    tx = Transaction(
+        sender=EOA(TestAddress),
+        frames=[Frame.sender(gas_limit=0x5208)],
+        error=TransactionException.INTRINSIC_GAS_TOO_LOW,
+    )
+    with pytest.raises(UnexpectedExecutionSuccessError):
+        fill_transaction_test(tx, Bogota, ExecutionSpecsTransitionTool())
+
+
+def test_reference_check_rejects_invalid_frame_transaction() -> None:
+    """Require `error=` on a frame transaction the static checks reject."""
+    tx = Transaction(
+        sender=EOA(TestAddress),
+        nonce=2**64 - 1,
+        frames=[Frame.sender(gas_limit=0x5208)],
+    )
+    with pytest.raises(UnexpectedExecutionFailError):
+        fill_transaction_test(tx, Bogota, ExecutionSpecsTransitionTool())
