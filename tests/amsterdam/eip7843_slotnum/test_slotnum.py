@@ -101,7 +101,7 @@ def test_slotnum_gas_cost(
 
     # Caller calls the callee with limited gas and stores result
     caller_code = Op.SSTORE(0, Op.CALL(gas=call_gas, address=callee_address))
-    caller_address = pre.deploy_contract(caller_code)
+    caller_address = pre.deploy_contract(caller_code, storage={0: 0xBA5E})
 
     tx = Transaction(
         sender=pre.fund_eoa(),
