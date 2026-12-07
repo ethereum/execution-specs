@@ -24,6 +24,7 @@ from execution_testing import (
     BlockchainTestFiller,
     Bytecode,
     Conditional,
+    Fork,
     Frame,
     Initcode,
     Op,
@@ -419,12 +420,14 @@ def test_created_account_last_write_decides_bal_form(
 def test_created_account_selfdestructs_across_frames(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
+    fork: Fork,
 ) -> None:
     """
     Verify an account created in one frame that adopts code and
     self-destructs in a later frame holds the adopted code in the frames
     after it, and is deleted once, after the last frame, with no code change
-    in the BAL.
+    in the BAL (or keeps the adopted code under EIP-4758, which only sweeps
+    the balance).
     """
     template_code = Op.MSTORE(0, MARKER_A) + Op.RETURN(0, 32)
     template = pre.deploy_contract(template_code)
@@ -460,21 +463,32 @@ def test_created_account_selfdestructs_across_frames(
         ],
     )
 
+    created_post: Account | None
+    if fork.is_eip_enabled(4758):
+        # EIP-4758 only sweeps the balance, so the account keeps the
+        # code it adopted.
+        created_bal = BalAccountExpectation(
+            nonce_changes=[BalNonceChange(block_access_index=1, post_nonce=1)],
+            code_changes=adoption(1, template_code),
+        )
+        created_post = Account(code=template_code, nonce=1)
+    else:
+        # EIP-7928: an account deleted at the end of the transaction
+        # that created it records no changes.
+        created_bal = BalAccountExpectation(
+            nonce_changes=[],
+            code_changes=[],
+            balance_changes=[],
+        )
+        created_post = Account.NONEXISTENT
+
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
                 txs=[tx],
                 expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations={
-                        # EIP-7928: an account deleted at the end of the
-                        # transaction that created it records no changes.
-                        created: BalAccountExpectation(
-                            nonce_changes=[],
-                            code_changes=[],
-                            balance_changes=[],
-                        ),
-                    }
+                    account_expectations={created: created_bal}
                 ),
             )
         ],
@@ -482,6 +496,6 @@ def test_created_account_selfdestructs_across_frames(
             probe: Account(
                 storage={0: template_code.keccak256(), 1: MARKER_A}
             ),
-            created: Account.NONEXISTENT,
+            created: created_post,
         },
     )
