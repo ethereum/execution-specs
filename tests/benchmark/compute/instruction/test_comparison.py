@@ -97,22 +97,29 @@ def test_comparison(
 
 
 @pytest.mark.repricing
+@pytest.mark.parametrize("operand", [Op.DUP1, Op.PUSH1, Op.PUSH3, Op.PUSH31])
 def test_gt(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     fork: Fork,
+    operand: Op,
 ) -> None:
     """
     Benchmark GT instruction with unpredictable results.
 
-    Each GT compares a value from a PUSH31 with the previous result. The
-    pushed values make the results a random sequence of zeros and ones.
+    Each GT compares a value from the operand instruction with the previous
+    result. The values make the results a random sequence of zeros and ones.
     """
     rng = random.Random(1)  # Use random with a fixed seed.
-    setup = Op.PUSH1(1)
+    if operand == Op.DUP1:
+        # 0, 1 and 2 stay on the stack under the previous result.
+        setup = Op.PUSH1(0) + Op.PUSH1(1) + Op.PUSH1(2) + Op.PUSH1(1)
+        dups = [Op.DUP4, Op.DUP3, Op.DUP2]
+    else:
+        setup = Op.PUSH1(1)
     loop_back = Op.JUMP(len(setup))
     room = fork.max_code_size() - len(setup + Op.JUMPDEST + loop_back)
-    count = room // len(Op.PUSH31[0] + Op.GT)
+    count = room // (len(operand + Op.GT) + operand.data_portion_length)
     # The last result is 1, as the setup's, so every loop pass is the same.
     results = [rng.getrandbits(1) for _ in range(count - 1)] + [1]
 
@@ -120,7 +127,12 @@ def test_gt(
     previous = 1
     for result in results:
         # GT(previous + result, previous) is result.
-        body += Op.PUSH31[previous + result] + Op.GT
+        body += (
+            dups[previous + result]
+            if operand == Op.DUP1
+            else operand[previous + result]
+        )
+        body += Op.GT
         previous = result
 
     code = setup + body + loop_back
