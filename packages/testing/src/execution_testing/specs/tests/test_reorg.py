@@ -290,6 +290,35 @@ def test_fill_serializes_versions_and_tx_index_as_decimal_strings(
     )
 
 
+@pytest.mark.parametrize(
+    "accounts",
+    [
+        pytest.param([], id="no_accounts"),
+        pytest.param([Address(0x8253), Address(0x8254)], id="two_accounts"),
+    ],
+)
+def test_fixture_config_carries_zero_nonce_storage_accounts(
+    default_t8n: TransitionTool, accounts: List[Address]
+) -> None:
+    """
+    The fixture's chain configuration names the EIP-8253 accounts the test
+    was filled with, so a client that consumes it is given the same list.
+    """
+    test = ReorgTest(
+        fork=Cancun,
+        genesis_environment=Environment(),
+        pre=pre_alloc(),
+        blocks=[ReorgBlock(label="a1", txs=[tx(0, 1)])],
+        steps=[NewPayloadStep(block="a1"), ForkchoiceUpdatedStep(head="a1")],
+        zero_nonce_storage_accounts=accounts,
+    )
+    fixture = test.generate(
+        t8n=default_t8n, fixture_format=BlockchainEngineReorgFixture
+    ).fixture
+    assert isinstance(fixture, BlockchainEngineReorgFixture)
+    assert fixture.config.zero_nonce_storage_accounts == (accounts or None)
+
+
 def test_build_request_version_follows_attributes_fork(
     default_t8n: TransitionTool,
 ) -> None:
