@@ -239,6 +239,8 @@ def test_self_transfer_exceeding_balance_reverts(
     tx = Transaction(
         sender=sender,
         frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
             Frame.sender(
@@ -247,7 +249,6 @@ def test_self_transfer_exceeding_balance_reverts(
                 outcome=FrameOutcome.REVERT,
             ),
         ],
-        signatures=[sender, payer],
     ).resolve_frames(fork, payer=payer)
 
     state_test(
