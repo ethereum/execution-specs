@@ -303,12 +303,20 @@ def frame_transaction_gas(
     assert tx.frames is not None
     proof_frames = tx.frames[: len(tx.frames) - len(frame_receipts)]
     assert all(frame.mode == Spec8141.MODE_PROOF for frame in proof_frames)
+    nonce_keys = tx.nonce_keys or ()
+    nonce_seq = int(tx.nonce)
     intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
         frames=tx.frames,
+        sender=tx.sender,
+        nonce_keys=nonce_keys,
+        nonce_seq=nonce_seq,
         return_cost_deducted_prior_execution=True,
     )
     floor = fork.frame_transaction_data_floor_cost_calculator()(
-        frames=tx.frames
+        frames=tx.frames,
+        sender=tx.sender,
+        nonce_keys=nonce_keys,
+        nonce_seq=nonce_seq,
     )
     execution_used = intrinsic + sum(
         int(frame.gas_limit) for frame in proof_frames
@@ -334,11 +342,19 @@ def frame_max_gas(fork: Fork, tx: Transaction) -> Tuple[int, int]:
     budgets.
     """
     assert tx.frames is not None
+    nonce_keys = tx.nonce_keys or ()
+    nonce_seq = int(tx.nonce)
     max_gas = fork.frame_transaction_intrinsic_cost_calculator()(
-        frames=tx.frames
+        frames=tx.frames,
+        sender=tx.sender,
+        nonce_keys=nonce_keys,
+        nonce_seq=nonce_seq,
     )
     floor = fork.frame_transaction_data_floor_cost_calculator()(
-        frames=tx.frames
+        frames=tx.frames,
+        sender=tx.sender,
+        nonce_keys=nonce_keys,
+        nonce_seq=nonce_seq,
     )
     state_gas = sum(int(frame.state_gas_limit) for frame in tx.frames)
     return max_gas, floor + state_gas

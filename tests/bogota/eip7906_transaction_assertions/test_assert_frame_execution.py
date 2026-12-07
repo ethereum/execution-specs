@@ -343,16 +343,25 @@ def test_frameparam_reads_assert_mode(
 ) -> None:
     """
     Report an `ASSERT` frame's mode through `FRAMEPARAM`, read by an
-    earlier frame and by the `ASSERT` frame itself.
+    earlier frame and by the `ASSERT` frame itself, and tell it apart
+    from the mode of the sender's proof frame.
     """
     sender = pre.fund_eoa()
     # The sender's proof frame, the `VERIFY` frame and the body frame
     # precede the `ASSERT` frame.
+    proof_index = 0
     assert_index = 3
-    mode = Op.FRAMEPARAM(assert_index, Spec8141.FRAMEPARAM_MODE)
-    recorder = pre.deploy_contract(code=Op.SSTORE(SLOT_A, mode) + Op.STOP)
+    proof_mode = Op.FRAMEPARAM(proof_index, Spec8141.FRAMEPARAM_MODE)
+    assert_mode = Op.FRAMEPARAM(assert_index, Spec8141.FRAMEPARAM_MODE)
+    recorder = pre.deploy_contract(
+        code=Op.SSTORE(SLOT_A, assert_mode)
+        + Op.SSTORE(SLOT_B, proof_mode)
+        + Op.STOP
+    )
     assertion = pre.deploy_contract(
-        code=expect_eq(mode, Spec.MODE_ASSERT) + Op.STOP
+        code=expect_eq(assert_mode, Spec.MODE_ASSERT)
+        + expect_eq(proof_mode, Spec8141.MODE_PROOF)
+        + Op.STOP
     )
 
     state_test(
@@ -366,7 +375,12 @@ def test_frameparam_reads_assert_mode(
         ),
         post={
             sender: Account(nonce=1),
-            recorder: Account(storage={SLOT_A: Spec.MODE_ASSERT}),
+            recorder: Account(
+                storage={
+                    SLOT_A: Spec.MODE_ASSERT,
+                    SLOT_B: Spec8141.MODE_PROOF,
+                }
+            ),
         },
     )
 

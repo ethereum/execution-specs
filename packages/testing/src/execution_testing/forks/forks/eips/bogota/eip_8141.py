@@ -76,6 +76,14 @@ class EIP8141(BaseFork):
         ] + super(EIP8141, cls).valid_opcodes()
 
     @classmethod
+    def frame_mode_count(cls) -> int:
+        """
+        The `DEFAULT`, `VERIFY`, `SENDER` and `PROOF` frame modes are
+        introduced.
+        """
+        return 4
+
+    @classmethod
     def protocol_verifiers(cls) -> List[Address]:
         """
         Add the secp256k1, P-256 and leanSPHINCS protocol verifiers.
@@ -88,14 +96,6 @@ class EIP8141(BaseFork):
             P256_VERIFIER,
             LEANSPHINCS_VERIFIER,
         ] + super(EIP8141, cls).protocol_verifiers()
-
-    @classmethod
-    def frame_mode_count(cls) -> int:
-        """
-        The `DEFAULT`, `VERIFY` and `SENDER` frame modes are introduced
-        as 0 to 2 and `PROOF` as 4, so 3 is the first undefined mode.
-        """
-        return 3
 
     @classmethod
     def gas_costs(cls) -> GasCosts:
@@ -151,7 +151,7 @@ class EIP8141(BaseFork):
     ) -> List[Bytes]:
         """
         Return the transaction's byte fields priced as calldata: the
-        `data` of each frame, plus any nonce field encoding priced by a
+        `data` of each frame plus any nonce field encoding priced by a
         later EIP.
 
         The canonical signature hash commits only to the length of the
@@ -192,10 +192,10 @@ class EIP8141(BaseFork):
     ) -> int:
         """
         Return the costs a frame transaction always pays regardless of
-        execution: the base cost, the per-frame cost, the value transfer
-        cost of each value-bearing frame whose explicit target differs
-        from the sender, and any nonce key access cost priced by a later
-        EIP.
+        execution: the base cost, the per-frame cost, the value
+        transfer cost of each value-bearing frame whose explicit target
+        differs from the sender, and any nonce key access cost priced
+        by a later EIP.
         """
         gas_costs = cls.gas_costs()
         value_transfer_cost = 0

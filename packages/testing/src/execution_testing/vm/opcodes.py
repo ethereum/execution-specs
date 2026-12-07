@@ -6024,11 +6024,12 @@ class Opcodes(Opcode, Enum):
     Push transaction-scoped information of the executing EIP-8141 frame
     transaction (type, nonce, sender, max priority fee per gas, max fee,
     blob count, signature hash, frame count, current frame index, state
-    gas left).
+    gas left) and, with EIP-8250, of its nonce keys (legacy nonce, nonce
+    key count, hash of the nonce keys, first nonce key).
 
     Inputs
     ----
-    - param: parameter selector (0x00-0x04, 0x07-0x0B)
+    - param: parameter selector (0x00-0x04, 0x07-0x0F)
 
     Outputs
     ----

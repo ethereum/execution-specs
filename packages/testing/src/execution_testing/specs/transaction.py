@@ -67,6 +67,8 @@ class TransactionTest(BaseTest):
             return frame_intrinsic_gas_cost_calculator(
                 frames=signed.frames,
                 sender=signed.sender,
+                nonce_keys=signed.nonce_keys or (),
+                nonce_seq=int(signed.nonce),
                 return_cost_deducted_prior_execution=True,
             )
         intrinsic_gas_cost_calculator = (

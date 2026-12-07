@@ -14,7 +14,7 @@ class ReferenceSpec:
 
 
 ref_spec_7906 = ReferenceSpec(
-    "EIPS/eip-7906.md", "2eff6bf25be056fc3c3342d376865e0f684bc16b"
+    "EIPS/eip-7906.md", "98fa6ef28454b9c6a8c0947203d78ea637c68446"
 )
 
 
@@ -25,7 +25,7 @@ class Spec:
     https://eips.ethereum.org/EIPS/eip-7906.
     """
 
-    MODE_ASSERT = 3
+    MODE_ASSERT = 4
     """The `ASSERT` frame mode value."""
 
     TXTRACE_OPCODE = 0xB6

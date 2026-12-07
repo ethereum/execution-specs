@@ -949,6 +949,7 @@ class Transaction(
     authorization_list: List[AuthorizationTuple] | None = None
 
     frames: List[Frame] | None = None
+    nonce_keys: List[HexNumber] | None = None
     prove_sender: bool = Field(True, exclude=True)
     """
     Whether a frame transaction whose sender holds a key and whose frames
@@ -961,7 +962,6 @@ class Transaction(
     Whether the sender's proof frame was added and the expected receipt
     does not list its receipt, see `expected_receipt_as_sent`.
     """
-    nonce_keys: List[HexNumber] | None = None
 
     secret_key: Hash | None = None
     error: List[TransactionException] | TransactionException | None = Field(
@@ -1176,7 +1176,11 @@ class Transaction(
             assert self.frames is None, "frames must be None"
             assert self.nonce_keys is None, "nonce_keys must be None"
 
-        if "nonce" not in self.model_fields_set and self.sender is not None:
+        if (
+            "nonce" not in self.model_fields_set
+            and self.sender is not None
+            and not self.nonce_keys
+        ):
             self.nonce = HexNumber(self.sender.get_nonce())
 
     def with_error(
@@ -1298,6 +1302,8 @@ class Transaction(
         anchors: Dict[str, Any] = dict(
             frames=self.frames,
             sender=self.sender,
+            nonce_keys=self.nonce_keys or (),
+            nonce_seq=int(self.nonce),
         )
         intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
             return_cost_deducted_prior_execution=True, **anchors

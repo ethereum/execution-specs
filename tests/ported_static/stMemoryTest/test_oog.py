@@ -74,7 +74,11 @@ SPECIAL_CASED = {Op.REVERT}
 # transaction, or an `ASSERT` frame for EIP-7906's. This test's legacy
 # transaction halts them before they touch memory, so the success flag
 # observes nothing. The frame transaction suites price them.
-FRAME_TRANSACTION_ONLY = {Op.APPROVE, Op.FRAMEDATACOPY, Op.EVENTDATACOPY}
+FRAME_TRANSACTION_ONLY = {
+    Op.APPROVE,
+    Op.FRAMEDATACOPY,
+    Op.EVENTDATACOPY,
+}
 
 
 def operations_by_fork(fork: Fork) -> Generator[str, None, None]:

@@ -47,6 +47,10 @@ class TransactionParameter(UintEnum):
     FRAME_COUNT = Uint(0x09)
     CURRENT_FRAME_INDEX = Uint(0x0A)
     STATE_GAS_LEFT = Uint(0x0B)
+    LEGACY_NONCE = Uint(0x0C)
+    NONCE_KEY_COUNT = Uint(0x0D)
+    NONCE_KEYS_HASH = Uint(0x0E)
+    NONCE_KEY_0 = Uint(0x0F)
 
 
 @final
@@ -171,13 +175,13 @@ def txparam(evm: Evm) -> None:
     elif param == TransactionParameter.STATE_GAS_LEFT:
         # State gas remaining in the executing frame's pool.
         value = U256(frame_context.state_gas_left)
-    elif param == U256(0x0D):
+    elif param == TransactionParameter.LEGACY_NONCE:
         value = U256(frame_context.legacy_nonce)
-    elif param == U256(0x0E):
+    elif param == TransactionParameter.NONCE_KEY_COUNT:
         value = U256(len(tx.nonce_keys))
-    elif param == U256(0x0F):
+    elif param == TransactionParameter.NONCE_KEYS_HASH:
         value = U256.from_be_bytes(nonce_keys_hash(tx))
-    elif param == U256(0x10):
+    elif param == TransactionParameter.NONCE_KEY_0:
         value = tx.nonce_keys[0] if tx.nonce_keys else U256(0)
     else:
         raise InvalidParameter("undefined TXPARAM parameter")

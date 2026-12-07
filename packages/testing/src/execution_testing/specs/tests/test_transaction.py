@@ -3,13 +3,26 @@
 import json
 from os.path import realpath
 from pathlib import Path
+from typing import Any, Dict
 
 import pytest
+from ethereum.forks.bogota.transactions import decode_transaction
+from ethereum.forks.bogota.transactions.frame_transaction import (
+    MAX_NONCE_SEQ,
+    FrameTransaction,
+    calculate_frame_transaction_intrinsic_cost,
+)
 
-from execution_testing import TestAddress
+from execution_testing import TestAddress, TestPrivateKey
 from execution_testing.fixtures import TransactionFixture
-from execution_testing.forks import Amsterdam, Fork, Frontier, Shanghai
-from execution_testing.test_types import Transaction
+from execution_testing.forks import (
+    Amsterdam,
+    Bogota,
+    Fork,
+    Frontier,
+    Shanghai,
+)
+from execution_testing.test_types import EOA, Frame, Transaction
 
 from ..transaction import TransactionTest
 from .helpers import remove_info_metadata
@@ -117,3 +130,46 @@ def test_amsterdam_transaction_fixture_intrinsic_gas(
     assert isinstance(fixture, TransactionFixture)
     result = next(iter(fixture.result.values()))
     assert result.intrinsic_gas == expected_intrinsic_gas
+
+
+@pytest.mark.parametrize(
+    "nonce_fields",
+    [
+        pytest.param({"nonce": 2**32}, id="account_nonce"),
+        pytest.param({"nonce_keys": [1], "nonce": 2**32}, id="one_key"),
+        pytest.param({"nonce_keys": [1, 2**255]}, id="two_keys"),
+        pytest.param(
+            {"nonce_keys": [1], "nonce": int(MAX_NONCE_SEQ)},
+            id="single_use_key",
+        ),
+    ],
+)
+def test_bogota_frame_transaction_fixture_intrinsic_gas(
+    nonce_fields: Dict[str, Any],
+) -> None:
+    """
+    The fixture of a frame transaction gives the intrinsic gas that the
+    spec derives from the encoded transaction, which prices the nonce
+    keys and the nonce sequence.
+    """
+    fixture = (
+        TransactionTest(
+            tx=Transaction(
+                sender=EOA(key=TestPrivateKey),
+                frames=[Frame.verify(), Frame.sender()],
+                **nonce_fields,
+            ),
+            fork=Bogota,
+        )
+        .generate(
+            t8n=None,  # type: ignore
+            fixture_format=TransactionFixture,
+        )
+        .fixture
+    )
+    assert isinstance(fixture, TransactionFixture)
+    spec_tx = decode_transaction(bytes(fixture.transaction))
+    assert isinstance(spec_tx, FrameTransaction)
+    assert fixture.result[Bogota].intrinsic_gas == int(
+        calculate_frame_transaction_intrinsic_cost(spec_tx).execution
+    )

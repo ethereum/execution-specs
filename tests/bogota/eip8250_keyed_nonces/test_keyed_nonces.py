@@ -1407,17 +1407,31 @@ def test_txparam_nonce_fields(
     )
 
 
-def test_txparam_first_undefined_selector_halts(
-    state_test: StateTestFiller, pre: Alloc
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param(Spec.TXPARAM_FIRST_UNDEFINED, id="first_undefined"),
+        pytest.param(
+            0x100 | Spec.TXPARAM_LEGACY_NONCE, id="byte_aliased_legacy_nonce"
+        ),
+        pytest.param(
+            (1 << 255) | Spec.TXPARAM_LEGACY_NONCE,
+            id="high_bit_aliased_legacy_nonce",
+        ),
+    ],
+)
+def test_txparam_undefined_selector_halts(
+    state_test: StateTestFiller, pre: Alloc, selector: int
 ) -> None:
     """
-    Halt on the first `TXPARAM` selector past this EIP's, discarding a
-    marker written before the read.
+    Halt on the first `TXPARAM` selector past this EIP's and on wider
+    values whose low byte aliases a defined EIP-8250 selector,
+    discarding a marker written before the read.
     """
     sender = pre.fund_eoa()
     probe = pre.deploy_contract(
         code=Op.SSTORE(SLOT_RESULT, 0xFF)
-        + Op.POP(Op.TXPARAM(Spec.TXPARAM_FIRST_UNDEFINED))
+        + Op.POP(Op.TXPARAM(selector))
         + Op.STOP
     )
     probe_frame = Frame.default(target=probe)

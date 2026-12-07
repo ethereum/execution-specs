@@ -1,7 +1,6 @@
 """Test suite for transaction signing and serialization."""
 
 import json
-from dataclasses import fields
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
 
@@ -11,9 +10,15 @@ from ethereum.forks.bogota.transactions import (
     get_transaction_hash,
 )
 from ethereum.forks.bogota.transactions.frame_transaction import (
+    MAX_NONCE_SEQ,
     FrameTransaction,
+    calculate_frame_transaction_intrinsic_cost,
     compute_frame_signature_hash,
 )
+from ethereum.forks.bogota.transactions.frame_transaction import (
+    FrameMode as SpecFrameMode,
+)
+from ethereum_types.bytes import Bytes0
 from pydantic import ValidationError
 from spec256k1 import PublicKey
 
@@ -1055,6 +1060,44 @@ def test_frame_settlement_unpinned_without_total() -> None:
     assert tx.expected_receipt.cumulative_gas_used is None
 
 
+@pytest.mark.parametrize(
+    "nonce_fields",
+    [
+        pytest.param({"nonce": 2**32}, id="account_nonce"),
+        pytest.param({"nonce_keys": [1], "nonce": 2**32}, id="one_key"),
+        pytest.param({"nonce_keys": [1, 2**255]}, id="two_keys"),
+        pytest.param(
+            {"nonce_keys": [1], "nonce": int(MAX_NONCE_SEQ)},
+            id="single_use_key",
+        ),
+    ],
+)
+def test_frame_settlement_prices_nonce_fields(
+    nonce_fields: Dict[str, Any],
+) -> None:
+    """
+    The settlement prices the nonce keys and the nonce sequence as the
+    spec does: it charges the frames' gas plus the intrinsic cost that
+    the spec derives from the encoded transaction, and holds the same
+    calldata floor.
+    """
+    tx = Transaction(
+        sender=EOA(key=SIGNING_KEY),
+        frames=[Frame.verify(), Frame.default(gas_used=0)],
+        **nonce_fields,
+    ).resolve_frames(Bogota)
+    assert tx.frames is not None
+    settlement = tx.frame_settlement(Bogota)
+    spec_tx = decode_transaction(bytes(tx.with_signature_and_sender().rlp()))
+    assert isinstance(spec_tx, FrameTransaction)
+    intrinsic = calculate_frame_transaction_intrinsic_cost(spec_tx)
+    frames_gas = sum(
+        int(frame.receipt(Bogota).gas_used or 0) for frame in tx.frames
+    )
+    assert settlement.execution_gas == int(intrinsic.execution) + frames_gas
+    assert settlement.calldata_floor == int(intrinsic.calldata_floor)
+
+
 # Proof frames signed by the sender
 
 
@@ -1230,37 +1273,93 @@ EIP_HASH_VECTORS = json.loads(
         Path(__file__).resolve().parents[6]
         / "tests"
         / "bogota"
-        / "eip8141_frame_transactions"
+        / "eip8250_keyed_nonces"
         / "transaction_hash_vectors.json"
     ).read_text()
 )
 """
-The transaction hash vectors of EIP-8141: the copy of the EIP's
-`assets/eip-8141/transaction-hash-vectors.json` kept with the EIP's tests,
-which read the same file.
+The transaction hash vectors of EIP-8250: the copy of the EIP's
+`assets/eip-8250/transaction-hash-vectors.json` kept with the EIP's tests,
+which read the same file. EIP-8250 extends the EIP-8141 frame
+transaction envelope with `nonce_keys`, superseding the unkeyed EIP-8141
+vectors on Bogota.
 """
 
 
-@pytest.mark.skipif(
-    any(field.name == "nonce_keys" for field in fields(FrameTransaction)),
-    reason=(
-        "the vectors encode a single nonce, which EIP-8250 replaces with "
-        "`nonce_keys` and `nonce_seq`"
-    ),
-)
 @pytest.mark.parametrize(
     "vector", EIP_HASH_VECTORS, ids=lambda vector: vector["name"]
 )
 def test_frame_tx_hash_eip_vectors(vector: Dict[str, Any]) -> None:
     """
     The spec gives each of the EIP's example transactions the canonical
-    signature hash and the identifying hash that the EIP lists for it.
+    signature hash, witness digests, identifying hash and intrinsic gas
+    that the EIP and framework expect for it.
     """
     encoded = bytes(Bytes(vector["rawTransaction"]))
     tx = decode_transaction(encoded)
     assert isinstance(tx, FrameTransaction)
     assert compute_frame_signature_hash(tx) == Hash(vector["sigHash"])
+    proof_digests = [
+        Hash(keccak256(bytes(frame.data[64:])))
+        for frame in tx.frames
+        if frame.mode == SpecFrameMode.PROOF
+    ]
+    assert proof_digests == [Hash(digest) for digest in vector["proofDigests"]]
+    assert Hash(
+        keccak256(b"".join(bytes(digest) for digest in proof_digests))
+    ) == Hash(vector["witnessHash"])
     assert get_transaction_hash(encoded) == Hash(vector["txHash"])
+
+    # Verify spec and framework intrinsic gas and calldata floor agree.
+    spec_intrinsic = calculate_frame_transaction_intrinsic_cost(tx)
+    testing_frames = [
+        Frame(
+            mode=int(frame.mode),
+            flags=int(frame.flags),
+            target=None if isinstance(frame.to, Bytes0) else Address(frame.to),
+            gas_limit=int(frame.gas_limits.execution),
+            state_gas_limit=int(frame.gas_limits.state),
+            value=int(frame.value),
+            data=Bytes(frame.data),
+        )
+        for frame in tx.frames
+    ]
+    nonce_keys = [int(key) for key in tx.nonce_keys]
+    nonce_seq = int(tx.nonce_seq)
+    sender = Address(tx.sender)
+    assert int(spec_intrinsic.execution) == (
+        Bogota.frame_transaction_intrinsic_cost_calculator()(
+            frames=testing_frames,
+            sender=sender,
+            nonce_keys=nonce_keys,
+            nonce_seq=nonce_seq,
+            return_cost_deducted_prior_execution=True,
+        )
+    )
+    assert int(spec_intrinsic.calldata_floor) == (
+        Bogota.frame_transaction_data_floor_cost_calculator()(
+            frames=testing_frames,
+            sender=sender,
+            nonce_keys=nonce_keys,
+            nonce_seq=nonce_seq,
+        )
+    )
+
+
+def test_keyed_nonce_tx_does_not_mutate_eoa_nonce() -> None:
+    """
+    Constructing a keyed-nonce frame transaction without an explicit
+    `nonce` keeps `nonce == 0` and leaves the sender EOA's account nonce
+    counter untouched.
+    """
+    sender = EOA(key=SIGNING_KEY, nonce=5)
+    tx = Transaction(
+        sender=sender,
+        nonce_keys=[1],
+        frames=[Frame.verify()],
+    )
+    assert tx.nonce == 0
+    assert sender.nonce == 5
 
 
 @pytest.mark.parametrize(
