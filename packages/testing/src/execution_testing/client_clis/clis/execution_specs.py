@@ -309,6 +309,9 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             "FrameTransactionExecutionError"
         ),
+        TransactionException.TYPE_6_NONCE_MANAGER_MISSING: (
+            "NonceManagerMissingError"
+        ),
     }
     mapping_regex: ClassVar[Dict[ExceptionBase, str]] = {
         # An in-range r that is not the x-coordinate of any secp256k1 point:

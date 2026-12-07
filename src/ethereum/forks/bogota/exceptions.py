@@ -199,6 +199,13 @@ class InvalidFrameError(InvalidTransaction):
     """  # noqa: E501
 
 
+class NonceManagerMissingError(InvalidTransaction):
+    """
+    A frame transaction selects nonce keys, but the nonce manager does not
+    hold its canonical code.
+    """
+
+
 class FrameTransactionExecutionError(InvalidTransaction):
     """
     A frame transaction violated a validity rule that is only checkable
