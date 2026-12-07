@@ -284,7 +284,7 @@ def test_assert_frame_approval_scope_is_inert(
                 assert_frame(fork, flags=scope),
             ],
             expected_receipt=TransactionReceipt(
-                payer=sender, frame_receipts=success_receipts(4)
+                payer=sender, frame_receipts=success_receipts(3)
             ),
         ),
         post={
@@ -323,10 +323,9 @@ def test_assert_frame_approval_scope_does_not_lift_static(
             ],
             expected_receipt=TransactionReceipt(
                 payer=sender,
-                frame_receipts=[
-                    FrameReceipt(status=Spec8141.STATUS_SUCCESS),
-                    *reverted_body_receipts(fork, 1, assertion_halts=True),
-                ],
+                frame_receipts=reverted_body_receipts(
+                    fork, 1, assertion_halts=True
+                ),
             ),
         ),
         post={
@@ -344,9 +343,12 @@ def test_frameparam_reads_assert_mode(
 ) -> None:
     """
     Report an `ASSERT` frame's mode through `FRAMEPARAM`, read by an
-    earlier frame and by the `ASSERT` frame itself.
+    earlier frame and by the `ASSERT` frame itself, and tell it apart
+    from the mode of the sender's proof frame.
     """
     sender = pre.fund_eoa()
+    # The sender's proof frame, the `VERIFY` frame and the body frame
+    # precede the `ASSERT` frame.
     proof_index = 0
     assert_index = 3
     proof_mode = Op.FRAMEPARAM(proof_index, Spec8141.FRAMEPARAM_MODE)
@@ -515,7 +517,6 @@ def test_diff_instructions_outside_assert(
             expected_receipt=TransactionReceipt(
                 payer=sender,
                 frame_receipts=[
-                    FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     FrameReceipt(
                         status=Spec8141.STATUS_FAILURE,

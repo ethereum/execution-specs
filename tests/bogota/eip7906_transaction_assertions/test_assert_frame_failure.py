@@ -534,15 +534,6 @@ def test_assert_frame_gas_settlement(
             assert_frame(fork, target=later),
         ],
     )
-    assert tx.frames is not None
-    receipts = [
-        FrameReceipt(
-            status=Spec8141.STATUS_SUCCESS,
-            gas_used=int(tx.frames[0].gas_limit),
-            state_gas_used=0,
-        ),
-        *receipts,
-    ]
     payer_used, block_gas_used = frame_transaction_gas(
         fork,
         tx,
@@ -607,7 +598,6 @@ def test_failed_assertion_keeps_prefix_deployment(
                 payer=sender,
                 frame_receipts=[
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
-                    FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     *reverted_body_receipts(fork, 1),
                 ],
             ),
@@ -651,7 +641,6 @@ def test_failed_assertion_charges_sponsor(
                 payer=sponsor,
                 frame_receipts=[
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
-                    FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     *reverted_body_receipts(fork, 1),
                 ],
             ),
@@ -689,7 +678,6 @@ def test_body_revert_restores_prefix_state_charge(
         code=Op.REVERT(0, 0) if assert_fails else Op.STOP
     )
     receipts = [
-        FrameReceipt(status=Spec8141.STATUS_SUCCESS, state_gas_used=0),
         FrameReceipt(
             status=Spec8141.STATUS_SUCCESS,
             state_gas_used=charge if assert_fails else 0,
@@ -844,15 +832,6 @@ def test_frames_before_payment_approval_survive_failed_assertion(
             assert_frame(fork, target=assertion),
         ],
     )
-    assert tx.frames is not None
-    receipts = [
-        FrameReceipt(
-            status=Spec8141.STATUS_SUCCESS,
-            gas_used=int(tx.frames[0].gas_limit),
-            state_gas_used=0,
-        ),
-        *receipts,
-    ]
     payer_used, block_gas_used = frame_transaction_gas(
         fork, tx, receipts, refundable=0
     )
@@ -891,7 +870,6 @@ def test_failed_assertion_keeps_prefix_state_gas(
     body = state_creations(pre, fork)
     assertion = pre.deploy_contract(code=Op.REVERT(0, 0))
     receipts = [
-        FrameReceipt(status=Spec8141.STATUS_SUCCESS, state_gas_used=0),
         FrameReceipt(status=Spec8141.STATUS_SUCCESS, state_gas_used=0),
         *[
             FrameReceipt(status=Spec8141.STATUS_SUCCESS, state_gas_used=gas)
@@ -963,7 +941,6 @@ def test_failed_assertion_keeps_prefix_storage_change(
             expected_receipt=TransactionReceipt(
                 payer=sponsor,
                 frame_receipts=[
-                    FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
                     FrameReceipt(status=Spec8141.STATUS_SUCCESS),
@@ -1051,9 +1028,6 @@ def test_failed_assertion_keeps_keyed_nonce_consumption(
             expected_receipt=TransactionReceipt(
                 payer=sender,
                 frame_receipts=[
-                    FrameReceipt(
-                        status=Spec8141.STATUS_SUCCESS, state_gas_used=0
-                    ),
                     FrameReceipt(
                         status=Spec8141.STATUS_SUCCESS,
                         state_gas_used=verify_state_gas,

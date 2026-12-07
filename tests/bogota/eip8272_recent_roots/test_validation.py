@@ -29,6 +29,7 @@ from execution_testing import (
     TransactionReceipt,
 )
 
+from ..eip8141_frame_transactions.helpers import as_sent
 from ..eip8141_frame_transactions.spec import Spec as FrameSpec
 from .helpers import recent_root_frame, validation_gas
 from .spec import (
@@ -118,11 +119,7 @@ def run_verifier(
                 state_gas_used=0,
             )
         expected_receipt = TransactionReceipt(
-            payer=sender,
-            frame_receipts=[
-                FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
-                *frame_receipts,
-            ],
+            payer=sender, frame_receipts=frame_receipts
         )
 
     state_test(
@@ -379,7 +376,6 @@ def test_validation_call_with_value_reverts(
                 payer=sender,
                 frame_receipts=[
                     FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
-                    FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                     FrameReceipt(status=FrameSpec.STATUS_FAILURE),
                 ],
             ),
@@ -563,7 +559,6 @@ def test_frame_position(
                     frame_receipts=[
                         FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                         FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
-                        FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                         FrameReceipt(
                             status=FrameSpec.STATUS_SUCCESS,
                             gas_used=verifier_gas,
@@ -657,29 +652,49 @@ def test_later_frame_reads_verifier_frame(
     last_offset = (tuples - 1) * Spec.RECENT_ROOT_TUPLE_BYTES
 
     sender = pre.fund_eoa()
+    verifier = recent_root_frame(
+        [validation_tuple(*reference) for reference in references]
+    )
+    # The sender's proof frame leads the frames the transaction carries,
+    # so the reader addresses the verifier frame by its index as sent.
+    verifier_index = as_sent(sender, [verifier]).index(verifier)
+    assert verifier_index == 1
     storage = Storage()
     reads: List[tuple[int | bytes, Bytecode]] = [
         (
             Spec.RECENT_ROOT_ADDRESS,
-            Op.FRAMEPARAM(1, FrameSpec.FRAMEPARAM_RESOLVED_TARGET),
+            Op.FRAMEPARAM(
+                verifier_index, FrameSpec.FRAMEPARAM_RESOLVED_TARGET
+            ),
         ),
-        (FrameSpec.MODE_VERIFY, Op.FRAMEPARAM(1, FrameSpec.FRAMEPARAM_MODE)),
+        (
+            FrameSpec.MODE_VERIFY,
+            Op.FRAMEPARAM(verifier_index, FrameSpec.FRAMEPARAM_MODE),
+        ),
         (
             FrameSpec.APPROVE_NONE,
-            Op.FRAMEPARAM(1, FrameSpec.FRAMEPARAM_FLAGS),
+            Op.FRAMEPARAM(verifier_index, FrameSpec.FRAMEPARAM_FLAGS),
         ),
-        (0, Op.FRAMEPARAM(1, FrameSpec.FRAMEPARAM_STATE_GAS_LIMIT)),
+        (
+            0,
+            Op.FRAMEPARAM(
+                verifier_index, FrameSpec.FRAMEPARAM_STATE_GAS_LIMIT
+            ),
+        ),
         (
             tuples * Spec.RECENT_ROOT_TUPLE_BYTES,
-            Op.FRAMEPARAM(1, FrameSpec.FRAMEPARAM_DATA_LENGTH),
+            Op.FRAMEPARAM(verifier_index, FrameSpec.FRAMEPARAM_DATA_LENGTH),
         ),
         (
             FrameSpec.STATUS_SUCCESS,
-            Op.FRAMEPARAM(1, FrameSpec.FRAMEPARAM_STATUS),
+            Op.FRAMEPARAM(verifier_index, FrameSpec.FRAMEPARAM_STATUS),
         ),
-        (last_source, Op.FRAMEDATALOAD(last_offset, 1)),
-        (last_slot, Op.SHR(192, Op.FRAMEDATALOAD(last_offset + 32, 1))),
-        (last_root, Op.FRAMEDATALOAD(last_offset + 40, 1)),
+        (last_source, Op.FRAMEDATALOAD(last_offset, verifier_index)),
+        (
+            last_slot,
+            Op.SHR(192, Op.FRAMEDATALOAD(last_offset + 32, verifier_index)),
+        ),
+        (last_root, Op.FRAMEDATALOAD(last_offset + 40, verifier_index)),
     ]
     reader_code = (
         sum(
@@ -692,7 +707,6 @@ def test_later_frame_reads_verifier_frame(
         + Op.STOP
     )
     reader = pre.deploy_contract(code=reader_code)
-    tuple_data = [validation_tuple(*reference) for reference in references]
 
     state_test(
         env=Environment(slot_number=CURRENT_SLOT),
@@ -700,7 +714,7 @@ def test_later_frame_reads_verifier_frame(
         tx=Transaction(
             sender=sender,
             frames=[
-                recent_root_frame(tuple_data),
+                verifier,
                 Frame.verify(),
                 Frame.sender(
                     target=reader,
@@ -712,7 +726,6 @@ def test_later_frame_reads_verifier_frame(
             expected_receipt=TransactionReceipt(
                 payer=sender,
                 frame_receipts=[
-                    FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                     FrameReceipt(
                         status=FrameSpec.STATUS_SUCCESS,
                         gas_used=validation_gas(
@@ -806,7 +819,6 @@ def test_validation_called_from_contract(
             expected_receipt=TransactionReceipt(
                 payer=sender,
                 frame_receipts=[
-                    FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                     FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                     FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                 ],

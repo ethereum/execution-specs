@@ -957,6 +957,11 @@ class Transaction(
     signature over the canonical signature hash, as the default code
     consumes.
     """
+    _proof_receipt_implied: bool = PrivateAttr(False)
+    """
+    Whether the sender's proof frame was added and the expected receipt
+    does not list its receipt, see `expected_receipt_as_sent`.
+    """
 
     secret_key: Hash | None = None
     error: List[TransactionException] | TransactionException | None = Field(
@@ -1241,6 +1246,37 @@ class Transaction(
         )
         if not has_proof and self.prove_sender and self.sender.key is not None:
             self.frames = [Frame.proof(self.sender)] + list(self.frames)
+            self._proof_receipt_implied = True
+
+    def expected_receipt_as_sent(self) -> TransactionReceipt | None:
+        """
+        Return the expected receipt, covering every frame as sent.
+
+        Frame receipts written by hand are those of the frames the test
+        listed. When the sender's proof frame was added in front of those
+        frames, its receipt is added in front of theirs: a proof frame
+        that holds is charged its whole execution budget and no state
+        gas. A receipt built by `resolve_frames` covers every frame
+        already.
+        """
+        receipt = self.expected_receipt
+        if (
+            receipt is None
+            or receipt.frame_receipts is None
+            or not self._proof_receipt_implied
+        ):
+            return receipt
+        assert self.frames is not None
+        proof = self.frames[0]
+        assert int(proof.mode) == FrameMode.PROOF
+        proof_receipt = FrameReceipt(
+            status=FrameOutcome.SUCCESS.status,
+            gas_used=int(proof.gas_limit),
+            state_gas_used=0,
+        )
+        return receipt.model_copy(
+            update={"frame_receipts": [proof_receipt, *receipt.frame_receipts]}
+        )
 
     def frame_settlement(
         self, fork: Fork, *, refund: int = 0
@@ -1369,6 +1405,7 @@ class Transaction(
             ),
             frame_receipts=receipts,
         )
+        self._proof_receipt_implied = False
         return self
 
     def _drop_cached_properties(self) -> None:

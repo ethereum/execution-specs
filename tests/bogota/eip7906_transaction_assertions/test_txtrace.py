@@ -802,7 +802,7 @@ def test_sponsored_gas_pre_charge(
                 assert_frame(fork, target=assertion),
             ],
             expected_receipt=TransactionReceipt(
-                payer=payer, frame_receipts=success_receipts(4)
+                payer=payer, frame_receipts=success_receipts(3)
             ),
         )
 
@@ -887,7 +887,7 @@ def test_gas_pre_charge_amount(
                 assert_frame(fork, target=assertion, data=data),
             ],
             expected_receipt=TransactionReceipt(
-                payer=sender, frame_receipts=success_receipts(3)
+                payer=sender, frame_receipts=success_receipts(2)
             ),
         )
 
@@ -954,7 +954,7 @@ def test_gas_pre_charge_keyed_nonces(
                 assert_frame(fork, target=assertion),
             ],
             expected_receipt=TransactionReceipt(
-                payer=sender, frame_receipts=success_receipts(3)
+                payer=sender, frame_receipts=success_receipts(2)
             ),
         )
 

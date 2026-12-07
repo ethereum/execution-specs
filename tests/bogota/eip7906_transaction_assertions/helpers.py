@@ -14,7 +14,6 @@ from execution_testing import (
     Conditional,
     Fork,
     Frame,
-    FrameMode,
     FrameReceipt,
     Op,
     Storage,
@@ -234,6 +233,11 @@ def assertion_transaction(
     Return a frame transaction whose validation prefix is the sender's
     default-code `VERIFY` frame, followed by the body frames and one
     `ASSERT` frame per assertion contract, a single one usually.
+
+    The transaction leads with the proof frame of the sender's
+    signature, which it adds itself along with that frame's receipt.
+    `frame_receipts` are the receipts of the frames listed here, from
+    the `VERIFY` frame on.
     """
     assertions = assertion if isinstance(assertion, list) else [assertion]
     kwargs: Dict[str, Any] = dict(
@@ -245,19 +249,8 @@ def assertion_transaction(
         ],
     )
     if frame_receipts is not None:
-        receipts = list(frame_receipts)
-        has_proof = any(int(frame.mode) == FrameMode.PROOF for frame in body)
-        if (
-            not has_proof
-            and sender.key is not None
-            and overrides.get("prove_sender", True)
-        ):
-            receipts = [
-                FrameReceipt(status=Spec8141.STATUS_SUCCESS),
-                *receipts,
-            ]
         kwargs["expected_receipt"] = TransactionReceipt(
-            payer=sender, frame_receipts=receipts
+            payer=sender, frame_receipts=frame_receipts
         )
     kwargs.update(overrides)
     return Transaction(**kwargs)
@@ -272,10 +265,10 @@ def reverted_body_receipts(
     fork: Fork, body_count: int, *, assertion_halts: bool = False
 ) -> List[FrameReceipt]:
     """
-    Return the receipts of a transaction whose single `ASSERT` frame
-    failed: the `VERIFY` frame succeeded, the body frames keep their
-    success status with their logs emptied, and the assertion frame
-    failed.
+    Return the receipts, from the `VERIFY` frame on, of a transaction
+    whose single `ASSERT` frame failed: the `VERIFY` frame succeeded,
+    the body frames keep their success status with their logs emptied,
+    and the assertion frame failed.
 
     An exceptional halt consumes the assertion frame's whole budget,
     which tells it apart from a revert that returns the rest.
@@ -300,12 +293,16 @@ def frame_transaction_gas(
     refundable: int,
 ) -> Tuple[int, int]:
     """
-    Return the gas a signed frame transaction charges its payer and the
-    gas it adds to the block, from its frame receipts and the refund its
-    surviving frames accrued.
+    Return the gas a frame transaction charges its payer and the gas it
+    adds to the block, from the receipts of the frames it was written
+    with and the refund its surviving frames accrued.
+
+    The proof frames added in front of the written frames are each
+    charged their whole budget.
     """
-    tx.sign()
     assert tx.frames is not None
+    proof_frames = tx.frames[: len(tx.frames) - len(frame_receipts)]
+    assert all(frame.mode == Spec8141.MODE_PROOF for frame in proof_frames)
     nonce_keys = tx.nonce_keys or ()
     nonce_seq = int(tx.nonce)
     intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
@@ -321,7 +318,9 @@ def frame_transaction_gas(
         nonce_keys=nonce_keys,
         nonce_seq=nonce_seq,
     )
-    execution_used = intrinsic
+    execution_used = intrinsic + sum(
+        int(frame.gas_limit) for frame in proof_frames
+    )
     state_used = 0
     for receipt in frame_receipts:
         assert receipt.gas_used is not None
@@ -338,11 +337,10 @@ def frame_transaction_gas(
 
 def frame_max_gas(fork: Fork, tx: Transaction) -> Tuple[int, int]:
     """
-    Return a signed frame transaction's derived gas limit and the
-    candidate the calldata floor sets: the floor plus the frames' state
-    gas budgets.
+    Return a frame transaction's derived gas limit and the candidate
+    the calldata floor sets: the floor plus the frames' state gas
+    budgets.
     """
-    tx.sign()
     assert tx.frames is not None
     nonce_keys = tx.nonce_keys or ()
     nonce_seq = int(tx.nonce)
@@ -364,7 +362,7 @@ def frame_max_gas(fork: Fork, tx: Transaction) -> Tuple[int, int]:
 
 def frame_required_max_fee(fork: Fork, tx: Transaction) -> int:
     """
-    Return the fee a signed frame transaction's `max_fee` must cover: its
+    Return the fee a frame transaction's `max_fee` must cover: its
     derived gas limit at the base fee `FEE_PER_GAS`, plus its blob gas at
     the blob base fee of an empty excess.
     """
@@ -376,7 +374,7 @@ def frame_required_max_fee(fork: Fork, tx: Transaction) -> int:
 
 def frame_max_cost(fork: Fork, tx: Transaction) -> int:
     """
-    Return the escrow a signed frame transaction collects from its payer
+    Return the escrow a frame transaction collects from its payer
     when payment is approved: the fee its `max_fee` must cover, plus the
     largest tip on its derived gas limit that the rest of the budget
     allows.
@@ -391,6 +389,9 @@ def calldata_floor_data(fork: Fork, tx: Transaction) -> Bytes:
     """
     Return zero bytes that, as one frame's data, lift the calldata floor
     of `tx` above the intrinsic cost plus its frame budgets.
+
+    A proof frame's proof is priced by its length alone, so the
+    signature that later replaces its placeholder moves neither cost.
     """
     max_gas, floor_gas = frame_max_gas(fork, tx)
     intrinsic = fork.frame_transaction_intrinsic_cost_calculator()

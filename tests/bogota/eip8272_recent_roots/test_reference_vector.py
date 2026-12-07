@@ -95,7 +95,6 @@ def test_reference_vector(
         expected_receipt = TransactionReceipt(
             payer=sender,
             frame_receipts=[
-                FrameReceipt(status=FrameSpec.STATUS_SUCCESS),
                 FrameReceipt(
                     status=FrameSpec.STATUS_SUCCESS,
                     gas_used=validation_gas(fork, tuples=1, cold_keys=1),
