@@ -33,17 +33,17 @@ from ....requests import FeeSystemContractRequest, SystemContractRequest
 # The EIP doesn't set the addresses yet. These are provisional: the addresses
 # at which the EIP-7997 factory deploys the init code of each contract with a
 # zero salt, so they change whenever the init code does.
-PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
+VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
     0xF9DEEA4E3482CDACF690D97A3E82C555B73BDDCC
 )
-PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
+VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "pq_validator_registrations.bin"
 )
 
-PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
+BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
     0x17D2091847C9B8FCD5E91A7CC31AEED4D8E4C8F0
 )
-PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
+BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "pq_builder_registrations.bin"
 )
 
@@ -169,8 +169,8 @@ class PQRegistrationRequest(FeeSystemContractRequest):
 
     type: ClassVar[int] = 5
     system_contract_address: ClassVar[Address] = Address(
-        PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
-        label="PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+        VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+        label="VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
     )
     max_per_block: ClassVar[int] = 1024
     target_per_block: ClassVar[int] = 512
@@ -248,8 +248,8 @@ class PQBuilderRegistrationRequest(FeeSystemContractRequest):
 
     type: ClassVar[int] = 6
     system_contract_address: ClassVar[Address] = Address(
-        PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
-        label="PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+        BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+        label="BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
     )
     max_per_block: ClassVar[int] = 1024
     target_per_block: ClassVar[int] = 2
@@ -359,13 +359,13 @@ class EIP8483(BaseFork):
     def pre_allocation_blockchain(cls) -> Mapping:
         """Pre-allocate the two registration predeploys."""
         return {
-            PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS: {
+            VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS: {
                 "nonce": 1,
-                "code": PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE,
+                "code": VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE,
             },
-            PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS: {
+            BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS: {
                 "nonce": 1,
-                "code": PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE,
+                "code": BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE,
             },
             **super(EIP8483, cls).pre_allocation_blockchain(),
         }

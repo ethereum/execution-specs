@@ -8,8 +8,8 @@ typed requests.
 Each request is a type byte (see [`DEPOSIT_REQUEST_TYPE`][dt],
 [`WITHDRAWAL_REQUEST_TYPE`][wt], [`CONSOLIDATION_REQUEST_TYPE`][ct],
 [`BUILDER_DEPOSIT_REQUEST_TYPE`][bd], [`BUILDER_EXIT_REQUEST_TYPE`][be],
-[`PQ_VALIDATOR_REGISTRATION_REQUEST_TYPE`][pq], and
-[`PQ_BUILDER_REGISTRATION_REQUEST_TYPE`][pqb]) followed by an opaque payload.
+[`VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE`][pq], and
+[`BUILDER_PQ_REGISTRATION_REQUEST_TYPE`][pqb]) followed by an opaque payload.
 Deposit requests are discovered by scanning transaction receipts for logs
 emitted by the deposit contract; withdrawal, consolidation, builder
 deposit/exit ([EIP-8282]), and post-quantum registration ([EIP-8483])
@@ -31,8 +31,8 @@ processed.
 [ct]: ref:ethereum.forks.bogota.requests.CONSOLIDATION_REQUEST_TYPE
 [bd]: ref:ethereum.forks.bogota.requests.BUILDER_DEPOSIT_REQUEST_TYPE
 [be]: ref:ethereum.forks.bogota.requests.BUILDER_EXIT_REQUEST_TYPE
-[pq]: ref:ethereum.forks.bogota.requests.PQ_VALIDATOR_REGISTRATION_REQUEST_TYPE
-[pqb]: ref:ethereum.forks.bogota.requests.PQ_BUILDER_REGISTRATION_REQUEST_TYPE
+[pq]: ref:ethereum.forks.bogota.requests.VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
+[pqb]: ref:ethereum.forks.bogota.requests.BUILDER_PQ_REGISTRATION_REQUEST_TYPE
 [pd]: ref:ethereum.forks.bogota.requests.parse_deposit_requests
 [crh]: ref:ethereum.forks.bogota.requests.compute_requests_hash
 [pgpr]: ref:ethereum.forks.bogota.fork.process_general_purpose_requests
@@ -110,7 +110,7 @@ Request type byte identifying a builder exit request, per [EIP-8282].
 [EIP-8282]: https://eips.ethereum.org/EIPS/eip-8282
 """
 
-PQ_VALIDATOR_REGISTRATION_REQUEST_TYPE = b"\x05"
+VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE = b"\x05"
 """
 Request type byte identifying a validator's post-quantum registration
 request, per [EIP-8483]. The value is provisional, and the final one is
@@ -120,7 +120,7 @@ coordinated in the [consensus specifications][cs].
 [cs]: https://github.com/ethereum/consensus-specs
 """
 
-PQ_BUILDER_REGISTRATION_REQUEST_TYPE = b"\x06"
+BUILDER_PQ_REGISTRATION_REQUEST_TYPE = b"\x06"
 """
 Request type byte identifying a builder's post-quantum registration request,
 per [EIP-8483]. The value is provisional, and the final one is coordinated in
