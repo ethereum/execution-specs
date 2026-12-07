@@ -10,12 +10,13 @@ from ethereum.forks.bogota.transactions import (
     get_transaction_hash,
 )
 from ethereum.forks.bogota.transactions.frame_transaction import (
-    FrameMode as SpecFrameMode,
-)
-from ethereum.forks.bogota.transactions.frame_transaction import (
+    MAX_NONCE_SEQ,
     FrameTransaction,
     calculate_frame_transaction_intrinsic_cost,
     compute_frame_signature_hash,
+)
+from ethereum.forks.bogota.transactions.frame_transaction import (
+    FrameMode as SpecFrameMode,
 )
 from ethereum_types.bytes import Bytes0
 from pydantic import ValidationError
@@ -1057,6 +1058,44 @@ def test_frame_settlement_unpinned_without_total() -> None:
     tx = resolved_frame_tx(pin_gas=False)
     assert tx.expected_receipt is not None
     assert tx.expected_receipt.cumulative_gas_used is None
+
+
+@pytest.mark.parametrize(
+    "nonce_fields",
+    [
+        pytest.param({"nonce": 2**32}, id="account_nonce"),
+        pytest.param({"nonce_keys": [1], "nonce": 2**32}, id="one_key"),
+        pytest.param({"nonce_keys": [1, 2**255]}, id="two_keys"),
+        pytest.param(
+            {"nonce_keys": [1], "nonce": int(MAX_NONCE_SEQ)},
+            id="single_use_key",
+        ),
+    ],
+)
+def test_frame_settlement_prices_nonce_fields(
+    nonce_fields: Dict[str, Any],
+) -> None:
+    """
+    The settlement prices the nonce keys and the nonce sequence as the
+    spec does: it charges the frames' gas plus the intrinsic cost that
+    the spec derives from the encoded transaction, and holds the same
+    calldata floor.
+    """
+    tx = Transaction(
+        sender=EOA(key=SIGNING_KEY),
+        frames=[Frame.verify(), Frame.default(gas_used=0)],
+        **nonce_fields,
+    ).resolve_frames(Bogota)
+    assert tx.frames is not None
+    settlement = tx.frame_settlement(Bogota)
+    spec_tx = decode_transaction(bytes(tx.with_signature_and_sender().rlp()))
+    assert isinstance(spec_tx, FrameTransaction)
+    intrinsic = calculate_frame_transaction_intrinsic_cost(spec_tx)
+    frames_gas = sum(
+        int(frame.receipt(Bogota).gas_used or 0) for frame in tx.frames
+    )
+    assert settlement.execution_gas == int(intrinsic.execution) + frames_gas
+    assert settlement.calldata_floor == int(intrinsic.calldata_floor)
 
 
 # Proof frames signed by the sender

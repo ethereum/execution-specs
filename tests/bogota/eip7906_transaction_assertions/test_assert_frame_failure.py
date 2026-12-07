@@ -10,6 +10,7 @@ from typing import List
 import pytest
 from execution_testing import (
     Account,
+    Address,
     Alloc,
     BalAccountExpectation,
     BalBalanceChange,
@@ -30,6 +31,10 @@ from execution_testing import (
     compute_create_address,
 )
 
+from tests.bogota.eip8141_frame_transactions.proof_helpers import (
+    DIGEST,
+    protocol_verifier_proof,
+)
 from tests.bogota.eip8141_frame_transactions.spec import Spec as Spec8141
 from tests.bogota.eip8250_keyed_nonces.helpers import (
     NONCE_KEY,
@@ -121,6 +126,55 @@ def test_assert_frame_failure_reverts_body(
         post={
             sender: Account(nonce=1),
             writer: Account(storage={SLOT_A: 0}),
+        },
+    )
+
+
+@pytest.mark.with_all_protocol_verifiers
+def test_assert_frame_protocol_verifier_target(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+) -> None:
+    """
+    Halt the `ASSERT` frame that targets a protocol verifier, even with
+    data the verifier accepts in a proof frame, and revert the execution
+    body: a protocol verifier is claim-only in every frame mode.
+    """
+    sender = pre.fund_eoa()
+    writer = pre.deploy_contract(
+        code=Op.SSTORE(SLOT_A, 1) + Op.LOG0(0, 0) + Op.STOP
+    )
+    accepted_input = protocol_verifier_proof(
+        protocol_verifier, sender, msg=DIGEST
+    ).data
+
+    state_test(
+        pre=pre,
+        tx=Transaction(
+            sender=sender,
+            frames=[
+                Frame.verify(),
+                body_frame(fork, target=writer),
+                assert_frame(
+                    fork, target=protocol_verifier, data=accepted_input
+                ),
+            ],
+            expected_receipt=TransactionReceipt(
+                payer=sender,
+                # The halt forfeits the frame's whole budget. At a
+                # codeless account that is not a protocol verifier the
+                # frame would succeed and keep the body.
+                frame_receipts=reverted_body_receipts(
+                    fork, 1, assertion_halts=True
+                ),
+            ),
+        ),
+        post={
+            sender: Account(nonce=1),
+            writer: Account(storage={SLOT_A: 0}),
+            protocol_verifier: Account.NONEXISTENT,
         },
     )
 

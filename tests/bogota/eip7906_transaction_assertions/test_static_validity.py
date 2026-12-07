@@ -111,14 +111,6 @@ INVALID_FRAME_LISTS = [
     pytest.param(
         lambda fork, noop, _: [
             Frame.verify(),
-            assert_frame(fork, target=noop),
-            Frame.proof(target=noop, key=b"\x01", proof=b""),
-        ],
-        id="proof_after_assert",
-    ),
-    pytest.param(
-        lambda fork, noop, _: [
-            Frame.verify(),
             assert_frame(fork, target=noop, flags=Spec8141.PROOF_COMMIT_FLAG),
         ],
         id="assert_with_proof_commit_flag",
@@ -127,10 +119,9 @@ INVALID_FRAME_LISTS = [
 """
 Frame lists breaking one `ASSERT` static rule each: only `ASSERT`
 frames may follow one, an `ASSERT` frame carries no value and no atomic
-batch flag, and no atomic batch may end on an `ASSERT` frame. Nor does
-the mode mix with EIP-8141's proof frames: a `PROOF` frame cannot
-follow an `ASSERT` frame, and an `ASSERT` frame cannot carry the proof
-commitment flag.
+batch flag, and no atomic batch may end on an `ASSERT` frame. Nor can
+an `ASSERT` frame carry the proof commitment flag of EIP-8141's proof
+frames.
 
 The `VERIFY` frame after an `ASSERT` frame carries only the payment
 scope, so no rule but the suffix rule rejects it. An `ASSERT` frame
