@@ -1329,19 +1329,19 @@ def test_contract_verifier_outcome(
 
 
 @pytest.mark.parametrize(
-    "wrapped",
+    "wrapped,signed",
     [
-        pytest.param("ecrecover", id="ecrecover"),
-        pytest.param("p256verify", id="p256verify"),
-    ],
-)
-@pytest.mark.parametrize(
-    "signed",
-    [
-        pytest.param(DIGEST, id="valid_signature"),
+        pytest.param("p256verify", DIGEST, id="valid_signature-p256verify"),
         pytest.param(
+            "p256verify",
             Hash(2),
-            id="signature_of_another_digest",
+            id="signature_of_another_digest-p256verify",
+            marks=pytest.mark.exception_test,
+        ),
+        pytest.param(
+            "ecrecover",
+            DIGEST,
+            id="valid_signature-ecrecover",
             marks=pytest.mark.exception_test,
         ),
     ],
@@ -1354,10 +1354,13 @@ def test_contract_verifier_wrapping_signature_precompile(
     signed: Hash,
 ) -> None:
     """
-    Check a signature in a contract verifier with a `STATICCALL` to
-    `ecrecover` or `P256VERIFY`, which the pure context admits: the
+    Check a signature in a contract verifier with a `STATICCALL` to a
+    signature precompile. The pure context admits `P256VERIFY`: the
     claim holds only when the precompile confirms the signature of
-    `msg` under `key`, and `HASCLAIM` finds it under the contract.
+    `msg` under `key`, and `HASCLAIM` finds it under the contract. It
+    does not admit `ecrecover`, which reads the recovered account's code
+    under EIP-8151: the call halts the verifier, so even a correct
+    signature proves nothing.
     """
     sender = pre.fund_eoa()
     # The wrapper reverts unless the precompile's result confirms the
@@ -1425,7 +1428,7 @@ def test_contract_verifier_wrapping_signature_precompile(
         gas_limit=100_000,
     )
     target, body_frame = claim_body(pre, proof)
-    valid = signed == DIGEST
+    valid = wrapped == "p256verify" and signed == DIGEST
     tx = Transaction(
         sender=sender,
         frames=[Frame.proof(sender), proof, Frame.verify(), body_frame],
@@ -1577,7 +1580,12 @@ def test_pure_context_opcodes(
     "callee,valid",
     [
         pytest.param("identity", True, id="identity_precompile"),
-        pytest.param("ecrecover", True, id="ecrecover_precompile"),
+        pytest.param(
+            "ecrecover",
+            False,
+            id="ecrecover_precompile",
+            marks=pytest.mark.exception_test,
+        ),
         pytest.param("p256verify", True, id="p256verify_precompile"),
         pytest.param("bls12_g1add", True, id="failing_precompile"),
         pytest.param(
@@ -1606,10 +1614,11 @@ def test_pure_context_staticcall(
 ) -> None:
     """
     Admit a `STATICCALL` from a contract verifier only to an active
-    precompile; any other callee halts, failing the claim, including an
-    unassigned address in the precompile range and an account delegated
-    to a precompile. A precompile call's own failure does not, since the
-    verifier carries on.
+    precompile that reads no state; any other callee halts, failing the
+    claim, including an unassigned address in the precompile range, an
+    account delegated to a precompile, and `ecrecover`, which reads the
+    recovered account's code under EIP-8151. A precompile call's own
+    failure does not, since the verifier carries on.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
