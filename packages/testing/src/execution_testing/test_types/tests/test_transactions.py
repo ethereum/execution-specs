@@ -40,7 +40,6 @@ from .. import transaction_types
 from ..account_types import EOA, P256Signer
 from ..transaction_types import (
     Frame,
-    FrameFlag,
     FrameMode,
     FrameOutcome,
     FrameSettlement,
@@ -769,31 +768,16 @@ def test_proof_frame_rejects_zero_msg_to_sign(signer: Any) -> None:
     assert Frame.proof(signer, proof=proof).proof_bytes == proof
 
 
-@pytest.mark.parametrize(
-    "commit,flags",
-    [
-        pytest.param(False, 0, id="no_flags"),
-        pytest.param(True, FrameFlag.PROOF_COMMIT, id="commit"),
-    ],
-)
-def test_proof_frame_signing_form(commit: bool, flags: int) -> None:
+def test_proof_frame_signing_form() -> None:
     """
     The canonical signature hash includes a proof frame with its proof
-    elided to its length, and to its digest too when committed.
+    elided to its claim and its length.
     """
-    frame = Frame.proof(
-        EOA(key=SIGNING_KEY), msg=Hash(b"\x01" * 32), commit=commit
-    )
-    assert int(frame.flags) == flags
+    frame = Frame.proof(EOA(key=SIGNING_KEY), msg=Hash(b"\x01" * 32))
+    assert int(frame.flags) == 0
     form = frame.signing_form()
     assert isinstance(form, list)
-    elided = form[-1]
-    assert elided[0] == frame.proof_claim
-    assert elided[1] == len(frame.proof_bytes)
-    if commit:
-        assert elided[2] == keccak256(frame.proof_bytes)
-    else:
-        assert len(elided) == 2
+    assert form[-1] == [frame.proof_claim, len(frame.proof_bytes)]
     other = Frame.default()
     assert other.signing_form() is other
 
@@ -1089,9 +1073,9 @@ def test_frame_tx_proof_frames_copied() -> None:
     "proofs",
     [
         pytest.param([], id="no_proofs"),
-        pytest.param([{}], id="uncommitted"),
-        pytest.param([{"msg": Hash(1), "commit": True}], id="committed"),
-        pytest.param([{}, {"msg": Hash(1), "commit": True}], id="mixed"),
+        pytest.param([{}], id="over_signature_hash"),
+        pytest.param([{"msg": Hash(1)}], id="explicit_msg"),
+        pytest.param([{}, {"msg": Hash(1)}], id="mixed"),
     ],
 )
 def test_frame_tx_hash_matches_spec(proofs: List[Dict[str, Any]]) -> None:
@@ -1123,14 +1107,10 @@ def proof_frame_tx(*proofs: Frame) -> Transaction:
     )
 
 
-def raw_proof(proof: bytes, *, commit: bool = False) -> Frame:
+def raw_proof(proof: bytes) -> Frame:
     """Return a proof frame carrying `proof` for one fixed claim."""
     return Frame.proof(
-        target=Address(0x1234),
-        key=b"\x01",
-        msg=Hash(1),
-        proof=proof,
-        commit=commit,
+        target=Address(0x1234), key=b"\x01", msg=Hash(1), proof=proof
     )
 
 
@@ -1141,19 +1121,13 @@ def raw_proof(proof: bytes, *, commit: bool = False) -> Frame:
             [raw_proof(b"\x01")],
             [raw_proof(b"\x02")],
             True,
-            id="uncommitted_proof",
+            id="replaced_proof",
         ),
         pytest.param(
             [raw_proof(b"\x01"), raw_proof(b"\x02")],
             [raw_proof(b"\x02"), raw_proof(b"\x01")],
             True,
-            id="uncommitted_proof_order",
-        ),
-        pytest.param(
-            [raw_proof(b"\x01", commit=True)],
-            [raw_proof(b"\x02", commit=True)],
-            False,
-            id="committed_proof",
+            id="proof_order",
         ),
         pytest.param(
             [raw_proof(b"\x01")],

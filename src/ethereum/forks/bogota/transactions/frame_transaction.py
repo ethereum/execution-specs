@@ -169,14 +169,6 @@ class FrameFlag(UintFlag, boundary=STRICT):
     [`Frame`]: ref:ethereum.forks.bogota.transactions.frame_transaction.Frame
     """  # noqa: E501
 
-    PROOF_COMMIT = Uint(8)
-    """
-    The canonical signature hash commits to the [`PROOF`][p] frame's proof
-    through its keccak256 digest.
-
-    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-    """  # noqa: E501
-
 
 APPROVE_SCOPE_MASK: Final[FrameFlag] = (
     FrameFlag.APPROVE_PAYMENT | FrameFlag.APPROVE_EXECUTION
@@ -449,13 +441,13 @@ def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
 
     The proof of every [`PROOF`][p] frame is elided: the frame's `data`
     is replaced by the list of its 64-byte claim and its proof's length,
-    an unsigned integer, followed, for a frame with
-    [`PROOF_COMMIT`][pc], by the proof's keccak256 digest. A proof over
-    the canonical hash cannot commit to its own bytes, but committing to
-    their length fixes what the payer is charged for them.
+    an unsigned integer. A proof over the canonical hash cannot commit to
+    its own bytes, but committing to their length fixes what the payer is
+    charged for them. The proof bytes themselves are left unsigned, so
+    code relies on the claims a transaction proves, never on which proof
+    it carries.
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-    [pc]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameFlag.PROOF_COMMIT
     """  # noqa: E501
     frames = []
     for frame in tx.frames:
@@ -463,10 +455,7 @@ def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
         if frame.mode == FrameMode.PROOF:
             claim = frame.data[0:PROOF_CLAIM_LENGTH]
             proof = frame.data[PROOF_CLAIM_LENGTH:]
-            if FrameFlag.PROOF_COMMIT in frame.flags:
-                data = (claim, ulen(proof), keccak256(proof))
-            else:
-                data = (claim, ulen(proof))
+            data = (claim, ulen(proof))
         frames.append(
             (
                 frame.mode,
@@ -496,18 +485,16 @@ def compute_frame_transaction_hash(tx: FrameTransaction) -> Hash32:
     canonical signature hash to the proofs of its [`PROOF`][p] frames.
 
     Each proof frame contributes the keccak256 digest of its proof, in
-    frame order, whether or not the frame sets [`PROOF_COMMIT`][pc], and
-    the digests are hashed together into the witness hash. Replacing a
-    proof therefore changes this hash even where the canonical signature
-    hash does not commit to it, while a proof known only by its digest
-    still reproduces it.
+    frame order, and the digests are hashed together into the witness
+    hash. Replacing a proof therefore changes this hash even though the
+    canonical signature hash does not commit to it, while a proof known
+    only by its digest still reproduces it.
 
     This hash identifies the transaction outside of consensus. The
     transactions trie stores the transaction's typed encoding, and
     `TXPARAM` returns the canonical signature hash.
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-    [pc]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameFlag.PROOF_COMMIT
     """  # noqa: E501
     proof_digests = b""
     for frame in tx.frames:
@@ -557,17 +544,16 @@ def validate_proof_frame(tx: FrameTransaction, index: int) -> None:
     Check the static constraints of the [`PROOF`][p] frame at `index`.
 
     Proof frames lead the frame list, so every claim is verified before
-    any other frame executes. A proof frame's state gas budget is zero,
-    its data starts with a claim whose `key` is not zero, and a
-    committed proof names an explicit `msg`: a proof over the canonical
-    signature hash cannot commit to itself.
+    any other frame executes. A proof frame sets no flags, its state gas
+    budget is zero, and its data starts with a claim whose `key` is not
+    zero.
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
     """  # noqa: E501
     frame = tx.frames[index]
     if index > 0 and tx.frames[index - 1].mode != FrameMode.PROOF:
         raise InvalidFrameError("proof frames must lead the frame list")
-    if frame.flags & ~FrameFlag.PROOF_COMMIT != FrameFlag(0):
+    if frame.flags != FrameFlag(0):
         raise InvalidFrameError("invalid flags for a proof frame")
     if frame.gas_limits.state != U64(0):
         raise InvalidFrameError("proof frame with state gas")
@@ -575,13 +561,6 @@ def validate_proof_frame(tx: FrameTransaction, index: int) -> None:
         raise InvalidFrameError("proof frame data must hold a claim")
     if frame.data[0:32] == b"\x00" * 32:
         raise InvalidFrameError("proof frame key cannot be zero")
-    if (
-        FrameFlag.PROOF_COMMIT in frame.flags
-        and frame.data[32:PROOF_CLAIM_LENGTH] == b"\x00" * 32
-    ):
-        raise InvalidFrameError(
-            "committed proof frame must name an explicit msg"
-        )
 
 
 def validate_frame_transaction(

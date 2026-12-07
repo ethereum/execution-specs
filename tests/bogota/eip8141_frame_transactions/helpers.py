@@ -1,7 +1,9 @@
 """Helpers for EIP-8141 frame transaction tests."""
 
+from pathlib import Path
 from typing import (
     Callable,
+    Dict,
     List,
     NamedTuple,
     Optional,
@@ -11,11 +13,15 @@ from typing import (
 from execution_testing import (
     EOA,
     Address,
+    Bytes,
     Fork,
     Frame,
+    Hash,
     Op,
     Transaction,
 )
+from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic.alias_generators import to_camel
 
 from .spec import Spec
 
@@ -147,3 +153,62 @@ def fee_budget(
         max_fee = required_max_fee + full_tip
     max_cost = required_max_fee + min(full_tip, max_fee - required_max_fee)
     return FeeBudget(max_gas, required_max_fee, max_cost)
+
+
+class TransactionHashVectorModel(BaseModel):
+    """
+    Base of the transaction hash vector models: camelCase keys, as the
+    EIP writes them, and no unknown key, so that a change to the EIP's
+    schema fails the load instead of going unread.
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, extra="forbid")
+
+
+class TransactionHashVectorProofInput(TransactionHashVectorModel):
+    """
+    A proof as a partially stripped transaction supplies it: by its
+    digest alone, or by its bytes.
+    """
+
+    digest: Optional[Hash] = None
+    proof: Optional[Bytes] = None
+
+
+class TransactionHashVectorPartial(TransactionHashVectorModel):
+    """
+    A vector's transaction with its proofs supplied apart: the signing
+    preimage, and each proof frame's proof, by digest or by bytes.
+    """
+
+    signing_preimage: Bytes
+    proof_inputs: List[TransactionHashVectorProofInput]
+
+
+class TransactionHashVector(TransactionHashVectorModel):
+    """One of the EIP's transaction hash vectors."""
+
+    name: str
+    raw_transaction: Bytes
+    sig_hash: Hash
+    proof_digests: List[Hash]
+    witness_hash: Hash
+    tx_hash: Hash
+    partial: Optional[TransactionHashVectorPartial] = None
+
+
+TRANSACTION_HASH_VECTORS_PATH = (
+    Path(__file__).parent / "transaction_hash_vectors.json"
+)
+"""
+The EIP's transaction hash vectors: a copy of its
+`assets/eip-8141/transaction-hash-vectors.json`.
+"""
+
+
+def load_transaction_hash_vectors() -> Dict[str, TransactionHashVector]:
+    """Return the EIP's transaction hash vectors, by name."""
+    vectors = TypeAdapter(List[TransactionHashVector]).validate_json(
+        TRANSACTION_HASH_VECTORS_PATH.read_text()
+    )
+    return {vector.name: vector for vector in vectors}

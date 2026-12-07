@@ -502,18 +502,18 @@ FRAME_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # Only the reserved bits, so the approval, atomic batch and
-        # proof commit bits break no other rule.
-        [Frame.verify(), Frame.default(flags=0xF0)],
+        # Only the reserved bits, so the approval and atomic batch bits
+        # break no other rule.
+        [Frame.verify(), Frame.default(flags=0xF8)],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
         id="reserved_frame_flags_only",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # Only the lowest reserved bit, next to the proof commit bit.
+        # Only the lowest reserved bit, next to the atomic batch bit.
         [Frame.verify(), Frame.default(flags=Spec.RESERVED_FLAG)],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="reserved_frame_flag_bit_4",
+        id="reserved_frame_flag_bit_3",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
@@ -523,13 +523,13 @@ FRAME_CASES = [
             )
         ],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="reserved_frame_flag_bit_4_on_verify_frame",
+        id="reserved_frame_flag_bit_3_on_verify_frame",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
         [Frame.verify(), Frame.sender(flags=Spec.RESERVED_FLAG)],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="reserved_frame_flag_bit_4_on_sender_frame",
+        id="reserved_frame_flag_bit_3_on_sender_frame",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
@@ -539,7 +539,7 @@ FRAME_CASES = [
             Frame.default(),
         ],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="reserved_frame_flag_bit_4_on_atomic_batch_frame",
+        id="reserved_frame_flag_bit_3_on_atomic_batch_frame",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(

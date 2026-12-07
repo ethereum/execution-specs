@@ -26,7 +26,7 @@ class ReferenceSpec:
 
 
 ref_spec_8141 = ReferenceSpec(
-    "EIPS/eip-8141.md", "c4c0e6c422e7b26ec80c61bb2e7549fa56c11f08"
+    "EIPS/eip-8141.md", "3e74b7f4257a9591632f924353a3577971ce10cf"
 )
 
 
@@ -59,10 +59,9 @@ class Spec:
         FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT
     )
     ATOMIC_BATCH_FLAG = FrameFlag.ATOMIC_BATCH
-    PROOF_COMMIT_FLAG = FrameFlag.PROOF_COMMIT
-    # Flag bit 4, the lowest reserved bit: no frame of any mode may set
+    # Flag bit 3, the lowest reserved bit: no frame of any mode may set
     # it. It is no `FrameFlag` member, since it has no meaning.
-    RESERVED_FLAG = 0x10
+    RESERVED_FLAG = 0x08
 
     # Protocol verifiers, at the EIP's provisional devnet addresses,
     # and their fixed costs.
