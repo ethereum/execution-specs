@@ -15,6 +15,7 @@ from execution_testing import (
     Address,
     Alloc,
     AuthorizationTuple,
+    BalAccountAbsentValues,
     BalAccountExpectation,
     BalCodeChange,
     BalNonceChange,
@@ -621,6 +622,86 @@ def test_same_tx_created_adopt_and_restore_bal(
                 ),
                 template_y: BalAccountExpectation.empty(),
                 twin_x: BalAccountExpectation.empty(),
+            }
+        ),
+    )
+
+
+@pytest.mark.with_all_create_opcodes
+def test_reverted_creation_by_adoption_then_returned_code_bal(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    create_opcode: Op,
+) -> None:
+    """
+    Verify a reverted creation whose initcode adopted code does not decide
+    the BAL form: when the same address is created again in the transaction
+    with code that its initcode returns, the last write that was not
+    reverted is that creation, so the BAL records the bytecode.
+    """
+    template = pre.deploy_contract(SSTORE_MARKER_A)
+    returned_code = SSTORE_MARKER_B
+    # Without value the initcode adopts `template`; with value it returns
+    # `returned_code`.
+    initcode = Conditional(
+        condition=Op.CALLVALUE,
+        if_true=Op.MSTORE(0, int.from_bytes(bytes(returned_code), "big"))
+        + Op.RETURN(32 - len(returned_code), len(returned_code)),
+        if_false=Op.POP(Op.SETCODEFROM(template)) + Op.STOP,
+    )
+    # Called by itself, the factory creates without value and reverts, which
+    # restores its nonce. Called by the transaction, it first calls itself
+    # and then creates the same address again, with value.
+    factory = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Conditional(
+            condition=Op.EQ(Op.CALLER, Op.ADDRESS),
+            if_true=Op.POP(
+                create_opcode(value=0, offset=0, size=Op.CALLDATASIZE)
+            )
+            + Op.REVERT(0, 0),
+            if_false=Op.POP(
+                Op.CALL(address=Op.ADDRESS, args_size=Op.CALLDATASIZE)
+            )
+            + Op.SSTORE(
+                0, create_opcode(value=1, offset=0, size=Op.CALLDATASIZE)
+            )
+            + Op.STOP,
+        ),
+        balance=1,
+        storage={0: SENTINEL},
+    )
+    created = compute_create_address(
+        address=factory,
+        nonce=1,
+        salt=0,
+        initcode=initcode,
+        opcode=create_opcode,
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=factory, data=initcode)
+    state_test(
+        pre=pre,
+        post={
+            factory: Account(storage={0: created}, nonce=2, balance=0),
+            created: Account(code=returned_code, nonce=1, balance=1),
+        },
+        tx=tx,
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                created: BalAccountExpectation(
+                    nonce_changes=[
+                        BalNonceChange(block_access_index=1, post_nonce=1)
+                    ],
+                    code_changes=[
+                        BalCodeChange(
+                            block_access_index=1, new_code=returned_code
+                        )
+                    ],
+                    absent_values=BalAccountAbsentValues(
+                        code_changes=adoption(1, returned_code)
+                        + adoption(1, SSTORE_MARKER_A)
+                    ),
+                ),
             }
         ),
     )
