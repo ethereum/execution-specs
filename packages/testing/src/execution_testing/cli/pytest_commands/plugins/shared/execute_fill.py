@@ -10,6 +10,7 @@ from pytest import StashKey
 from execution_testing.base_types import Number
 from execution_testing.execution import BaseExecute, LabeledExecuteFormat
 from execution_testing.fixtures import BaseFixture, LabeledFixtureFormat
+from execution_testing.forks import DelegationDesignation
 from execution_testing.logging import get_logger
 from execution_testing.rpc import EthRPC
 from execution_testing.specs import BaseTest
@@ -410,6 +411,16 @@ def operands(request: pytest.FixtureRequest) -> Operands:
 
 
 # Global `sender` fixture that can be overridden by tests.
+@pytest.fixture
+def delegation_designation() -> DelegationDesignation:
+    """
+    Return the designation `pre.fund_eoa` writes for a delegation by
+    default. The `with_all_delegation_designations` marker parametrizes
+    it, which changes the default for the whole test.
+    """
+    return DelegationDesignation.ECDSA_ENABLED
+
+
 @pytest.fixture
 def sender(pre: Alloc) -> EOA:
     """Fund an EOA from pre-alloc."""

@@ -1350,16 +1350,16 @@ class Alloc(BaseAlloc):
         code: BytesConvertible | None = None,
         delegation: Address | Literal["Self"] | None = None,
         nonce: NumberConvertible | None = None,
-        delegation_designation: DelegationDesignation = (
-            DelegationDesignation.ECDSA_ENABLED
-        ),
+        delegation_designation: DelegationDesignation | None = None,
     ) -> EOA:
         """
         Add a previously unused EOA to the pre-alloc with the balance specified
         by `amount`.
 
         With `delegation`, the account's code is `delegation_designation`
-        followed by the delegate's address.
+        followed by the delegate's address. Without it, the pre-alloc's
+        default designation applies, which the
+        `with_all_delegation_designations` marker parametrizes.
         """
         raise NotImplementedError(
             "fund_eoa is not implemented in the base class"

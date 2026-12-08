@@ -495,6 +495,7 @@ def pre(
     stub_eoas: Dict[str, EOA],
     spec_type: Type[BaseTest] | None,
     fixture_format: Any,
+    delegation_designation: DelegationDesignation,
 ) -> Alloc:
     """
     Return the pre allocation of the test, seeded with the accounts the
@@ -518,4 +519,5 @@ def pre(
         stub_accounts=stub_accounts,
         stub_eoas=stub_eoas,
         genesis_seeded=spec_type is not None,
+        delegation_designation=delegation_designation,
     )

@@ -160,7 +160,9 @@ In this example, the test will be parameterized for parameter `protocol_verifier
 
 ### `@pytest.mark.with_all_delegation_designations`
 
-This marker is used to automatically parameterize a test with all delegation designations that are valid for the fork being tested. A delegation designation is the code prefix that makes an account delegate to another address. Pass it to `pre.fund_eoa(delegation=..., delegation_designation=...)` to build the account, and use `delegation_designation.designate(address)` for the code to expect.
+This marker is used to automatically parameterize a test with all delegation designations that are valid for the fork being tested. A delegation designation is the code prefix that makes an account delegate to another address.
+
+The marker also sets the default designation of the test's `pre`: every `pre.fund_eoa(delegation=...)` in a marked test writes the parametrized designation without being passed it. Take the `delegation_designation` parameter only where the test needs the value itself, such as `delegation_designation.designate(address)` for the code to expect. Pass `delegation_designation=` to `pre.fund_eoa` only for an account that must hold a specific designation whatever the parametrization.
 
 ```python
 import pytest

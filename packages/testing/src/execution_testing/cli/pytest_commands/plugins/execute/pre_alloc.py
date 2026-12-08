@@ -1303,6 +1303,7 @@ def pre(
     max_priority_fee_per_gas: int,
     dry_run: bool,
     sender_fund_refund_gas_limit: int,
+    delegation_designation: DelegationDesignation,
     request: pytest.FixtureRequest,
 ) -> Generator[Alloc, None, None]:
     """Return default pre allocation for all tests (Empty alloc)."""
@@ -1322,6 +1323,7 @@ def pre(
         node_id=request.node.nodeid,
         address_stubs=address_stubs,
         funding_gas_limit=sender_fund_refund_gas_limit,
+        delegation_designation=delegation_designation,
         verify_full=getattr(
             request.config.option, "verify_full_accounts", False
         ),
