@@ -98,6 +98,15 @@ class WriteInStaticContext(ExceptionalHalt):
     pass
 
 
+class SelfDelegateWithoutDelegation(ExceptionalHalt):
+    """
+    Raised when `SETSELFDELEGATE` executes for an account whose code is not
+    a delegation indicator (EIP-7851).
+    """
+
+    pass
+
+
 class OutOfBoundsRead(ExceptionalHalt):
     """
     Raised when an attempt was made to read data beyond the

@@ -94,6 +94,8 @@ class TransactionState:
     )
     code_writes: Dict[Hash32, Bytes] = field(default_factory=dict)
     created_accounts: Set[Address] = field(default_factory=set)
+    # Deferred EIP-7851 SETSELFDELEGATE indicators pending top-level commit.
+    pending_delegations: Dict[Address, Bytes] = field(default_factory=dict)
     storage_clears: Set[Address] = field(default_factory=set)
     transient_storage: Dict[Tuple[Address, Bytes32], U256] = field(
         default_factory=dict
@@ -728,6 +730,25 @@ def set_code(
     modify_state(tx_state, address, write_code_hash)
 
 
+def set_pending_delegation(
+    tx_state: TransactionState, address: Address, indicator: Bytes
+) -> None:
+    """Record a deferred `SETSELFDELEGATE` indicator for `address`."""
+    tx_state.pending_delegations[address] = indicator
+
+
+def commit_all_pending_delegations(tx_state: TransactionState) -> None:
+    """
+    Write and clear every pending `SETSELFDELEGATE` indicator in `tx_state`.
+
+    Called when a top-level frame ends successfully (the frame of a regular
+    transaction or each frame of an EIP-8141 frame transaction).
+    """
+    for address, indicator in list(tx_state.pending_delegations.items()):
+        set_code(tx_state, address, indicator)
+    tx_state.pending_delegations.clear()
+
+
 # -- Snapshot / Rollback ---------------------------------------------------
 
 
@@ -759,6 +780,7 @@ def copy_tx_state(tx_state: TransactionState) -> TransactionState:
         },
         code_writes=dict(tx_state.code_writes),
         created_accounts=tx_state.created_accounts,
+        pending_delegations=dict(tx_state.pending_delegations),
         storage_clears=set(tx_state.storage_clears),
         transient_storage=dict(tx_state.transient_storage),
         storage_reads=tx_state.storage_reads,
@@ -785,6 +807,7 @@ def restore_tx_state(
     tx_state.code_writes = snapshot.code_writes
     tx_state.storage_clears = snapshot.storage_clears
     tx_state.transient_storage = snapshot.transient_storage
+    tx_state.pending_delegations = snapshot.pending_delegations
 
 
 # -- Lifecycle --------------------------------------------------------------
@@ -839,6 +862,7 @@ def incorporate_tx_into_block(
     tx_state.storage_writes.clear()
     tx_state.code_writes.clear()
     tx_state.created_accounts.clear()
+    tx_state.pending_delegations.clear()
     tx_state.storage_clears.clear()
     tx_state.transient_storage.clear()
     tx_state.storage_reads = set()
