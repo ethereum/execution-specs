@@ -358,7 +358,9 @@ def static_constraint_tx(
         case "approve_execution_flag":
             proof.flags = HexNumber(FrameFlag.APPROVE_EXECUTION)
         case "atomic_batch_flag":
-            proof.flags = HexNumber(FrameFlag.ATOMIC_BATCH)
+            # The sender's proof is followed by another proof frame, so
+            # no batch rule rejects the flag.
+            sender_proof.flags = HexNumber(FrameFlag.ATOMIC_BATCH)
         case "state_gas":
             proof.state_gas_limit = HexNumber(1)
         case "basic_frame_in_proof_mode":
@@ -1100,6 +1102,27 @@ def test_protocol_verifier_cold_after_its_proof_frame(
     )
 
 
+def self_verifying_sender(pre: Alloc) -> Tuple[Address, Bytecode]:
+    """
+    Deploy a contract sender that proves the claim `(sender, 1, DIGEST)`
+    itself and approves once `HASCLAIM` finds it, and return it with the
+    code its proof frame runs.
+    """
+    verifier_path = (
+        Op.JUMPI(Op.ADD(Op.PC, 0), Op.CALLDATASIZE) + Op.JUMPDEST + Op.STOP
+    )
+    code = Conditional(
+        condition=Op.CALLDATASIZE,
+        if_true=Op.STOP,
+        if_false=Conditional(
+            condition=Op.HASCLAIM(Op.ADDRESS, Hash(1), DIGEST),
+            if_true=APPROVE_ALL,
+            if_false=Op.REVERT(0, 0),
+        ),
+    )
+    return pre.deploy_contract(code=code, balance=10**18), verifier_path
+
+
 @pytest.mark.parametrize(
     "gas_delta",
     [
@@ -1119,19 +1142,7 @@ def test_sender_as_verifier(
     sender is warm in every other frame, and `HASCLAIM` finds the claim
     under the sender as its verifier.
     """
-    verifier_path = (
-        Op.JUMPI(Op.ADD(Op.PC, 0), Op.CALLDATASIZE) + Op.JUMPDEST + Op.STOP
-    )
-    code = Conditional(
-        condition=Op.CALLDATASIZE,
-        if_true=Op.STOP,
-        if_false=Conditional(
-            condition=Op.HASCLAIM(Op.ADDRESS, Hash(1), DIGEST),
-            if_true=APPROVE_ALL,
-            if_false=Op.REVERT(0, 0),
-        ),
-    )
-    sender = pre.deploy_contract(code=code, balance=10**18)
+    sender, verifier_path = self_verifying_sender(pre)
     target = body_target(pre)
     valid = gas_delta >= 0
     tx = Transaction(
@@ -1164,6 +1175,39 @@ def test_sender_as_verifier(
             sender: Account(nonce=2 if valid else 1),
             target: Account(storage={SLOT_EXECUTED: 1} if valid else {}),
         },
+    )
+
+
+@pytest.mark.exception_test
+def test_sender_as_verifier_with_approve_execution(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    Reject a proof frame that sets `APPROVE_EXECUTION`, even though it
+    targets the sender, as an approving frame must.
+    """
+    sender, verifier_path = self_verifying_sender(pre)
+    target = body_target(pre)
+    proof = Frame.proof(
+        key=Hash(1),
+        msg=DIGEST,
+        proof=b"",
+        target=sender,
+        code=verifier_path,
+    )
+    proof.flags = HexNumber(FrameFlag.APPROVE_EXECUTION)
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[proof, Frame.verify(pin_gas=False), body(target)],
+        error=INVALID_FORMAT,
+    ).resolve_frames(fork, pin_total_gas=False)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce=1), target: Account(storage={})},
     )
 
 
