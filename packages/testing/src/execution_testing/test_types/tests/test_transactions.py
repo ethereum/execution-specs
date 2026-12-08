@@ -654,6 +654,63 @@ def test_frame_tx_encoding_requires_resolution(
     tx.rlp()
 
 
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(lambda tx: tx.rlp(), id="rlp"),
+        pytest.param(lambda tx: tx.hash, id="hash"),
+        pytest.param(lambda tx: tx.signature_hash, id="signature_hash"),
+        pytest.param(lambda tx: tx.trie_value(), id="trie_value"),
+    ],
+)
+def test_frame_tx_hashes_require_resolution(
+    read: Callable[[Transaction], Any],
+) -> None:
+    """
+    Every encoding and hash of a frame transaction requires its frames
+    resolved, not only the ones that sign it.
+    """
+    tx = Transaction(
+        sender=EOA(key=SIGNING_KEY),
+        frames=[Frame.verify(), Frame.default(gas_limit_delta=0)],
+    )
+    with pytest.raises(AssertionError, match="resolve_frames"):
+        read(tx)
+    read(tx.resolve_frames(Bogota))
+
+
+def test_frame_copy_keeps_excluded_fields() -> None:
+    """
+    A frame's copy keeps the excluded fields that were set, its
+    expectations included, and leaves the others unset.
+    """
+    frame = Frame.sender(
+        target=Address(0x1234),
+        outcome=FrameOutcome.REVERT,
+        gas_limit_delta=5,
+    )
+    copy = frame.copy(flags=0)
+    assert copy.outcome == FrameOutcome.REVERT
+    assert copy.gas_limit_delta == 5
+    assert "warm" not in copy.model_fields_set
+    assert copy.requires_resolution
+
+
+def test_frame_tx_proofs_none_follows_the_frames() -> None:
+    """
+    An explicit `proofs=None` encodes like an omitted `proofs`: the
+    transaction carries the proofs its proof frames are signed with.
+    """
+    frames = [Frame.verify()]
+    omitted = Transaction(sender=EOA(key=SIGNING_KEY), nonce=0, frames=frames)
+    explicit = Transaction(
+        sender=EOA(key=SIGNING_KEY), nonce=0, frames=frames, proofs=None
+    )
+    assert explicit.rlp() == omitted.rlp()
+    assert explicit.frames is not None
+    assert explicit.proofs == [explicit.frames[0].proof_bytes]
+
+
 def test_frame_tx_resolved_budget_is_signed() -> None:
     """
     A frame transaction encodes and signs its frames' resolved budgets, not
