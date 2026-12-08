@@ -9,12 +9,13 @@ from execution_testing import (
     Alloc,
     Block,
     BlockchainTestFiller,
+    DelegationDesignation,
     Hash,
     Op,
     Transaction,
 )
 
-from .spec import Spec, ref_spec_7851
+from .spec import ref_spec_7851
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_7851.git_path
 REFERENCE_SPEC_VERSION = ref_spec_7851.version
@@ -62,9 +63,12 @@ def test_instruction_runs_from_the_fork_block(
             ),
         ],
         post={
-            before: Account(code=Spec.ECDSA_ENABLED + wallet, storage={}),
+            before: Account(
+                code=DelegationDesignation.ECDSA_ENABLED + wallet, storage={}
+            ),
             after: Account(
-                code=Spec.ECDSA_DISABLED + new_delegate, storage={1: 1}
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate,
+                storage={1: 1},
             ),
         },
     )
