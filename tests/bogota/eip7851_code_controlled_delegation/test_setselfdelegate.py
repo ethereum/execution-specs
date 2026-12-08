@@ -677,11 +677,14 @@ def test_the_last_pending_delegation_is_written(
         "delegated_account",
         "disabled_account",
         "the_account_itself",
+        "a_precompile",
+        "a_protocol_verifier",
     ],
 )
 def test_halts_for_a_delegate_with_no_code_to_run(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
+    fork: Fork,
     delegate: str,
     ecdsa: str,
 ) -> None:
@@ -724,6 +727,10 @@ def test_halts_for_a_delegate_with_no_code_to_run(
         post[argument] = Account(code=Spec.ECDSA_DISABLED + wallet)
     elif delegate == "the_account_itself":
         argument = account
+    elif delegate == "a_precompile":
+        argument = Address(fork.precompiles()[0])
+    elif delegate == "a_protocol_verifier":
+        argument = Address(fork.protocol_verifiers()[0])
     else:
         raise ValueError(delegate)
     halts = delegate != "a_contract"
@@ -1321,8 +1328,8 @@ def test_the_running_code_stays_loaded(
 ) -> None:
     """
     Keep `CODESIZE` and `CODECOPY` on the code the frame loaded, and
-    `EXTCODEHASH` and `EXTCODECOPY` of its own address on the old
-    indicator, after the instruction runs in that frame.
+    `EXTCODEHASH`, `EXTCODECOPY` and `EXTCODESIZE` of its own address on
+    the old indicator, after the instruction runs in that frame.
     """
     code = (
         Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
@@ -1333,6 +1340,7 @@ def test_the_running_code_stays_loaded(
         + Op.SSTORE(4, Op.EXTCODEHASH(Op.ADDRESS))
         + Op.EXTCODECOPY(Op.ADDRESS, 0, 0, 32)
         + Op.SSTORE(5, Op.MLOAD(0))
+        + Op.SSTORE(6, Op.EXTCODESIZE(Op.ADDRESS))
     )
     wallet = pre.deploy_contract(code=code)
     new_delegate = pre.deploy_contract(code=Op.STOP)
@@ -1355,6 +1363,7 @@ def test_the_running_code_stays_loaded(
                     3: Hash(bytes(code)[:32]),
                     4: Bytes(old_indicator).keccak256(),
                     5: Hash(old_indicator, right_padding=True),
+                    6: len(old_indicator),
                 },
             ),
         },
