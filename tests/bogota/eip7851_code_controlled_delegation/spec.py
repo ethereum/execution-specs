@@ -24,5 +24,3 @@ class Spec:
     """The EIP-7702 delegation marker."""
     ECDSA_DISABLED = b"\xef\x01\x01"
     """The marker of a delegation whose ECDSA key is disabled."""
-    SET_DELEGATE_SELECTOR = bytes.fromhex("ca5eb5e1")
-    """The selector of `setDelegate(address)` in the EIP-8141 default code."""
