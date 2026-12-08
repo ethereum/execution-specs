@@ -706,12 +706,18 @@ def test_the_last_pending_delegation_is_written(
         "second_in_the_transaction",
     ],
 )
+@pytest.mark.parametrize("gas", ["no_reservoir", "state_gas_reservoir"])
 def test_gas_cost(
-    blockchain_test: BlockchainTestFiller, pre: Alloc, fork: Fork, shape: str
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    shape: str,
+    gas: str,
 ) -> None:
     """
-    Charge the instruction's fixed cost on every execution of it. Slot 2
-    shows the shape was reached where the final code does not.
+    Charge the instruction's fixed cost, as regular gas only, on every
+    execution of it. Slot 2 shows the shape was reached where the final
+    code does not.
     """
     measured: Bytecode = CodeGasMeasure(
         code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)),
@@ -741,15 +747,24 @@ def test_gas_cost(
         argument = b""
     elif shape == "current_delegate":
         argument = bytes(wallet)
-    # With a reservoir, a cost charged as state gas would not be measured.
-    txs.append(
-        Transaction(
+    data = Hash(argument, left_padding=True)
+    if gas == "no_reservoir":
+        # Any state gas spills into the gas the measurement reads.
+        tx = Transaction(
+            sender=relayer, to=account, data=data, gas_limit=500_000
+        )
+    elif gas == "state_gas_reservoir":
+        # A reservoir that outlasts the storage writes: a cost charged
+        # as state gas is drawn from it and not measured.
+        tx = Transaction(
             sender=relayer,
             to=account,
-            data=Hash(argument, left_padding=True),
-            state_gas_reservoir=fork.gas_costs().OPCODE_SETSELFDELEGATE,
+            data=data,
+            state_gas_reservoir=1_000_000,
         )
-    )
+    else:
+        raise ValueError(gas)
+    txs.append(tx)
     if shape == "zero_address":
         code = Spec.ECDSA_ENABLED + wallet
     else:
@@ -1443,6 +1458,15 @@ def test_a_delegation_is_followed_once(
     )
     post[caller] = Account(storage=storage)
     txs.append(Transaction(sender=relayer, to=caller, gas_limit=500_000))
+    # A transaction to the account halts the same way and burns its gas.
+    txs.append(
+        Transaction(
+            sender=relayer,
+            to=account,
+            gas_limit=100_000,
+            expected_receipt=TransactionReceipt(gas_used=100_000),
+        )
+    )
     blockchain_test(pre=pre, blocks=[Block(txs=txs)], post=post)
 
 
