@@ -1,13 +1,8 @@
 """Delegation designations an account's code can hold."""
 
 from enum import Enum, unique
-from typing import Tuple
 
 from execution_testing.base_types import Address, Bytes
-from execution_testing.base_types.conversions import BytesConvertible
-
-DELEGATED_CODE_LENGTH = 23
-"""Length of a delegated account's code: the designation and an address."""
 
 
 @unique
@@ -33,19 +28,3 @@ class DelegationDesignation(Bytes, Enum):
     def designate(self, address: Address) -> Bytes:
         """Return the code of an account delegating to `address`."""
         return Bytes(self + Address(address))
-
-    @classmethod
-    def from_code(
-        cls, code: BytesConvertible
-    ) -> Tuple["DelegationDesignation", Address] | None:
-        """
-        Return the designation and the delegate of `code`, or `None` when
-        `code` does not delegate.
-        """
-        code = Bytes(code)
-        if len(code) != DELEGATED_CODE_LENGTH:
-            return None
-        for designation in cls:
-            if code.startswith(designation):
-                return designation, Address(code[len(designation) :])
-        return None

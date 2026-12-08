@@ -55,13 +55,13 @@ from execution_testing.base_types import (
     Account as BaseAccount,
 )
 from execution_testing.base_types import Alloc as BaseAlloc
-from execution_testing.forks.delegation_designation import (
-    DelegationDesignation,
-)
 from execution_testing.base_types.conversions import (
     BytesConvertible,
     FixedSizeBytesConvertible,
     NumberConvertible,
+)
+from execution_testing.forks.delegation_designation import (
+    DelegationDesignation,
 )
 
 from .balance_expectations import (

@@ -490,7 +490,7 @@ def test_call_to_account_delegating_to_verifier(
     call_opcode: Op,
 ) -> None:
     """
-    Call an account whose EIP-7702 designation names a protocol
+    Call an account whose designation names a protocol
     verifier: the call runs no code and succeeds, as it does for a
     designation naming a precompile. It pays the cold access to the
     verifier, which is warm afterwards.
@@ -615,6 +615,13 @@ def test_transaction_to_verifier(
     ],
 )
 @pytest.mark.with_all_delegation_designations
+@pytest.mark.filter_combinations(
+    lambda tx_type, delegation_designation, **_: (
+        tx_type != 4
+        or delegation_designation == DelegationDesignation.ECDSA_ENABLED
+    ),
+    reason="an authorization sets only the EIP-7702 designation",
+)
 def test_transaction_to_account_delegating_to_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -625,7 +632,7 @@ def test_transaction_to_account_delegating_to_verifier(
     value: int,
 ) -> None:
     """
-    Send a transaction of every other type to an account whose EIP-7702
+    Send a transaction of every other type to an account whose
     designation names a protocol verifier: it runs no code and succeeds,
     paying the cold access to the verifier, and the value arrives. A
     set-code transaction installs that designation itself.
@@ -633,12 +640,6 @@ def test_transaction_to_account_delegating_to_verifier(
     sender = pre.fund_eoa()
     authorization_list = []
     if tx_type == 4:
-        # The account's own key signs the authorization, which can only
-        # set the designation that keeps that key valid.
-        if delegation_designation != DelegationDesignation.ECDSA_ENABLED:
-            raise NotImplementedError(
-                f"set-code case not reviewed for {delegation_designation}"
-            )
         authority = pre.fund_eoa(amount=1)
         authorization_list = [
             AuthorizationTuple(

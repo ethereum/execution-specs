@@ -410,7 +410,6 @@ def operands(request: pytest.FixtureRequest) -> Operands:
     return Operands(source)
 
 
-# Global `sender` fixture that can be overridden by tests.
 @pytest.fixture
 def delegation_designation() -> DelegationDesignation:
     """
@@ -421,6 +420,7 @@ def delegation_designation() -> DelegationDesignation:
     return DelegationDesignation.ECDSA_ENABLED
 
 
+# Global `sender` fixture that can be overridden by tests.
 @pytest.fixture
 def sender(pre: Alloc) -> EOA:
     """Fund an EOA from pre-alloc."""

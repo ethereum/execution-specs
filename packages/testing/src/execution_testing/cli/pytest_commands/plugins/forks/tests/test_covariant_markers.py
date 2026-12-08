@@ -591,6 +591,11 @@ def test_with_all_delegation_designations_sets_the_pre_default(
             assert delegation_designation in fork.delegation_designations()
             eoa = pre.fund_eoa(delegation=DELEGATE)
             assert pre[eoa].code == delegation_designation.designate(DELEGATE)
+            own = pre.fund_eoa(delegation="Self")
+            assert pre[own].code == delegation_designation.designate(own)
+            # A designation without a delegation has nothing to designate.
+            with pytest.raises(ValueError):
+                pre.fund_eoa(delegation_designation=delegation_designation)
             # An explicit designation overrides the parametrized default.
             explicit = pre.fund_eoa(
                 delegation=DELEGATE,

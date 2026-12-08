@@ -11,17 +11,18 @@ halts. Each case pins the resolution through the frame receipt's
 """
 
 from functools import partial
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 import pytest
 from execution_testing import (
+    EOA,
     Account,
     Address,
     Alloc,
     BalAccountExpectation,
     BalBalanceChange,
     BlockAccessListExpectation,
-    DelegationDesignation,
+    Environment,
     Fork,
     Frame,
     FrameOutcome,
@@ -31,6 +32,7 @@ from execution_testing import (
     TransactionException,
 )
 
+from .helpers import BASE_FEE
 from .proof_helpers import DIGEST, protocol_verifier_proof
 from .spec import Spec, ref_spec_8141
 
@@ -848,6 +850,81 @@ def test_verify_frame_sender_delegated_to_protocol_verifier(
     state_test(pre=pre, tx=tx, post={sender: Account(nonce_change=0)})
 
 
+def verify_frame_approval(
+    pre: Alloc,
+    fork: Fork,
+    approver: EOA,
+    account: str,
+    error: TransactionException | None,
+    delegate: EOA | None = None,
+) -> Tuple[Transaction, Dict[Address, Account]]:
+    """
+    Return a transaction that `approver` approves in its `VERIFY` frame
+    as the sender or as the payer, after a proof frame proves its
+    signature, and the post-state of both accounts.
+    """
+    approver_account = pre[approver]
+    assert approver_account is not None
+    approver_code = approver_account.code
+
+    proofs = [Frame.proof(approver)]
+    if delegate is not None:
+        # A default code that checked the delegate's key instead of the
+        # approver's would then approve, failing the fill.
+        proofs.append(Frame.proof(delegate))
+
+    if account == "sender":
+        sender = approver
+        frames = [*proofs, Frame.verify()]
+    elif account == "payer":
+        sender = pre.fund_eoa()
+        frames = [
+            Frame.proof(sender),
+            *proofs,
+            Frame.verify(flags=Spec.APPROVE_EXECUTION),
+            Frame.verify(flags=Spec.APPROVE_PAYMENT, target=approver),
+        ]
+    else:
+        raise ValueError(account)
+
+    tx = Transaction(
+        sender=sender,
+        frames=frames,
+        max_priority_fee_per_gas=0,
+        error=error,
+    )
+    if error is None:
+        tx = tx.resolve_frames(fork, payer=approver)
+        nonce_change = 1
+        # Without a tip, the approver pays the base fee on its gas.
+        fee = tx.frame_settlement(fork).payer_gas_used() * BASE_FEE
+    else:
+        # The rejected transaction leaves every account untouched.
+        nonce_change = 0
+        fee = 0
+
+    post: Dict[Address, Account]
+    if account == "sender":
+        post = {
+            sender: Account(
+                code=approver_code,
+                nonce_change=nonce_change,
+                balance_change=-fee,
+            )
+        }
+    elif account == "payer":
+        post = {
+            sender: Account(nonce_change=nonce_change, balance_change=0),
+            approver: Account(
+                code=approver_code, nonce_change=0, balance_change=-fee
+            ),
+        }
+    else:
+        raise ValueError(account)
+
+    return tx, post
+
+
 @pytest.mark.with_all_delegation_designations
 @pytest.mark.parametrize(
     "delegate",
@@ -860,58 +937,75 @@ def test_verify_frame_sender_delegated_to_protocol_verifier(
         pytest.param(
             "no_account", marks=pytest.mark.exception_test, id="no_account"
         ),
-        pytest.param(
-            "precompile", marks=pytest.mark.exception_test, id="precompile"
-        ),
         pytest.param("not_delegated", id="not_delegated"),
     ],
 )
-def test_verify_frame_sender_delegated_to_codeless_target(
+@pytest.mark.parametrize("account", ["sender", "payer"])
+def test_verify_frame_account_delegated_to_codeless_target(
     state_test: StateTestFiller,
     pre: Alloc,
-    delegation_designation: DelegationDesignation,
+    fork: Fork,
     delegate: str,
+    account: str,
 ) -> None:
     """
-    Reject the transaction whose sender designates an address without
-    code, although a proof frame proves the sender's signature: the
-    `VERIFY` frame follows the designation into empty code rather than
-    running the default code, and so approves nothing. A sender without
-    code gets the default code, which approves the same transaction.
+    Reject the transaction whose sender or payer designates an address
+    without code, although a proof frame proves that account's
+    signature: its `VERIFY` frame follows the designation into empty
+    code rather than running the default code, and so approves nothing.
+    An account without code gets the default code, which approves.
     """
-    delegate_address: Address | None
+    delegate_eoa: EOA | None
     if delegate == "key_only_account":
-        delegate_address = pre.fund_eoa()
+        delegate_eoa = pre.fund_eoa()
     elif delegate == "no_account":
-        delegate_address = pre.fund_eoa(amount=0)
-    elif delegate == "precompile":
-        delegate_address = IDENTITY
+        delegate_eoa = pre.fund_eoa(amount=0)
     elif delegate == "not_delegated":
-        delegate_address = None
+        delegate_eoa = None
     else:
         raise ValueError(delegate)
 
-    if delegate_address is None:
-        sender = pre.fund_eoa()
+    if delegate_eoa is None:
+        approver = pre.fund_eoa()
         error = None
-        # The default code approves, and the transaction bumps the nonce.
-        sender_after = Account(code=b"", nonce_change=1)
     else:
-        sender = pre.fund_eoa(delegation=delegate_address)
+        approver = pre.fund_eoa(delegation=delegate_eoa)
         error = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
-        # The rejected transaction leaves the sender untouched.
-        sender_after = Account(
-            code=delegation_designation.designate(delegate_address),
-            nonce_change=0,
-        )
 
-    tx = Transaction(
-        sender=sender,
-        frames=[Frame.proof(sender), Frame.verify()],
-        error=error,
+    tx, post = verify_frame_approval(
+        pre, fork, approver, account, error, delegate=delegate_eoa
+    )
+    state_test(
+        env=Environment(base_fee_per_gas=BASE_FEE), pre=pre, tx=tx, post=post
     )
 
-    state_test(pre=pre, tx=tx, post={sender: sender_after})
+
+@pytest.mark.exception_test
+@pytest.mark.with_all_precompiles
+@pytest.mark.with_all_delegation_designations
+@pytest.mark.parametrize("account", ["sender", "payer"])
+def test_verify_frame_account_delegated_to_precompile(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    precompile: int,
+    account: str,
+) -> None:
+    """
+    Reject the transaction whose sender or payer designates a
+    precompile, although a proof frame proves that account's signature:
+    its `VERIFY` frame runs the precompile's empty code, as any
+    delegated call does, rather than the default code.
+    """
+    approver = pre.fund_eoa(delegation=Address(precompile))
+    tx, post = verify_frame_approval(
+        pre,
+        fork,
+        approver,
+        account,
+        error=TransactionException.TYPE_6_INVALID_FRAME_EXECUTION,
+    )
+    state_test(pre=pre, tx=tx, post=post)
 
 
 def protocol_verifier_neighbour(fork: Fork, above: bool) -> Address:

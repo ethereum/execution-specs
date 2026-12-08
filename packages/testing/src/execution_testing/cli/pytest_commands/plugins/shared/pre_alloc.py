@@ -277,6 +277,9 @@ class Alloc(BaseAlloc):
         if nonce is not None:
             self.assert_mutable()
 
+        if delegation_designation is not None and delegation is None:
+            raise ValueError("delegation_designation needs a delegation")
+
         return self._fund_eoa(
             amount=amount,
             label=label,

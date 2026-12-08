@@ -1115,8 +1115,8 @@ def test_contract_verifier_without_code(
 ) -> None:
     """
     Fail the claim of a proof frame whose verifier has no code — the
-    default code reverts for a proof frame — or carries an EIP-7702
-    delegation indicator, which halts since that code can change.
+    default code reverts for a proof frame — or carries a delegation
+    designation, which halts since that code can change.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
