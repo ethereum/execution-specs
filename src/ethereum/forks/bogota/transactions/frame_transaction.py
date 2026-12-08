@@ -630,10 +630,6 @@ def validate_frame_transaction(
 
         if frame.mode == FrameMode.PROOF:
             validate_proof_frame(tx, index)
-        elif frame.flags & ~(
-            APPROVE_SCOPE_MASK | FrameFlag.ATOMIC_BATCH
-        ) != FrameFlag(0):
-            raise InvalidFrameError("proof flags on a non-proof frame")
 
         if FrameFlag.APPROVE_EXECUTION in frame.flags:
             if isinstance(frame.to, Address) and frame.to != tx.sender:

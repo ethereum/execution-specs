@@ -1098,6 +1098,39 @@ def test_frame_tx_hash_matches_spec(proofs: List[Dict[str, Any]]) -> None:
     assert tx.hash != encoded.keccak256()
 
 
+@pytest.mark.parametrize(
+    "nonce_keys",
+    [
+        pytest.param(None, id="default"),
+        pytest.param([0], id="zero_key"),
+        pytest.param([1, 2], id="two_keys"),
+        pytest.param([2**256 - 1], id="max_key"),
+    ],
+)
+def test_frame_tx_nonce_keys_match_spec(nonce_keys: List[int] | None) -> None:
+    """
+    A frame transaction encodes its nonce keys where the spec reads
+    them: an empty list by default, and the given keys otherwise.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    tx = Transaction(
+        sender=sender,
+        nonce_keys=nonce_keys,
+        frames=[Frame.proof(sender), Frame.verify()],
+    )
+    encoded = bytes(tx.rlp())
+    decoded = decode_transaction(encoded)
+    assert isinstance(decoded, FrameTransaction)
+    assert [int(key) for key in decoded.nonce_keys] == (nonce_keys or [])
+    assert tx.hash == get_transaction_hash(encoded)
+
+
+def test_nonce_keys_rejected_outside_frame_tx() -> None:
+    """Only a frame transaction encodes nonce keys."""
+    with pytest.raises(ValidationError, match="nonce_keys must be None"):
+        Transaction(nonce_keys=[1])
+
+
 def proof_frame_tx(*proofs: Frame) -> Transaction:
     """Return a frame transaction carrying the given proof frames."""
     return Transaction(

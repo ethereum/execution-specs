@@ -1143,6 +1143,7 @@ class Transaction(
                 self.blob_versioned_hashes = []
         else:
             assert self.max_fee is None, "max_fee must be None"
+            assert self.nonce_keys is None, "nonce_keys must be None"
         if self.frames is None and self.ty != 3:
             assert self.blob_versioned_hashes is None, (
                 "blob_versioned_hashes must be None"

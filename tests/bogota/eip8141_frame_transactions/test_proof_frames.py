@@ -345,8 +345,6 @@ def static_constraint_tx(
             proof = contract_proof(verifier)
             proof.data = Bytes(bytes(32) + proof.data[32:])
         case "reserved_flag":
-            # The lowest reserved bit, which no longer marks a committed
-            # proof.
             proof.flags = HexNumber(Spec.RESERVED_FLAG)
         case _:
             raise ValueError(case)

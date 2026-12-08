@@ -82,6 +82,13 @@ TX_FIELD_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
+        # A key wider than 256 bits never decodes.
+        dict(nonce_keys=[2**256]),
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="nonce_keys_key_out_of_range",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
         dict(max_fee=2**256),
         TransactionException.GASPRICE_OVERFLOW,
         id="max_fee_overflow",
