@@ -12,29 +12,6 @@ from execution_testing.specs.benchmark import BenchmarkCodeGenerator
 from execution_testing.test_types import Alloc
 from execution_testing.vm import Bytecode, Op
 
-STATE_CHANGING_OPCODES = (
-    Op.SSTORE,
-    Op.TSTORE,
-    Op.CREATE,
-    Op.CREATE2,
-    Op.CALL,
-    Op.SELFDESTRUCT,
-    Op.LOG0,
-    Op.LOG1,
-    Op.LOG2,
-    Op.LOG3,
-    Op.LOG4,
-)
-"""
-Opcodes that fault inside a static context (EIP-214), so a target using
-one must be entered via CALL rather than STATICCALL. CALLCODE is
-excluded: EIP-214 exempts it even with a non-zero value. CALL is kept
-unconditionally; it only faults when it sends value, but the value is
-not always statically known, so treating every CALL as state-changing
-is the conservative choice: it can only widen a STATICCALL wrapper to
-CALL, never break a benchmark.
-"""
-
 
 @dataclass(kw_only=True)
 class JumpLoopGenerator(BenchmarkCodeGenerator):
@@ -89,9 +66,7 @@ class ExtCallGenerator(BenchmarkCodeGenerator):
         frame faults on the first such opcode and executes nothing).
         """
         target_code = bytes(self.setup) + bytes(self.attack_block)
-        return any(
-            bytes(opcode) in target_code for opcode in STATE_CHANGING_OPCODES
-        )
+        return any(bytes(op) in target_code for op in Op if op.state_changing)
 
     def deploy_contracts(self, *, pre: Alloc, fork: Fork) -> Address:
         """Deploy both target and caller contracts."""

@@ -101,6 +101,8 @@ class Opcode(Bytecode, OpcodeBase):
     otherwise 0
     - unchecked_stack: whether the bytecode should ignore stack checks
     when being called
+    - state_changing: whether a static context (EIP-214) forbids the opcode;
+    CALL counts although only a call with value is forbidden
     - metadata: dictionary containing extra metadata about the opcode instance,
     useful for gas cost calculations and other analysis
 
@@ -115,6 +117,7 @@ class Opcode(Bytecode, OpcodeBase):
     kwargs_defaults: KW_ARGS_DEFAULTS_TYPE
     original_opcode: Optional["Opcode"] = None
     unchecked_stack: bool = False
+    state_changing: bool = False
 
     def __new__(
         cls,
@@ -128,6 +131,7 @@ class Opcode(Bytecode, OpcodeBase):
         data_portion_formatter: Any = None,
         stack_properties_modifier: Any = None,
         unchecked_stack: bool = False,
+        state_changing: bool = False,
         terminating: bool = False,
         kwargs: List[str] | None = None,
         kwargs_defaults: KW_ARGS_DEFAULTS_TYPE | None = None,
@@ -171,6 +175,7 @@ class Opcode(Bytecode, OpcodeBase):
             obj.data_portion_formatter = data_portion_formatter
             obj.stack_properties_modifier = stack_properties_modifier
             obj.unchecked_stack = unchecked_stack
+            obj.state_changing = state_changing
             if kwargs is None:
                 obj.kwargs = []
             else:
@@ -267,6 +272,7 @@ class Opcode(Bytecode, OpcodeBase):
             data_portion_length=0,
             data_portion_formatter=None,
             unchecked_stack=self.unchecked_stack,
+            state_changing=self.state_changing,
             terminating=self.terminating,
             kwargs=self.kwargs,
             kwargs_defaults=self.kwargs_defaults,
@@ -316,6 +322,7 @@ class Opcode(Bytecode, OpcodeBase):
             data_portion_length=self.data_portion_length,
             data_portion_formatter=self.data_portion_formatter,
             unchecked_stack=self.unchecked_stack,
+            state_changing=self.state_changing,
             terminating=self.terminating,
             kwargs=self.kwargs,
             kwargs_defaults=self.kwargs_defaults,
@@ -2608,6 +2615,7 @@ class Opcodes(Opcode, Enum):
     SSTORE = Opcode(
         0x55,
         popped_stack_items=2,
+        state_changing=True,
         kwargs=["key", "value"],
         metadata={
             "key_warm": False,
@@ -2899,7 +2907,12 @@ class Opcodes(Opcode, Enum):
     Source: [eips.ethereum.org/EIPS/eip-1153](https://eips.ethereum.org/EIPS/eip-1153)
     """
 
-    TSTORE = Opcode(0x5D, popped_stack_items=2, kwargs=["key", "value"])
+    TSTORE = Opcode(
+        0x5D,
+        popped_stack_items=2,
+        state_changing=True,
+        kwargs=["key", "value"],
+    )
     """
     TSTORE(key, value)
     ----
@@ -5062,6 +5075,7 @@ class Opcodes(Opcode, Enum):
     LOG0 = Opcode(
         0xA0,
         popped_stack_items=2,
+        state_changing=True,
         kwargs=["offset", "size"],
         metadata={"data_size": 0, "new_memory_size": 0, "old_memory_size": 0},
     )
@@ -5103,6 +5117,7 @@ class Opcodes(Opcode, Enum):
     LOG1 = Opcode(
         0xA1,
         popped_stack_items=3,
+        state_changing=True,
         kwargs=["offset", "size", "topic_1"],
         metadata={"data_size": 0, "new_memory_size": 0, "old_memory_size": 0},
     )
@@ -5145,6 +5160,7 @@ class Opcodes(Opcode, Enum):
     LOG2 = Opcode(
         0xA2,
         popped_stack_items=4,
+        state_changing=True,
         kwargs=["offset", "size", "topic_1", "topic_2"],
         metadata={"data_size": 0, "new_memory_size": 0, "old_memory_size": 0},
     )
@@ -5188,6 +5204,7 @@ class Opcodes(Opcode, Enum):
     LOG3 = Opcode(
         0xA3,
         popped_stack_items=5,
+        state_changing=True,
         kwargs=["offset", "size", "topic_1", "topic_2", "topic_3"],
         metadata={"data_size": 0, "new_memory_size": 0, "old_memory_size": 0},
     )
@@ -5232,6 +5249,7 @@ class Opcodes(Opcode, Enum):
     LOG4 = Opcode(
         0xA4,
         popped_stack_items=6,
+        state_changing=True,
         kwargs=["offset", "size", "topic_1", "topic_2", "topic_3", "topic_4"],
         metadata={"data_size": 0, "new_memory_size": 0, "old_memory_size": 0},
     )
@@ -5390,6 +5408,7 @@ class Opcodes(Opcode, Enum):
         0xF0,
         popped_stack_items=3,
         pushed_stack_items=1,
+        state_changing=True,
         kwargs=["value", "offset", "size"],
         metadata={
             "init_code_size": 0,
@@ -5448,6 +5467,7 @@ class Opcodes(Opcode, Enum):
         0xF1,
         popped_stack_items=7,
         pushed_stack_items=1,
+        state_changing=True,
         kwargs=[
             "gas",
             "address",
@@ -5729,6 +5749,7 @@ class Opcodes(Opcode, Enum):
         0xF5,
         popped_stack_items=4,
         pushed_stack_items=1,
+        state_changing=True,
         kwargs=["value", "offset", "size", "salt"],
         metadata={
             "init_code_size": 0,
@@ -5926,6 +5947,7 @@ class Opcodes(Opcode, Enum):
     SELFDESTRUCT = Opcode(
         0xFF,
         popped_stack_items=1,
+        state_changing=True,
         kwargs=["address"],
         metadata={
             "address_warm": False,

@@ -65,20 +65,6 @@ class OpcodeTarget:
         return self.name
 
 
-def _concatenate(blocks: Sequence[Bytecode]) -> Bytecode:
-    """
-    Concatenate the blocks pairwise, so each byte is copied O(log n) times
-    instead of O(n) times by a running sum.
-    """
-    merged = list(blocks)
-    while len(merged) > 1:
-        merged = [
-            merged[i] + merged[i + 1] if i + 1 < len(merged) else merged[i]
-            for i in range(0, len(merged), 2)
-        ]
-    return merged[0]
-
-
 @dataclass(kw_only=True)
 class BenchmarkCodeGenerator(ABC):
     """Abstract base class for generating benchmark bytecode."""
@@ -136,19 +122,19 @@ class BenchmarkCodeGenerator(ABC):
             + len(Op.JUMP(len(setup)))
         )
         available_space = max_code_size - overhead
+        body: Bytecode | bytes
         if isinstance(repeated_code, Bytecode):
             assert len(repeated_code) > 0, "repeated_code cannot be empty"
             body = repeated_code * (available_space // len(repeated_code))
-        else:
-            blocks: List[Bytecode] = []
-            for block in repeated_code:
-                assert len(block) > 0, "repeated_code blocks cannot be empty"
-                available_space -= len(block)
-                if available_space < 0:
+        elif isinstance(repeated_code, Iterable):
+            buffer = bytearray()
+            for block in map(bytes, repeated_code):
+                assert block, "repeated_code blocks cannot be empty"
+                if len(buffer) + len(block) > available_space:
                     break
-                blocks.append(block)
-            assert blocks, "no block of repeated_code fits"
-            body = _concatenate(blocks)
+                buffer += block
+            assert buffer, "no block of repeated_code fits"
+            body = bytes(buffer)
 
         # TODO: Unify the PUSH0 and PUSH1 usage.
         code = setup + Op.JUMPDEST + body
