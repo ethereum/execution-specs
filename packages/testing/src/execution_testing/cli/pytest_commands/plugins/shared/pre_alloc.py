@@ -17,7 +17,11 @@ from execution_testing.base_types.conversions import (
     FixedSizeBytesConvertible,
     NumberConvertible,
 )
-from execution_testing.forks import Fork, TransitionFork
+from execution_testing.forks import (
+    DelegationDesignation,
+    Fork,
+    TransitionFork,
+)
 from execution_testing.test_types import EOA, Account
 from execution_testing.test_types import Alloc as BaseAlloc
 
@@ -241,6 +245,9 @@ class Alloc(BaseAlloc):
         code: BytesConvertible | None = None,
         delegation: Address | Literal["Self"] | None = None,
         nonce: NumberConvertible | None = None,
+        delegation_designation: DelegationDesignation = (
+            DelegationDesignation.ECDSA_ENABLED
+        ),
     ) -> EOA:
         """
         Add a previously unused EOA to the pre-alloc with the balance specified
@@ -248,6 +255,9 @@ class Alloc(BaseAlloc):
 
         If amount is 0, nothing will be added to the pre-alloc but a new and
         unique EOA will be returned.
+
+        With `delegation`, the account's code is `delegation_designation`
+        followed by the delegate's address.
         """
         if code is not None:
             self.assert_mutable()
@@ -262,6 +272,7 @@ class Alloc(BaseAlloc):
             code=code,
             delegation=delegation,
             nonce=nonce,
+            delegation_designation=delegation_designation,
         )
 
     def _fund_eoa(
@@ -272,6 +283,7 @@ class Alloc(BaseAlloc):
         code: BytesConvertible | None,
         delegation: Address | Literal["Self"] | None,
         nonce: NumberConvertible | None,
+        delegation_designation: DelegationDesignation,
     ) -> EOA:
         """
         Sub-class implementation of fund_eoa.

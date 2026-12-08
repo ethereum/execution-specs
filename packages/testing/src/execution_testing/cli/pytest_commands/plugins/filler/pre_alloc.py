@@ -22,7 +22,11 @@ from execution_testing.base_types.conversions import (
     BytesConvertible,
     NumberConvertible,
 )
-from execution_testing.forks import Fork, TransitionFork
+from execution_testing.forks import (
+    DelegationDesignation,
+    Fork,
+    TransitionFork,
+)
 from execution_testing.specs import BaseTest
 from execution_testing.test_types import (
     DETERMINISTIC_FACTORY_ADDRESS,
@@ -59,7 +63,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-DELEGATION_DESIGNATION = b"\xef\x01\x00"
 EMPTY_ACCOUNT_HASH = Account().hash()
 
 
@@ -320,6 +323,7 @@ class Alloc(SharedAlloc):
         code: BytesConvertible | None,
         delegation: Address | Literal["Self"] | None,
         nonce: NumberConvertible | None,
+        delegation_designation: DelegationDesignation,
     ) -> EOA:
         """
         Filler implementation of EOA funding.
@@ -358,9 +362,9 @@ class Alloc(SharedAlloc):
                     ):
                         # This is a placeholder value, since we don't know
                         # the address until the end of the function.
-                        code = DELEGATION_DESIGNATION + b"Self"
+                        code = delegation_designation + b"Self"
                     else:
-                        code = DELEGATION_DESIGNATION + delegation
+                        code = delegation_designation.designate(delegation)
                 elif code is not None:
                     code = Bytes(code)
                 else:
@@ -389,7 +393,7 @@ class Alloc(SharedAlloc):
             eoa.nonce = account.nonce
 
         if not isinstance(delegation, Address) and delegation == "Self":
-            account = account.copy(code=DELEGATION_DESIGNATION + eoa)
+            account = account.copy(code=delegation_designation.designate(eoa))
         if account:
             self.__internal_setitem__(eoa, account)
         return eoa

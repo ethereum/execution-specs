@@ -55,6 +55,9 @@ from execution_testing.base_types import (
     Account as BaseAccount,
 )
 from execution_testing.base_types import Alloc as BaseAlloc
+from execution_testing.forks.delegation_designation import (
+    DelegationDesignation,
+)
 from execution_testing.base_types.conversions import (
     BytesConvertible,
     FixedSizeBytesConvertible,
@@ -1347,10 +1350,16 @@ class Alloc(BaseAlloc):
         code: BytesConvertible | None = None,
         delegation: Address | Literal["Self"] | None = None,
         nonce: NumberConvertible | None = None,
+        delegation_designation: DelegationDesignation = (
+            DelegationDesignation.ECDSA_ENABLED
+        ),
     ) -> EOA:
         """
         Add a previously unused EOA to the pre-alloc with the balance specified
         by `amount`.
+
+        With `delegation`, the account's code is `delegation_designation`
+        followed by the delegate's address.
         """
         raise NotImplementedError(
             "fund_eoa is not implemented in the base class"

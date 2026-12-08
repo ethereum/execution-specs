@@ -40,6 +40,7 @@ from execution_testing.vm import (
 )
 
 from ..recipient_type import RecipientType
+from .delegation_designation import DelegationDesignation
 from .gas_costs import GasCosts
 from .requests import SystemContractRequest
 
@@ -1394,6 +1395,15 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         """
         Return list of protocol verifiers supported by the fork: the
         addresses valid only as the verifier of a proof frame.
+        """
+        pass
+
+    @classmethod
+    @abstractmethod
+    def delegation_designations(cls) -> List[DelegationDesignation]:
+        """
+        Return list of delegation designations recognized by the fork: the
+        code prefixes that make an account delegate to another address.
         """
         pass
 

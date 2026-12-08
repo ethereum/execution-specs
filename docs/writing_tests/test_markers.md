@@ -158,6 +158,28 @@ def test_something_with_all_protocol_verifiers(
 
 In this example, the test will be parameterized for parameter `protocol_verifier` with the three verifiers that [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) introduces in fork Bogota. Earlier forks have no protocol verifiers.
 
+### `@pytest.mark.with_all_delegation_designations`
+
+This marker is used to automatically parameterize a test with all delegation designations that are valid for the fork being tested. A delegation designation is the code prefix that makes an account delegate to another address. Pass it to `pre.fund_eoa(delegation=..., delegation_designation=...)` to build the account, and use `delegation_designation.designate(address)` for the code to expect.
+
+```python
+import pytest
+
+from execution_testing import Alloc, DelegationDesignation, StateTestFiller
+
+
+@pytest.mark.with_all_delegation_designations
+@pytest.mark.valid_from("Prague")
+def test_something_with_all_delegation_designations(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    delegation_designation: DelegationDesignation,
+):
+    pass
+```
+
+In this example, the test will be parameterized for parameter `delegation_designation` with the designation that [EIP-7702](https://eips.ethereum.org/EIPS/eip-7702) introduces in fork Prague, and with any designation a later fork adds. Earlier forks have none.
+
 ### `@pytest.mark.with_all_call_opcodes`
 
 This marker is used to automatically parameterize a test with all EVM call opcodes that are valid for the fork being tested.

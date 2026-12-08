@@ -442,6 +442,16 @@ fork_covariant_decorators: List[Type[CovariantDecorator]] = [
         argnames=["protocol_verifier"],
     ),
     covariant_decorator(
+        marker_name="with_all_delegation_designations",
+        description=(
+            "marks a test to be parametrized for all delegation designations "
+            "at parameter named delegation_designation of type "
+            "DelegationDesignation"
+        ),
+        fork_attribute_name="delegation_designations",
+        argnames=["delegation_designation"],
+    ),
+    covariant_decorator(
         marker_name="with_all_call_opcodes",
         description=(
             "marks a test to be parametrized for all *CALL opcodes at "
