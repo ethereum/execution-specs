@@ -20,8 +20,8 @@ from execution_testing import (
     Op,
     Transaction,
 )
-from pydantic import BaseModel, ConfigDict, TypeAdapter
-from pydantic.alias_generators import to_camel
+from execution_testing.base_types import CamelModel
+from pydantic import TypeAdapter
 
 from .spec import Spec
 
@@ -155,17 +155,7 @@ def fee_budget(
     return FeeBudget(max_gas, required_max_fee, max_cost)
 
 
-class TransactionHashVectorModel(BaseModel):
-    """
-    Base of the transaction hash vector models: camelCase keys, as the
-    EIP writes them, and no unknown key, so that a change to the EIP's
-    schema fails the load instead of going unread.
-    """
-
-    model_config = ConfigDict(alias_generator=to_camel, extra="forbid")
-
-
-class TransactionHashVectorProofInput(TransactionHashVectorModel):
+class TransactionHashVectorProofInput(CamelModel):
     """
     A proof as a partially stripped transaction supplies it: by its
     digest alone, or by its bytes.
@@ -175,7 +165,7 @@ class TransactionHashVectorProofInput(TransactionHashVectorModel):
     proof: Optional[Bytes] = None
 
 
-class TransactionHashVectorPartial(TransactionHashVectorModel):
+class TransactionHashVectorPartial(CamelModel):
     """
     A vector's transaction with its proofs supplied apart: the signing
     preimage, and each proof frame's proof, by digest or by bytes.
@@ -185,7 +175,7 @@ class TransactionHashVectorPartial(TransactionHashVectorModel):
     proof_inputs: List[TransactionHashVectorProofInput]
 
 
-class TransactionHashVector(TransactionHashVectorModel):
+class TransactionHashVector(CamelModel):
     """One of the EIP's transaction hash vectors."""
 
     name: str
