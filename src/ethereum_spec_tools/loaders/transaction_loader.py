@@ -175,8 +175,8 @@ class TransactionLoad:
             raise UnsupportedTxError(None, "frame transaction without proofs")
         try:
             return tuple(hex_to_bytes(proof) for proof in self.raw["proofs"])
-        except ValueError as e:
-            raise UnsupportedTxError(None, f"invalid proof: {e}") from e
+        except (AttributeError, TypeError, ValueError) as e:
+            raise UnsupportedTxError(None, f"malformed proofs: {e}") from e
 
     def json_to_frames(self) -> Any:
         """
@@ -242,14 +242,20 @@ class TransactionLoad:
                             value=value,
                             data=data,
                         )
-            except (KeyError, ValueError, OverflowError) as e:
+            except (ValueError, OverflowError) as e:
                 # A field value the transaction types reject as they
                 # are constructed — an undefined mode, a reserved flag
-                # bit, an overflowing gas limit — or a proof frame
-                # missing its claim or proof length. Such a transaction never
-                # decodes, so reject it instead of crashing.
+                # bit, an overflowing gas limit. Such a transaction
+                # never decodes, so reject it instead of crashing.
                 raise UnsupportedTxError(
                     None, f"invalid frame field: {e}"
+                ) from e
+            except (AttributeError, KeyError, TypeError) as e:
+                # A field missing from the JSON or of the wrong JSON
+                # type is a fault of whatever wrote it, so its message
+                # maps to no transaction exception.
+                raise UnsupportedTxError(
+                    None, f"malformed frame JSON: {e!r}"
                 ) from e
             frames.append(frame)
         return tuple(frames)
