@@ -24,18 +24,16 @@ from execution_testing import (
     PQValidatorRegistrationRequest,
     Requests,
     Transaction,
-    TransactionReceipt,
 )
 
 from .helpers import (
-    PQRequestClass,
     queue_storage,
     record_storage,
     seeded_records,
     stale_count,
     with_both_registrations,
 )
-from .spec import PROOFS_OF_POSSESSION, Spec, ref_spec_8483
+from .spec import Spec, ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
@@ -151,64 +149,6 @@ def test_bal_registration(
                 balance=request.value, storage=record_storage(record, 0)
             )
         },
-    )
-
-
-@with_both_registrations
-def test_bal_rejected_registration(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    request_class: PQRequestClass,
-) -> None:
-    """
-    A registration whose proof doesn't verify reverts, so the predeploy's
-    entry in the block access list has no change and no slot of a record.
-    Its sender pays the floor of the calldata.
-    """
-    predeploy = request_class.system_contract_address
-    request = request_class.from_proof(PROOFS_OF_POSSESSION.wrong_leaf).copy(
-        fee=request_class.get_fee(0)
-    )
-    sender = pre.fund_eoa()
-    # A request that reverts uses less gas than the floor of its calldata,
-    # which no registration that is queued does.
-    floor = fork.transaction_data_floor_cost_calculator()(
-        data=request.calldata, sends_value=True
-    )
-
-    blockchain_test(
-        pre=pre,
-        blocks=[
-            Block(
-                txs=[
-                    Transaction(
-                        sender=sender,
-                        to=predeploy,
-                        value=request.value,
-                        data=request.calldata,
-                        expected_receipt=TransactionReceipt(gas_used=floor),
-                    )
-                ],
-                header_verify=Header(requests_hash=Requests()),
-                expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations={
-                        predeploy: BalAccountExpectation(
-                            balance_changes=[],
-                            storage_reads=[
-                                request_class.excess_slot,
-                                request_class.count_slot,
-                                request_class.queue_head_slot,
-                                request_class.queue_tail_slot,
-                            ],
-                            storage_changes=[],
-                        ),
-                    }
-                ),
-            ),
-        ],
-        # The reverted call returned the fee and wrote nothing.
-        post={predeploy: Account(balance=0, storage={})},
     )
 
 

@@ -7,14 +7,10 @@ Reference spec and constants for
 
 from dataclasses import dataclass
 
-from execution_testing import (
-    PROOFS_OF_POSSESSION,
-    ProofOfPossession,
-)
+from execution_testing import PROOFS_OF_POSSESSION
 
 __all__ = [
     "PROOFS_OF_POSSESSION",
-    "ProofOfPossession",
     "Spec",
     "ref_spec_8483",
 ]
@@ -42,11 +38,8 @@ class Spec:
     `PQValidatorRegistrationRequest` and `PQBuilderRegistrationRequest`.
     """
 
-    # The excess slot holds one of these two values when it isn't an excess.
-    # While it holds `EXCESS_INHIBITOR`, requests revert. While it holds
-    # `EXCESS_PRE_FORK`, which the constructor stores, requests pay the fixed
-    # `PRE_FORK_FEE`. The next system call replaces either with a zero
-    # excess.
-    EXCESS_INHIBITOR = 2**256 - 1
+    # The constructor stores `EXCESS_PRE_FORK` in the excess slot. While it
+    # is there, requests pay the fixed `PRE_FORK_FEE`, and the first system
+    # call replaces it with a zero excess.
     EXCESS_PRE_FORK = 2**256 - 2
     PRE_FORK_FEE = 500_000_000_000_000

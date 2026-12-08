@@ -82,30 +82,13 @@ class ProofOfPossessionVectors:
     leanxmss-evm-verifier. See `contracts/README.md` for where the file
     comes from.
 
-    The file has more requests that the contracts reject than the four
-    here. Each of these passes every check of a contract but one.
+    The file also has the requests that the contracts reject, which the
+    contracts' own tests in sys-asm use.
     """
 
     chain_id: int
     proofs: Tuple[ProofOfPossession, ...]
-    """
-    Valid proofs, each with its own XMSS and BLS key. The signature of the
-    last one ends in 16 zero bytes.
-    """
-    wrong_leaf: ProofOfPossession
-    """A signature that verifies for its keys on this chain, at leaf 1."""
-    other_chain: ProofOfPossession
-    """A valid proof for another chain."""
-    not_codeword: ProofOfPossession
-    """
-    A signature at leaf 0 that reaches the root of its key with a digest
-    that isn't a codeword.
-    """
-    wrong_root: ProofOfPossession
-    """
-    A signature at leaf 0 whose digest is a codeword, under a key with
-    another root than the one it reaches.
-    """
+    """Valid proofs, each with its own XMSS and BLS key."""
 
     @classmethod
     def load(cls, filename: str) -> Self:
@@ -115,28 +98,20 @@ class ProofOfPossessionVectors:
             raise FileNotFoundError(f"Unable to read `contracts/{filename}`")
         vectors = json.loads(data)
 
-        def proof(fields: dict, registers: bool) -> ProofOfPossession:
-            assert fields["registers"] is registers, "entry in another field"
+        def proof(fields: dict) -> ProofOfPossession:
+            assert fields["registers"] is True, "the contracts reject it"
             return ProofOfPossession(
                 bls_pubkey=BLSPublicKey(fields["blsPubkey"]),
                 xmss_pubkey=Hash(fields["xmssPubkey"]),
                 signature=LeanXmssSignature(fields["signature"]),
             )
 
-        def named(field: str, name: str) -> ProofOfPossession:
-            (entry,) = [e for e in vectors[field] if e["name"] == name]
-            return proof(entry, False)
-
         return cls(
             chain_id=int(vectors["chainId"], 16),
             proofs=tuple(
-                proof(p, True)
+                proof(p)
                 for p in (*vectors["proofs"], vectors["zeroLastSibling"])
             ),
-            wrong_leaf=proof(vectors["leafPowersOfTwo"][0], False),
-            other_chain=proof(vectors["otherChain"][0], False),
-            not_codeword=named("notCodeword", "sum134"),
-            wrong_root=named("wrongRoot", "firstHalf"),
         )
 
 

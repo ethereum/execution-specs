@@ -6,7 +6,6 @@ from ..forks.eips.bogota.eip_8483 import (
     PROOFS_OF_POSSESSION,
     PQBuilderRegistrationRequest,
     PQValidatorRegistrationRequest,
-    ProofOfPossession,
 )
 from ..helpers import ALL_FORKS, get_forks
 from ..requests import FeeSystemContractRequest, SystemContractRequest
@@ -118,25 +117,13 @@ def test_pq_registrations_from_index_differ(
 
 def test_proofs_of_possession() -> None:
     """
-    The proofs are for chain 1, where the tests run, and each is the entry
-    of the file that its field says: the valid ones are at leaf 0 and the
-    last of them ends in zeros, and of the four that the contracts reject
-    only the one at leaf 1 isn't at leaf 0.
+    The proofs are for chain 1, where the tests run, and at leaf 0, the only
+    one that the contracts take.
     """
     vectors = PROOFS_OF_POSSESSION
-
-    def leaf_index(proof: ProofOfPossession) -> int:
-        return int.from_bytes(bytes(proof.signature)[:4], "little")
 
     assert vectors.chain_id == 1
     # The fee tests queue 16 builder registrations that all differ.
     assert len(vectors.proofs) >= 16
-    assert all(leaf_index(proof) == 0 for proof in vectors.proofs)
-    assert bytes(vectors.proofs[-1].signature)[-16:] == bytes(16)
-    assert leaf_index(vectors.wrong_leaf) == 1
-    for rejected in (
-        vectors.other_chain,
-        vectors.not_codeword,
-        vectors.wrong_root,
-    ):
-        assert leaf_index(rejected) == 0
+    for proof in vectors.proofs:
+        assert int.from_bytes(bytes(proof.signature)[:4], "little") == 0

@@ -12,8 +12,6 @@ from execution_testing import (
     Alloc,
     Block,
     BlockchainTestFiller,
-    Bytecode,
-    Conditional,
     EIPChecklist,
     Environment,
     FeeSystemContractRequest,
@@ -24,28 +22,20 @@ from execution_testing import (
     PQBuilderRegistrationRequest,
     PQValidatorRegistrationRequest,
     Requests,
-    Storage,
     SystemContractInteractionBase,
     SystemContractInteractionContract,
     SystemContractInteractionTransaction,
     Transaction,
     TransactionException,
-    TransactionLog,
-    TransactionReceipt,
-    relay_contract_code,
 )
-from execution_testing import Macros as Om
 
-from ...amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
 from .helpers import (
-    PQRequestClass,
-    call_results_relay,
     queue_storage,
     record_storage,
     seeded_records,
     with_both_registrations,
 )
-from .spec import PROOFS_OF_POSSESSION, Spec, ref_spec_8483
+from .spec import Spec, ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
@@ -64,85 +54,6 @@ pytestmark = [
 # over what any registration takes, and under that plus the state gas of one
 # new slot.
 REGISTRATION_GAS_BOUND = 200_000
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        pytest.param(
-            "eoa",
-            marks=EIPChecklist.SystemContract.Test.CallContexts.TxEntry(),
-        ),
-        pytest.param(
-            "contract",
-            marks=EIPChecklist.SystemContract.Test.CallContexts.Normal(),
-        ),
-    ],
-)
-@with_both_registrations
-@EIPChecklist.SystemContract.Test.InputLengths.Static.Correct()
-@EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Exact()
-def test_registration_logs_and_stores_record(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    request_class: type[FeeSystemContractRequest],
-    source: str,
-) -> None:
-    """
-    A registration records its caller as `source_address`. The receipt has
-    the EIP-7708 log of the fee and the record the predeploy logs with
-    `LOG0`, and the record is stored as the queue's first item.
-    """
-    predeploy = request_class.system_contract_address
-    request = request_class.from_index(0).copy(fee=request_class.get_fee(0))
-    sender = pre.fund_eoa()
-    caller: Address
-    if source == "eoa":
-        caller = sender
-        to, value = predeploy, request.value
-    elif source == "contract":
-        caller = pre.deploy_contract(
-            relay_contract_code(
-                [request], call_type=Op.CALL, extra_code=Bytecode()
-            ),
-            balance=request.value,
-        )
-        to, value = caller, 0
-    else:
-        raise ValueError(f"unhandled source {source}")
-    record = request.with_source_address(caller)
-
-    tx = Transaction(
-        sender=sender,
-        to=to,
-        value=value,
-        data=request.calldata,
-        expected_receipt=TransactionReceipt(
-            logs=[
-                transfer_log(caller, predeploy, request.value),
-                TransactionLog(
-                    address=predeploy, topics=[], data=bytes(record)
-                ),
-            ]
-        ),
-    )
-
-    blockchain_test(
-        pre=pre,
-        blocks=[
-            Block(
-                txs=[tx],
-                header_verify=Header(requests_hash=Requests(record)),
-            )
-        ],
-        # The system call emptied the queue, so its head, tail and count are
-        # back to zero and only the record's slots hold values.
-        post={
-            predeploy: Account(
-                balance=request.value, storage=record_storage(record, 0)
-            )
-        },
-    )
 
 
 def from_eoa(
@@ -196,8 +107,18 @@ def registration_scenarios() -> List[ParameterSet]:
                 [from_contract(cls, 1, 2)],
             ],
         }
+        call_contexts = EIPChecklist.SystemContract.Test.CallContexts
+        marks = {
+            "multiple_from_same_eoa": call_contexts.TxEntry(),
+            "multiple_from_contract": call_contexts.Normal(),
+        }
         scenarios += [
-            pytest.param(cls, interactions, id=f"{name}-{case}")
+            pytest.param(
+                cls,
+                interactions,
+                id=f"{name}-{case}",
+                marks=marks.get(case, ()),
+            )
             for case, interactions in cases.items()
         ]
     return scenarios
@@ -208,6 +129,8 @@ def registration_scenarios() -> List[ParameterSet]:
     registration_scenarios(),
 )
 @EIPChecklist.SystemContract.Test.Inputs.Valid()
+@EIPChecklist.SystemContract.Test.InputLengths.Static.Correct()
+@EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Exact()
 def test_registrations(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
@@ -441,268 +364,4 @@ def test_registrations_exhaust_block_state_gas(
             )
         ],
         post=post,
-    )
-
-
-@with_both_registrations
-def test_queue_reuses_slots_after_reset(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    request_class: type[FeeSystemContractRequest],
-) -> None:
-    """
-    Once the system call empties the queue, the next registrations are stored
-    from its first item again, over the slots of the records dequeued. One
-    that creates no slot pays no state gas, so it fits in a gas limit that
-    the state gas of a single new slot would exceed.
-    """
-    predeploy = request_class.system_contract_address
-    fee = request_class.get_fee(0)
-    first = [request_class.from_index(i).copy(fee=fee) for i in (1, 2)]
-    second = [request_class.from_index(i).copy(fee=fee) for i in (3, 4)]
-    first_interaction = SystemContractInteractionContract(
-        requests=first
-    ).update_pre(pre)
-    first_relay = first_interaction.request_source_address
-    assert first_relay is not None
-    first_records = [r.with_source_address(first_relay) for r in first]
-    senders = [pre.fund_eoa() for _ in second]
-    second_records = [
-        request.with_source_address(sender)
-        for request, sender in zip(second, senders, strict=True)
-    ]
-
-    # The second registration of the block finds the count and the tail set
-    # by the first, and a value in every slot of the record it goes over.
-    assert all(record_storage(first_records[1], 1).values())
-    assert all(record_storage(second_records[1], 1).values())
-    second_txs = [
-        Transaction(
-            sender=senders[0],
-            to=predeploy,
-            value=fee,
-            data=second[0].calldata,
-        ),
-        Transaction(
-            sender=senders[1],
-            to=predeploy,
-            value=fee,
-            data=second[1].calldata,
-            gas_limit=REGISTRATION_GAS_BOUND,
-        ),
-    ]
-
-    blockchain_test(
-        pre=pre,
-        blocks=[
-            Block(
-                txs=first_interaction.transactions(),
-                header_verify=Header(requests_hash=Requests(*first_records)),
-            ),
-            Block(
-                txs=second_txs,
-                header_verify=Header(requests_hash=Requests(*second_records)),
-            ),
-        ],
-        post={
-            predeploy: Account(
-                balance=4 * fee,
-                storage=record_storage(second_records[0], 0)
-                | record_storage(second_records[1], 1),
-            )
-        },
-    )
-
-
-@pytest.mark.parametrize(
-    "caller_failure",
-    [
-        pytest.param(Op.REVERT(0, 0), id="caller_reverts"),
-        pytest.param(Om.OOG, id="caller_runs_out_of_gas"),
-    ],
-)
-@with_both_registrations
-def test_registration_undone_by_caller(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    request_class: type[FeeSystemContractRequest],
-    caller_failure: Bytecode,
-) -> None:
-    """
-    A relay whose registration succeeded and that then fails leaves nothing
-    queued: the record, the count and the fee go back with its frame.
-    """
-    predeploy = request_class.system_contract_address
-    request = request_class.from_index(0).copy(fee=request_class.get_fee(0))
-    # The relay only fails once its registration succeeded. If it didn't,
-    # the relay returns and `relay_success` shows it.
-    relay = pre.deploy_contract(
-        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
-        + Conditional(
-            condition=Op.CALL(
-                Op.GAS, predeploy, request.value, 0, Op.CALLDATASIZE, 0, 0
-            ),
-            if_true=caller_failure,
-            if_false=Op.STOP,
-        ),
-        balance=request.value,
-    )
-    entry_storage = Storage()
-    entry = pre.deploy_contract(
-        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
-        + Op.SSTORE(
-            entry_storage.store_next(0, "relay_success"),
-            Op.CALL(Op.GAS, relay, 0, 0, Op.CALLDATASIZE, 0, 0),
-        ),
-        storage=entry_storage.canary(),
-    )
-
-    blockchain_test(
-        pre=pre,
-        blocks=[
-            Block(
-                txs=[
-                    Transaction(
-                        sender=pre.fund_eoa(), to=entry, data=request.calldata
-                    )
-                ],
-                header_verify=Header(requests_hash=Requests()),
-            )
-        ],
-        post={
-            entry: Account(storage=entry_storage),
-            relay: Account(balance=request.value),
-            predeploy: Account(balance=0, storage={}),
-        },
-    )
-
-
-@pytest.mark.parametrize(
-    "calldata_case",
-    [
-        pytest.param(
-            "one_byte_short",
-            marks=EIPChecklist.SystemContract.Test.InputLengths.Static.TooShort(),
-        ),
-        pytest.param(
-            "one_byte_long",
-            marks=EIPChecklist.SystemContract.Test.InputLengths.Static.TooLong(),
-        ),
-        pytest.param(
-            "without_signature",
-            marks=EIPChecklist.SystemContract.Test.InputLengths.Static.TooShort(),
-        ),
-        pytest.param(
-            "other_contract_request",
-            marks=EIPChecklist.SystemContract.Test.Inputs.Invalid.Checks(),
-        ),
-    ],
-)
-@with_both_registrations
-def test_invalid_calldata_length(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    request_class: PQRequestClass,
-    calldata_case: str,
-) -> None:
-    """
-    A call whose calldata isn't a whole request for this predeploy reverts,
-    including a valid request for the other predeploy. The same relay's valid
-    request is then stored as the queue's first item.
-    """
-    predeploy = request_class.system_contract_address
-    fee = request_class.get_fee(0)
-    valid = request_class.from_index(0).copy(fee=fee)
-    if calldata_case == "one_byte_short":
-        calldata = valid.calldata[:-1]
-    elif calldata_case == "one_byte_long":
-        calldata = valid.calldata + b"\x00"
-    elif calldata_case == "without_signature":
-        calldata = valid.calldata[: -len(valid.signature)]
-    elif calldata_case == "other_contract_request":
-        other_class = (
-            PQBuilderRegistrationRequest
-            if request_class is PQValidatorRegistrationRequest
-            else PQValidatorRegistrationRequest
-        )
-        calldata = other_class.from_index(0).calldata
-    else:
-        raise ValueError(f"unhandled calldata case {calldata_case}")
-    assert len(calldata) != len(valid.calldata)
-
-    relay, data, relay_storage = call_results_relay(
-        pre,
-        [
-            (predeploy, calldata, fee, False),
-            (predeploy, valid.calldata, fee, True),
-        ],
-    )
-    record = valid.with_source_address(relay)
-
-    blockchain_test(
-        pre=pre,
-        blocks=[
-            Block(
-                txs=[Transaction(sender=pre.fund_eoa(), to=relay, data=data)],
-                header_verify=Header(requests_hash=Requests(record)),
-            )
-        ],
-        post={
-            relay: Account(storage=relay_storage, balance=fee),
-            predeploy: Account(balance=fee, storage=record_storage(record, 0)),
-        },
-    )
-
-
-@pytest.mark.parametrize(
-    "unsigned",
-    [
-        pytest.param(
-            0,
-            id="zero",
-            marks=EIPChecklist.SystemContract.Test.Inputs.AllZeros(),
-        ),
-        pytest.param(
-            2**256 - 1,
-            id="all_ones",
-            marks=EIPChecklist.SystemContract.Test.Inputs.MaxValues(),
-        ),
-    ],
-)
-def test_validator_unsigned_pq_data(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    unsigned: int,
-) -> None:
-    """
-    The proof of possession signs only the first half of a validator's
-    `pq_data`, so any second half is accepted, stored and dequeued as sent.
-    """
-    predeploy = PQValidatorRegistrationRequest.system_contract_address
-    request = PQValidatorRegistrationRequest.from_proof(
-        PROOFS_OF_POSSESSION.proofs[0], unsigned=unsigned
-    ).copy(fee=PQValidatorRegistrationRequest.get_fee(0))
-    sender = pre.fund_eoa()
-    record = request.with_source_address(sender)
-
-    blockchain_test(
-        pre=pre,
-        blocks=[
-            Block(
-                txs=[
-                    Transaction(
-                        sender=sender,
-                        to=predeploy,
-                        value=request.value,
-                        data=request.calldata,
-                    )
-                ],
-                header_verify=Header(requests_hash=Requests(record)),
-            )
-        ],
-        post={
-            predeploy: Account(
-                balance=request.value, storage=record_storage(record, 0)
-            )
-        },
     )

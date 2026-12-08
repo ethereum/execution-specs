@@ -47,6 +47,8 @@ REQUEST_CLASSES: List[type[FeeSystemContractRequest]] = [
 @pytest.mark.valid_at_transition_to("Bogota")
 @pytest.mark.pre_alloc_mutable
 @EIPChecklist.SystemContract.Test.ForkTransition.CallBeforeFork()
+@EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Under()
+@EIPChecklist.SystemContract.Test.InputLengths.Zero()
 def test_registrations_during_fork(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,

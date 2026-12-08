@@ -62,15 +62,6 @@ The file has 75 requests, each with keys of its own. 18 register: the 17
 other 57 are requests that a contract has to reject. `vectors/README.md` of
 leanxmss-evm-verifier says what every field is.
 
-`eip_8483.py` loads the 18 that register and four of the others, each of
-which passes every check but one:
-
-| Loaded as | Entry of the file | Rejected because |
-| --- | --- | --- |
-| `wrong_leaf` | `leafPowersOfTwo[0]` | It is at leaf 1, and a contract only takes leaf 0 |
-| `other_chain` | `otherChain[0]` | It is a valid proof for another chain |
-| `not_codeword` | `notCodeword`, `sum134` | Its digest isn't a codeword |
-| `wrong_root` | `wrongRoot`, `firstHalf` | It doesn't reach the root of its key |
-
-sys-asm sends every request of its own copy of this file, for chain 31337, to
-both contracts.
+`eip_8483.py` only loads the 18 that register. The tests here don't check
+what the contracts reject: sys-asm sends every request of its own copy of this
+file, for chain 31337, to both contracts.
