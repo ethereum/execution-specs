@@ -35,6 +35,9 @@ from .protocol_verifiers.mapping import PROTOCOL_VERIFIERS
 
 SET_CODE_TX_MAGIC = b"\x05"
 EOA_DELEGATION_MARKER = b"\xef\x01\x00"
+# EIP-7851: a delegation whose account can no longer be authorized by its
+# ECDSA key. It executes like `EOA_DELEGATION_MARKER`.
+ECDSA_DISABLED_DELEGATION_MARKER = b"\xef\x01\x01"
 EOA_DELEGATION_MARKER_LENGTH = len(EOA_DELEGATION_MARKER)
 EOA_DELEGATED_CODE_LENGTH = 23
 NULL_ADDRESS = hex_to_address("0x0000000000000000000000000000000000000000")
@@ -56,9 +59,21 @@ def is_valid_delegation(code: bytes) -> bool:
         False otherwise.
 
     """
+    return len(code) == EOA_DELEGATED_CODE_LENGTH and code[
+        :EOA_DELEGATION_MARKER_LENGTH
+    ] in (EOA_DELEGATION_MARKER, ECDSA_DISABLED_DELEGATION_MARKER)
+
+
+def is_ecdsa_disabled_delegation(code: bytes) -> bool:
+    """
+    Whether the code is an ECDSA-disabled delegation ([EIP-7851]).
+
+    [EIP-7851]: https://eips.ethereum.org/EIPS/eip-7851
+    """
     return (
         len(code) == EOA_DELEGATED_CODE_LENGTH
-        and code[:EOA_DELEGATION_MARKER_LENGTH] == EOA_DELEGATION_MARKER
+        and code[:EOA_DELEGATION_MARKER_LENGTH]
+        == ECDSA_DISABLED_DELEGATION_MARKER
     )
 
 
@@ -233,6 +248,10 @@ def validate_authorization(
     authority_code = get_code(tx_state, authority_account.code_hash)
 
     if authority_code and not is_valid_delegation(authority_code):
+        return None
+
+    # EIP-7851: the key of an ECDSA-disabled authority authorizes nothing.
+    if is_ecdsa_disabled_delegation(authority_code):
         return None
 
     authority_nonce = authority_account.nonce
