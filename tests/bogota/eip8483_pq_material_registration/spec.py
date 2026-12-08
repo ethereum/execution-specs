@@ -39,7 +39,7 @@ class Spec:
     Constants and parameters from EIP-8483 and its contracts in sys-asm.
 
     The request queue parameters live on the framework's
-    `PQRegistrationRequest` and `PQBuilderRegistrationRequest`.
+    `PQValidatorRegistrationRequest` and `PQBuilderRegistrationRequest`.
     """
 
     # The excess slot holds one of these two values when it isn't an excess.

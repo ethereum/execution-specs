@@ -20,7 +20,7 @@ from execution_testing import (
     Header,
     Op,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     WithdrawalRequest,
 )
 
@@ -60,7 +60,7 @@ SYSTEM_CONTRACTS: List[
     ),
     (BuilderExitRequest.system_contract_address, True, "builder_exit", ()),
     (
-        PQRegistrationRequest.system_contract_address,
+        PQValidatorRegistrationRequest.system_contract_address,
         True,
         "pq_validator_registration",
         (FROM_BOGOTA,),

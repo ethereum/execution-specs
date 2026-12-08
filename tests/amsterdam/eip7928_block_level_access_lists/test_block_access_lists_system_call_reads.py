@@ -23,7 +23,7 @@ from execution_testing import (
     Header,
     Macros,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     SystemCallPhase,
     SystemContractInteractionTransaction,
     Transaction,
@@ -45,7 +45,7 @@ BLOCK_GAS_LIMIT = 100_000_000
 # queue's header. Two blocks' worth of EIP-8483 registrations of either kind
 # don't fit in a block.
 IDLE_REQUEST_TYPES: list[Type[FeeSystemContractRequest]] = [
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     PQBuilderRegistrationRequest,
 ]
 

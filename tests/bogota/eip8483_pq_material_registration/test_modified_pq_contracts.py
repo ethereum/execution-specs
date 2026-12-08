@@ -16,7 +16,7 @@ from execution_testing import (
     Header,
     Op,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     Requests,
     generate_system_contract_error_test,
 )
@@ -50,7 +50,8 @@ def returning(data: bytes) -> Bytecode:
     "system_contract",
     [
         pytest.param(
-            PQRegistrationRequest.system_contract_address, id="validator"
+            PQValidatorRegistrationRequest.system_contract_address,
+            id="validator",
         ),
         pytest.param(
             PQBuilderRegistrationRequest.system_contract_address,

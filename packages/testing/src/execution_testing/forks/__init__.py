@@ -8,7 +8,7 @@ from .forks.eips.amsterdam.eip_8282 import (
 from .forks.eips.bogota.eip_8483 import (
     PROOFS_OF_POSSESSION,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     ProofOfPossession,
 )
 from .forks.eips.prague.eip_6110 import (
@@ -111,7 +111,7 @@ __all__ = [
     "DepositRequest",
     "FeeSystemContractRequest",
     "PQBuilderRegistrationRequest",
-    "PQRegistrationRequest",
+    "PQValidatorRegistrationRequest",
     "ProofOfPossession",
     "RequestBase",
     "Requests",

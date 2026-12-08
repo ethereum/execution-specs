@@ -5,7 +5,7 @@ import pytest
 from ..forks.eips.bogota.eip_8483 import (
     PROOFS_OF_POSSESSION,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     ProofOfPossession,
 )
 from ..helpers import ALL_FORKS, get_forks
@@ -83,7 +83,9 @@ def test_enqueue_fees_by_processing_mode(
 @pytest.mark.parametrize(
     "request_class,calldata_size,record_size",
     [
-        pytest.param(PQRegistrationRequest, 1668, 132, id="validator"),
+        pytest.param(
+            PQValidatorRegistrationRequest, 1668, 132, id="validator"
+        ),
         pytest.param(PQBuilderRegistrationRequest, 1636, 100, id="builder"),
     ],
 )
@@ -106,7 +108,7 @@ def test_pq_registrations_from_index_differ() -> None:
     """
     proof_count = len(PROOFS_OF_POSSESSION.proofs)
     validators = {
-        bytes(PQRegistrationRequest.from_index(i))
+        bytes(PQValidatorRegistrationRequest.from_index(i))
         for i in range(2 * proof_count)
     }
     assert len(validators) == 2 * proof_count

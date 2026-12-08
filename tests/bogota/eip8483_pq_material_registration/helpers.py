@@ -13,27 +13,27 @@ from execution_testing import (
     FeeSystemContractRequest,
     Op,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     Storage,
     compute_create2_address,
 )
 
 PQRequestClass = (
-    Type[PQRegistrationRequest] | Type[PQBuilderRegistrationRequest]
+    Type[PQValidatorRegistrationRequest] | Type[PQBuilderRegistrationRequest]
 )
 """Either request class, both of which build requests from a proof."""
 
 with_both_registrations = pytest.mark.parametrize(
     "request_class",
     [
-        pytest.param(PQRegistrationRequest, id="validator"),
+        pytest.param(PQValidatorRegistrationRequest, id="validator"),
         pytest.param(PQBuilderRegistrationRequest, id="builder"),
     ],
 )
 """Parametrize a test with the validator and the builder request classes."""
 
 SYS_ASM_CONTRACTS: Dict[Type[FeeSystemContractRequest], str] = {
-    PQRegistrationRequest: "pq_validator_registrations",
+    PQValidatorRegistrationRequest: "pq_validator_registrations",
     PQBuilderRegistrationRequest: "pq_builder_registrations",
 }
 """The name of each predeploy's contract in sys-asm."""

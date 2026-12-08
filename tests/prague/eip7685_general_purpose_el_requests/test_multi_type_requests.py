@@ -30,7 +30,7 @@ from execution_testing import (
     Op,
     ParameterSet,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     Requests,
     Storage,
     SystemContractInteractionContract,
@@ -77,7 +77,7 @@ REQUEST_TYPES: List[type[SystemContractRequest]] = [
     ConsolidationRequest,
     BuilderDepositRequest,
     BuilderExitRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     PQBuilderRegistrationRequest,
 ]
 REQUEST_TYPE_BY_ADDRESS = {
@@ -90,7 +90,7 @@ UNCAPPED_REQUEST_SAMPLE = 18
 # either kind of PQ registration costs more gas than a transaction can have,
 # and than the block has.
 OVER_CAP_EXCLUDED_REQUEST_TYPES: List[type[SystemContractRequest]] = [
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     PQBuilderRegistrationRequest,
 ]
 # Up to this many request types, the tests try every order of them. Past it

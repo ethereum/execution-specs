@@ -12,7 +12,7 @@ from execution_testing import (
     FeeSystemContractRequest,
     Header,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     Requests,
     Transaction,
     TransitionFork,
@@ -56,8 +56,8 @@ def registration_block(
 @EIPChecklist.SystemContract.Test.Deployment.Address()
 @generate_system_contract_deploy_test(
     fork=Bogota,
-    factory_json_path=factory_deployment_path(PQRegistrationRequest),
-    expected_deploy_address=PQRegistrationRequest.system_contract_address,
+    factory_json_path=factory_deployment_path(PQValidatorRegistrationRequest),
+    expected_deploy_address=PQValidatorRegistrationRequest.system_contract_address,
     fail_on_empty_code=True,
 )
 def test_pq_validator_registration_contract_deployment(
@@ -67,7 +67,7 @@ def test_pq_validator_registration_contract_deployment(
     **kwargs: Any,
 ) -> Generator[Block, None, None]:
     """Verify a validator's registration after the contract is deployed."""
-    yield registration_block(pre, PQRegistrationRequest)
+    yield registration_block(pre, PQValidatorRegistrationRequest)
 
 
 @EIPChecklist.SystemContract.Test.Deployment.Address()

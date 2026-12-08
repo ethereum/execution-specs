@@ -22,7 +22,7 @@ from execution_testing import (
     Op,
     ParameterSet,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     Requests,
     Storage,
     SystemContractInteractionBase,
@@ -170,7 +170,7 @@ def registration_scenarios() -> List[ParameterSet]:
     """
     scenarios: List[ParameterSet] = []
     for cls, name in (
-        (PQRegistrationRequest, "validator"),
+        (PQValidatorRegistrationRequest, "validator"),
         (PQBuilderRegistrationRequest, "builder"),
     ):
         cases = {
@@ -622,8 +622,8 @@ def test_invalid_calldata_length(
     elif calldata_case == "other_contract_request":
         other_class = (
             PQBuilderRegistrationRequest
-            if request_class is PQRegistrationRequest
-            else PQRegistrationRequest
+            if request_class is PQValidatorRegistrationRequest
+            else PQValidatorRegistrationRequest
         )
         calldata = other_class.from_index(0).calldata
     else:
@@ -678,10 +678,10 @@ def test_validator_unsigned_pq_data(
     The proof of possession signs only the first half of a validator's
     `pq_data`, so any second half is accepted, stored and dequeued as sent.
     """
-    predeploy = PQRegistrationRequest.system_contract_address
-    request = PQRegistrationRequest.from_proof(
+    predeploy = PQValidatorRegistrationRequest.system_contract_address
+    request = PQValidatorRegistrationRequest.from_proof(
         PROOFS_OF_POSSESSION.proofs[0], unsigned=unsigned
-    ).copy(fee=PQRegistrationRequest.get_fee(0))
+    ).copy(fee=PQValidatorRegistrationRequest.get_fee(0))
     sender = pre.fund_eoa()
     record = request.with_source_address(sender)
 

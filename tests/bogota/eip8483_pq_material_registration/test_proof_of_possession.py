@@ -21,7 +21,7 @@ from execution_testing import (
     Header,
     ParameterSet,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     Requests,
     SystemContractInteractionContract,
     Transaction,
@@ -70,7 +70,7 @@ def every_proof_scenarios() -> List[ParameterSet]:
             id=name,
         )
         for request_class, name in (
-            (PQRegistrationRequest, "validator"),
+            (PQValidatorRegistrationRequest, "validator"),
             (PQBuilderRegistrationRequest, "builder"),
         )
     ]

@@ -18,7 +18,7 @@ from execution_testing import (
     FeeSystemContractRequest,
     Header,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     Requests,
     SystemContractInteractionTransaction,
     Transaction,
@@ -39,7 +39,7 @@ REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
 
 REQUEST_CLASSES: List[type[FeeSystemContractRequest]] = [
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     PQBuilderRegistrationRequest,
 ]
 

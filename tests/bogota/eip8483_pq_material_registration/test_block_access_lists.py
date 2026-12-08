@@ -21,7 +21,7 @@ from execution_testing import (
     Fork,
     Header,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     Requests,
     Transaction,
     TransactionReceipt,
@@ -281,7 +281,7 @@ def test_bal_full_dequeues_at_item_cap(
     exactly its items, and invalid with one gas less.
     """
     request_classes: list[type[FeeSystemContractRequest]] = [
-        PQRegistrationRequest,
+        PQValidatorRegistrationRequest,
         PQBuilderRegistrationRequest,
     ]
     records: list[FeeSystemContractRequest] = []

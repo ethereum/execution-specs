@@ -146,7 +146,7 @@ PROOFS_OF_POSSESSION = ProofOfPossessionVectors.load(
 """Proofs for chain 1, the chain the tests run on."""
 
 
-class PQRegistrationRequest(FeeSystemContractRequest):
+class PQValidatorRegistrationRequest(FeeSystemContractRequest):
     """
     Post-quantum registration request of a validator (EIP-8483).
 
@@ -317,7 +317,7 @@ class EIP8483(BaseFork):
         """Add block-level access list elements for an empty block."""
         return (
             super(EIP8483, cls).empty_block_bal_item_count()
-            + PQRegistrationRequest.empty_block_bal_item_count()
+            + PQValidatorRegistrationRequest.empty_block_bal_item_count()
             + PQBuilderRegistrationRequest.empty_block_bal_item_count()
         )
 
@@ -325,7 +325,7 @@ class EIP8483(BaseFork):
     def system_contracts(cls) -> List[Address]:
         """Add the two registration predeploy contracts."""
         return [
-            PQRegistrationRequest.system_contract_address,
+            PQValidatorRegistrationRequest.system_contract_address,
             PQBuilderRegistrationRequest.system_contract_address,
         ] + super(EIP8483, cls).system_contracts()
 
@@ -333,7 +333,7 @@ class EIP8483(BaseFork):
     def system_contract_call_phases(cls) -> Mapping[Address, SystemCallPhase]:
         """Call the registration predeploys after the transactions."""
         return {
-            PQRegistrationRequest.system_contract_address: (
+            PQValidatorRegistrationRequest.system_contract_address: (
                 SystemCallPhase.AFTER_TRANSACTIONS
             ),
             PQBuilderRegistrationRequest.system_contract_address: (
@@ -348,7 +348,7 @@ class EIP8483(BaseFork):
     ) -> List[Type[SystemContractRequest]]:
         """Add the two registration request types."""
         request_types: List[Type[SystemContractRequest]] = [
-            PQRegistrationRequest,
+            PQValidatorRegistrationRequest,
             PQBuilderRegistrationRequest,
         ]
         return (

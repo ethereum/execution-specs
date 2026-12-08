@@ -32,7 +32,7 @@ from execution_testing import (
     Header,
     Op,
     PQBuilderRegistrationRequest,
-    PQRegistrationRequest,
+    PQValidatorRegistrationRequest,
     Requests,
     Storage,
     SystemContractInteractionContract,
@@ -167,7 +167,7 @@ def fee_probe(
 )
 @pytest.mark.filter_combinations(
     lambda request_class, beyond_target, **_: not (
-        beyond_target and request_class is PQRegistrationRequest
+        beyond_target and request_class is PQValidatorRegistrationRequest
     ),
     reason=TOO_LARGE_FOR_ONE_TRANSACTION,
 )
@@ -315,7 +315,9 @@ def test_fee_getter(
 
 
 @pytest.mark.filter_combinations(
-    lambda request_class, **_: request_class is not PQRegistrationRequest,
+    lambda request_class, **_: (
+        request_class is not PQValidatorRegistrationRequest
+    ),
     reason=TOO_LARGE_FOR_ONE_TRANSACTION,
 )
 def test_fee_decays_to_minimum(
@@ -1092,7 +1094,7 @@ def test_request_gas_boundary(
 @pytest.mark.filter_combinations(
     lambda request_class, **_: (
         request_class
-        not in (PQRegistrationRequest, PQBuilderRegistrationRequest)
+        not in (PQValidatorRegistrationRequest, PQBuilderRegistrationRequest)
     ),
     reason=TOO_LARGE_FOR_ONE_BLOCK,
 )
