@@ -1,4 +1,4 @@
-"""Defines EIP-7851 specification constants."""
+"""Defines the EIP-7851 reference specification."""
 
 from dataclasses import dataclass
 
