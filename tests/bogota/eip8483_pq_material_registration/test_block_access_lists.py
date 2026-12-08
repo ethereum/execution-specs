@@ -10,8 +10,6 @@ from execution_testing import (
     BalAccountExpectation,
     BalBalanceChange,
     BalNonceChange,
-    BalStorageChange,
-    BalStorageSlot,
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
@@ -27,11 +25,10 @@ from execution_testing import (
 )
 
 from .helpers import (
-    PQRequestClass,
     queue_storage,
     record_storage,
     seeded_records,
-    stale_count,
+    slot_changes,
     with_both_registrations,
 )
 from .spec import ref_spec_8483
@@ -45,17 +42,6 @@ pytestmark = [
         pytest.mark.skip(reason="Assumes the predeploys' genesis state")
     ),
 ]
-
-
-def slot_changes(slot: int, *changes: tuple[int, int]) -> BalStorageSlot:
-    """Return `(block_access_index, post_value)` changes for one slot."""
-    return BalStorageSlot(
-        slot=slot,
-        slot_changes=[
-            BalStorageChange(block_access_index=index, post_value=value)
-            for index, value in changes
-        ],
-    )
 
 
 @with_both_registrations
@@ -150,54 +136,6 @@ def test_bal_registration(
                 balance=request.value, storage=record_storage(record, 0)
             )
         },
-    )
-
-
-@pytest.mark.pre_alloc_mutable
-@with_both_registrations
-def test_bal_first_system_call(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    request_class: PQRequestClass,
-) -> None:
-    """
-    The first system call finds `EXCESS_PRE_FORK` in the excess slot and a
-    count that nothing reset, and its entry in the block access list has
-    both changing to zero.
-    """
-    predeploy = request_class.system_contract_address
-    pre.update_account(
-        predeploy,
-        storage={
-            request_class.excess_slot: request_class.excess_pre_fork,
-            request_class.count_slot: stale_count(request_class),
-        },
-    )
-
-    blockchain_test(
-        pre=pre,
-        blocks=[
-            Block(
-                header_verify=Header(requests_hash=Requests()),
-                expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations={
-                        predeploy: BalAccountExpectation(
-                            storage_reads=[
-                                request_class.queue_head_slot,
-                                request_class.queue_tail_slot,
-                            ],
-                            storage_changes=[
-                                slot_changes(
-                                    request_class.excess_slot, (1, 0)
-                                ),
-                                slot_changes(request_class.count_slot, (1, 0)),
-                            ],
-                        ),
-                    }
-                ),
-            ),
-        ],
-        post={predeploy: Account(storage={})},
     )
 
 

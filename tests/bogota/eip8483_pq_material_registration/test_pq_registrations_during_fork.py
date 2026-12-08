@@ -3,7 +3,7 @@ Fork-transition tests for
 [EIP-8483: Post-Quantum Material Registration](https://eips.ethereum.org/EIPS/eip-8483).
 """
 
-from typing import Dict, List, Sequence
+from collections.abc import Sequence
 
 import pytest
 from execution_testing import (
@@ -11,32 +11,38 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
+    BalAccountExpectation,
     Block,
+    BlockAccessListExpectation,
     BlockchainTestFiller,
     EIPChecklist,
+    FactoryDeployment,
     FeeSystemContractRequest,
     Header,
+    Op,
     PQBuilderRegistrationRequest,
     PQValidatorRegistrationRequest,
     Requests,
+    Storage,
     SystemContractInteractionTransaction,
     Transaction,
+    TransactionReceipt,
     TransitionFork,
+    compute_create2_address,
 )
 
 from .helpers import (
     PQRequestClass,
-    call_results_relay,
-    deploy_fee_getter,
-    factory_deployment,
+    factory_deployment_path,
     record_storage,
+    slot_changes,
 )
 from .spec import ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
 
-REQUEST_CLASSES: List[PQRequestClass] = [
+REQUEST_CLASSES: list[PQRequestClass] = [
     PQValidatorRegistrationRequest,
     PQBuilderRegistrationRequest,
 ]
@@ -53,30 +59,33 @@ def test_registrations_during_fork(
     fork: TransitionFork,
 ) -> None:
     """
-    The predeploys are deployed through the EIP-7997 factory before the
-    fork, and they leave the code that the fork allocates at genesis.
-    Registrations sent before the fork pay the constructor's fixed fee and
-    stay queued, since no system call runs before it, and one that pays less
-    reverts. The fork block's system call returns them in order with the
-    fork block's own, and from the next block on a registration pays the
-    dynamic fee.
+    Deploy both predeploys through the EIP-7997 factory before the fork and
+    verify the pre-fork fixed fee, fork-block dequeue and BAL reset, and
+    post-fork dynamic fee transition.
     """
     genesis_predeploys = Alloc.model_validate(
         fork.transitions_to().pre_allocation_blockchain()
     )
     deployer = pre.fund_eoa()
-    deployments: List[Transaction] = []
-    senders: Dict[type[FeeSystemContractRequest], EOA] = {}
+    deployments: list[Transaction] = []
+    senders: dict[type[FeeSystemContractRequest], EOA] = {}
     # One registration per block for each class: three at the fixed fee,
     # the last at the minimum dynamic fee.
-    registrations: Dict[
+    registrations: dict[
         type[FeeSystemContractRequest], Sequence[FeeSystemContractRequest]
     ] = {}
     for request_class in REQUEST_CLASSES:
         del pre[request_class.system_contract_address]
-        deployments.append(
-            factory_deployment(request_class).deploy_transaction(deployer)
+        deployment = FactoryDeployment.model_validate_json(
+            factory_deployment_path(request_class).read_text()
         )
+        assert (
+            request_class.system_contract_address
+            == compute_create2_address(
+                deployment.factory, deployment.salt, deployment.initcode
+            )
+        ), "the fork's address is not the one of this init code"
+        deployments.append(deployment.deploy_transaction(deployer))
         senders[request_class] = pre.fund_eoa()
         registrations[request_class] = [
             request_class.from_index(i)
@@ -89,7 +98,7 @@ def test_registrations_during_fork(
             .with_source_address(senders[request_class])
         ]
 
-    def registration_transactions(index: int) -> List[Transaction]:
+    def registration_transactions(index: int) -> list[Transaction]:
         return [
             tx
             for request_class in REQUEST_CLASSES
@@ -99,8 +108,12 @@ def test_registrations_during_fork(
             ).transactions()
         ]
 
-    getters = {}
-    getter_storage = {}
+    # Single shared fee-getter contract: calldata is `slot (32 B) || predeploy
+    # (32 B)` and writes `(success, return_size, fee)` to `slot..slot+2`.
+    getter_storage = Storage()
+    getter_calldata: dict[
+        tuple[type[FeeSystemContractRequest], str], bytes
+    ] = {}
     for request_class in REQUEST_CLASSES:
         # The fork block's transactions run before its system call, so the
         # fee is still the fixed one there.
@@ -109,45 +122,69 @@ def test_registrations_during_fork(
             ("fork_block", request_class.pre_fork_fee),
             ("post_fork", request_class.get_fee(0)),
         ):
-            getter, storage = deploy_fee_getter(
-                pre, request_class.system_contract_address, fee
-            )
-            getters[request_class, when] = getter
-            getter_storage[getter] = storage
+            slot = getter_storage.store_next(1)
+            getter_storage.store_next(32)
+            getter_storage.store_next(fee)
+            getter_calldata[request_class, when] = slot.to_bytes(
+                32, "big"
+            ) + bytes(request_class.system_contract_address).rjust(32, b"\x00")
+    fee_getter = pre.deploy_contract(
+        Op.SSTORE(
+            Op.CALLDATALOAD(0),
+            Op.CALL(Op.GAS, Op.CALLDATALOAD(32), 0, 0, 0, 0, 32),
+        )
+        + Op.SSTORE(Op.ADD(Op.CALLDATALOAD(0), 1), Op.RETURNDATASIZE)
+        + Op.SSTORE(Op.ADD(Op.CALLDATALOAD(0), 2), Op.MLOAD(0)),
+        storage=getter_storage.canary(),
+    )
     getter_sender = pre.fund_eoa()
 
-    def getter_transactions(when: str) -> List[Transaction]:
+    def getter_transactions(when: str) -> list[Transaction]:
         return [
-            Transaction(sender=getter_sender, to=getters[request_class, when])
+            Transaction(
+                sender=getter_sender,
+                to=fee_getter,
+                data=getter_calldata[request_class, when],
+            )
             for request_class in REQUEST_CLASSES
         ]
 
-    # A registration that pays one wei less than the fixed fee, before the
-    # fork.
+    # Registrations paying one wei less than the fixed fee revert before fork.
     underpaid_sender = pre.fund_eoa()
-    underpaid_transactions: List[Transaction] = []
-    underpaid_relays: Dict[Address, Account] = {}
-    for request_class in REQUEST_CLASSES:
-        underpaid = request_class.from_index(4).copy(
-            fee=request_class.pre_fork_fee - 1
+    underpaid_transactions = [
+        Transaction(
+            sender=underpaid_sender,
+            to=request_class.system_contract_address,
+            value=request_class.pre_fork_fee - 1,
+            data=request_class.from_index(4).calldata,
+            expected_receipt=TransactionReceipt(status=0, logs=[]),
         )
-        relay, data, relay_storage = call_results_relay(
-            pre,
-            [
-                (
-                    request_class.system_contract_address,
-                    underpaid.calldata,
-                    underpaid.value,
-                    False,
-                )
-            ],
-        )
-        underpaid_transactions.append(
-            Transaction(sender=underpaid_sender, to=relay, data=data)
-        )
-        underpaid_relays[relay] = Account(
-            storage=relay_storage, balance=underpaid.value
-        )
+        for request_class in REQUEST_CLASSES
+    ]
+
+    # Fork block has one fee-getter tx and one registration tx per class.
+    fork_sys_idx = 2 * len(REQUEST_CLASSES) + 1
+    fork_block_bal = BlockAccessListExpectation(
+        account_expectations={
+            request_class.system_contract_address: BalAccountExpectation(
+                storage_reads=[request_class.queue_head_slot],
+                storage_changes=[
+                    slot_changes(request_class.excess_slot, (fork_sys_idx, 0)),
+                    slot_changes(
+                        request_class.count_slot,
+                        (len(REQUEST_CLASSES) + idx + 1, 3),
+                        (fork_sys_idx, 0),
+                    ),
+                    slot_changes(
+                        request_class.queue_tail_slot,
+                        (len(REQUEST_CLASSES) + idx + 1, 3),
+                        (fork_sys_idx, 0),
+                    ),
+                ],
+            )
+            for idx, request_class in enumerate(REQUEST_CLASSES)
+        }
+    )
 
     blocks = [
         Block(
@@ -180,6 +217,7 @@ def test_registrations_during_fork(
                     )
                 )
             ),
+            expected_block_access_list=fork_block_bal,
         ),
         Block(
             timestamp=fork.at_timestamp + 1,
@@ -200,11 +238,9 @@ def test_registrations_during_fork(
         ),
     ]
 
-    post: Dict[Address, Account] = {
-        getter: Account(storage=storage)
-        for getter, storage in getter_storage.items()
+    post: dict[Address, Account] = {
+        fee_getter: Account(storage=getter_storage)
     }
-    post |= underpaid_relays
     for request_class in REQUEST_CLASSES:
         predeploy = request_class.system_contract_address
         genesis_predeploy = genesis_predeploys[predeploy]

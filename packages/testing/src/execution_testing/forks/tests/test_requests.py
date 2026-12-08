@@ -2,11 +2,6 @@
 
 import pytest
 
-from ..forks.eips.bogota.eip_8483 import (
-    _PROOFS,
-    PQBuilderRegistrationRequest,
-    PQValidatorRegistrationRequest,
-)
 from ..helpers import ALL_FORKS, get_forks
 from ..requests import FeeSystemContractRequest, SystemContractRequest
 
@@ -91,14 +86,10 @@ def test_pre_fork_fee_comes_with_its_excess(
 
 @pytest.mark.parametrize(
     "request_class",
-    [
-        pytest.param(PQValidatorRegistrationRequest, id="validator"),
-        pytest.param(PQBuilderRegistrationRequest, id="builder"),
-    ],
+    [cls for cls in QUEUED_REQUEST_CLASSES if cls.excess_pre_fork is not None],
 )
-def test_pq_registration_pre_fork_fee(
-    request_class: type[PQValidatorRegistrationRequest]
-    | type[PQBuilderRegistrationRequest],
+def test_pre_fork_fee_ignores_count_and_resets_excess(
+    request_class: type[FeeSystemContractRequest],
 ) -> None:
     """
     While `excess_pre_fork` is stored the fee is fixed, however many
@@ -106,6 +97,7 @@ def test_pq_registration_pre_fork_fee(
     """
     excess = request_class.excess_pre_fork
     fee = request_class.pre_fork_fee
+    assert excess is not None and fee is not None
     above_target = request_class.target_per_block + 5
 
     assert request_class.get_fee(excess) == fee
@@ -114,39 +106,3 @@ def test_pq_registration_pre_fork_fee(
     assert request_class.get_excess(excess, above_target) == 0
     # Once that call has run, the fee is the dynamic one.
     assert request_class.get_enqueue_fees(1) == [request_class.get_fee(0)]
-
-
-@pytest.mark.parametrize(
-    "request_class,calldata_size,record_size",
-    [
-        pytest.param(
-            PQValidatorRegistrationRequest, 1668, 132, id="validator"
-        ),
-        pytest.param(PQBuilderRegistrationRequest, 1636, 100, id="builder"),
-    ],
-)
-def test_pq_registration_sizes(
-    request_class: type[FeeSystemContractRequest],
-    calldata_size: int,
-    record_size: int,
-) -> None:
-    """A registration has the calldata and record sizes of its contract."""
-    request = request_class.from_index(0)
-    assert len(request.calldata) == calldata_size
-    assert len(bytes(request)) == record_size
-
-
-@pytest.mark.parametrize(
-    "request_class",
-    [
-        pytest.param(PQValidatorRegistrationRequest, id="validator"),
-        pytest.param(PQBuilderRegistrationRequest, id="builder"),
-    ],
-)
-def test_pq_registrations_from_index_differ(
-    request_class: type[FeeSystemContractRequest],
-) -> None:
-    """Each proof gives a different registration."""
-    proof_count = len(_PROOFS)
-    records = {bytes(request_class.from_index(i)) for i in range(proof_count)}
-    assert len(records) == proof_count

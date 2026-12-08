@@ -3,16 +3,12 @@ Registration tests for
 [EIP-8483: Post-Quantum Material Registration](https://eips.ethereum.org/EIPS/eip-8483).
 """
 
-from typing import Dict, List
-
 import pytest
 from execution_testing import (
     Account,
     Address,
     Alloc,
     BalAccountExpectation,
-    BalStorageChange,
-    BalStorageSlot,
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
@@ -26,6 +22,7 @@ from execution_testing import (
     PQBuilderRegistrationRequest,
     PQValidatorRegistrationRequest,
     Requests,
+    Storage,
     SystemContractInteractionBase,
     SystemContractInteractionContract,
     SystemContractInteractionTransaction,
@@ -35,10 +32,10 @@ from execution_testing import (
 
 from .helpers import (
     PQRequestClass,
-    call_results_relay,
     queue_storage,
     record_storage,
     seeded_records,
+    slot_changes,
     with_both_registrations,
 )
 from .spec import ref_spec_8483
@@ -79,12 +76,12 @@ def from_contract(
     )
 
 
-def registration_scenarios() -> List[ParameterSet]:
+def registration_scenarios() -> list[ParameterSet]:
     """
     Return the queueing scenarios for both request classes, each a list of
     blocks of interactions.
     """
-    scenarios: List[ParameterSet] = []
+    scenarios: list[ParameterSet] = []
     for cls, name in (
         (PQValidatorRegistrationRequest, "validator"),
         (PQBuilderRegistrationRequest, "builder"),
@@ -139,8 +136,8 @@ def registration_scenarios() -> List[ParameterSet]:
 def test_registrations(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    blocks: List[Block],
-    included_requests: List[List[FeeSystemContractRequest]],
+    blocks: list[Block],
+    included_requests: list[list[FeeSystemContractRequest]],
     request_class: type[FeeSystemContractRequest],
 ) -> None:
     """
@@ -184,13 +181,24 @@ def test_invalid_proof_rejected(
     rejected = accepted.copy(
         calldata_modifier=lambda data: data[:-1] + bytes([data[-1] ^ 1])
     )
-    relay, data, relay_storage = call_results_relay(
-        pre,
-        [
-            (predeploy, rejected.calldata, fee, False),
-            (predeploy, accepted.calldata, fee, True),
-        ],
+    size = len(accepted.calldata)
+    relay_storage = Storage()
+    relay_code = (
+        Op.CALLDATACOPY(0, 0, size)
+        + Op.SSTORE(
+            relay_storage.store_next(0, "rejected_success"),
+            Op.CALL(Op.GAS, predeploy, fee, 0, size, 0, 0),
+        )
+        + Op.CALLDATACOPY(0, size, size)
+        + Op.SSTORE(
+            relay_storage.store_next(1, "accepted_success"),
+            Op.CALL(Op.GAS, predeploy, fee, 0, size, 0, 0),
+        )
     )
+    relay = pre.deploy_contract(
+        relay_code, balance=2 * fee, storage=relay_storage.canary()
+    )
+    data = rejected.calldata + accepted.calldata
     record = accepted.with_source_address(relay)
 
     blockchain_test(
@@ -262,6 +270,20 @@ def test_backlog_drains_first(
                 header_verify=Header(
                     requests_hash=Requests(*backlog[:max_per_block])
                 ),
+                # The first system call resets `excess_pre_fork` and the
+                # above-target pre-fork count to zero.
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            storage_changes=[
+                                slot_changes(
+                                    request_class.excess_slot, (2, 0)
+                                ),
+                                slot_changes(request_class.count_slot, (2, 0)),
+                            ]
+                        )
+                    }
+                ),
             ),
             Block(
                 txs=[
@@ -282,21 +304,11 @@ def test_backlog_drains_first(
                     account_expectations={
                         predeploy: BalAccountExpectation(
                             storage_changes=[
-                                BalStorageSlot(
-                                    slot=request_class.queue_head_slot,
-                                    slot_changes=[
-                                        BalStorageChange(
-                                            block_access_index=2, post_value=0
-                                        )
-                                    ],
+                                slot_changes(
+                                    request_class.queue_head_slot, (2, 0)
                                 ),
-                                BalStorageSlot(
-                                    slot=request_class.queue_tail_slot,
-                                    slot_changes=[
-                                        BalStorageChange(
-                                            block_access_index=2, post_value=0
-                                        )
-                                    ],
+                                slot_changes(
+                                    request_class.queue_tail_slot, (2, 0)
                                 ),
                             ]
                         )
@@ -383,7 +395,7 @@ def test_registrations_exhaust_block_state_gas(
         for index, request in enumerate(requests)
     ]
     header_verify: Header | None
-    post: Dict[Address, Account]
+    post: dict[Address, Account]
     error: TransactionException | None
     if extra_transaction:
         error = TransactionException.GAS_ALLOWANCE_EXCEEDED
