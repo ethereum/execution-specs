@@ -27,7 +27,12 @@ from execution_testing.base_types import (
     ZeroPaddedHexNumber,
 )
 from execution_testing.forks import Fork, TransitionFork
-from execution_testing.test_types import Alloc, AllocGroupHash, Environment
+from execution_testing.test_types import (
+    Account,
+    Alloc,
+    AllocGroupHash,
+    Environment,
+)
 from execution_testing.test_types.chain_config_types import DEFAULT_CHAIN_ID
 
 from .blockchain import FixtureHeader
@@ -111,11 +116,22 @@ class PreAllocGroupBuilder(PreAllocGroupCommon):
     def add_test_alloc(self, test_id: str, new_pre: Alloc) -> None:
         """Adds a pre to this builder's pre."""
         assert self.pre.state_commitment() == new_pre.state_commitment()
-        self.pre = Alloc.merge(
-            self.pre,
-            new_pre,
-            key_collision_mode=Alloc.KeyCollisionMode.ALLOW_IDENTICAL_ACCOUNTS,
-        )
+        # Merged in place, since `Alloc.merge` deep-copies the whole group
+        # for each test, which makes building a group quadratic in its size.
+        group = self.pre
+        for address in group.root.keys() & new_pre.root.keys():
+            if group[address] != new_pre[address]:
+                raise Alloc.CollisionError(
+                    address=address,
+                    account_1=group[address],
+                    account_2=new_pre[address],
+                )
+        for address, account in new_pre.root.items():
+            merged = Account.merge(group.get(address), account)
+            if merged:
+                group[address] = merged
+            else:
+                group.root.pop(address, None)
         self.test_ids.append(test_id)
 
     def build(self) -> "PreAllocGroup":

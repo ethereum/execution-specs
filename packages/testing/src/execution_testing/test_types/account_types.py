@@ -716,7 +716,6 @@ class Alloc(BaseAlloc):
 
         ERROR = auto()
         OVERWRITE = auto()
-        ALLOW_IDENTICAL_ACCOUNTS = auto()
 
     @classmethod
     def merge(
@@ -734,20 +733,6 @@ class Alloc(BaseAlloc):
                     f"Overlapping keys detected: "
                     f"{[key.hex() for key in overlapping_keys]}"
                 )
-            elif (
-                key_collision_mode
-                == cls.KeyCollisionMode.ALLOW_IDENTICAL_ACCOUNTS
-            ):
-                # The overlapping keys must point to the exact same account
-                for key in overlapping_keys:
-                    account_1 = alloc_1[key]
-                    account_2 = alloc_2[key]
-                    if account_1 != account_2:
-                        raise Alloc.CollisionError(
-                            address=key,
-                            account_1=account_1,
-                            account_2=account_2,
-                        )
         merged = alloc_1.model_copy(deep=True)
 
         for address, other_account in alloc_2.root.items():
