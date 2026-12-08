@@ -42,7 +42,6 @@ from .. import frame_ssz, transaction_types
 from ..account_types import EOA, P256Signer
 from ..receipt_types import FrameReceipt, TransactionReceipt
 from ..transaction_types import (
-    REQUIRES_RESOLUTION,
     Frame,
     FrameMode,
     FrameOutcome,
@@ -603,17 +602,19 @@ still counts, since the caller set it.
 
 
 def test_expectation_fields_name_every_expectation() -> None:
-    """`EXPECTATION_FIELDS` sets every field that requires resolution."""
+    """
+    `EXPECTATION_FIELDS` sets every field left out of a frame's encoding
+    other than a proof frame's signing state, so each test iterating it
+    checks a new expectation too.
+    """
     listed: Set[str] = set()
     for param in EXPECTATION_FIELDS:
         [expectation] = param.values
         assert isinstance(expectation, dict)
         listed |= expectation.keys()
     assert listed == {
-        name
-        for name, field in Frame.model_fields.items()
-        if REQUIRES_RESOLUTION in field.metadata
-    }
+        name for name, field in Frame.model_fields.items() if field.exclude
+    } - {"proof_bytes", "signed_by"}
 
 
 @pytest.mark.parametrize("expectation", EXPECTATION_FIELDS)
