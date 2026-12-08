@@ -79,6 +79,43 @@ def test_enqueue_fees_by_processing_mode(
         raise ValueError(request_class.excess_fee_processing)
 
 
+@pytest.mark.parametrize("request_class", QUEUED_REQUEST_CLASSES)
+def test_pre_fork_fee_comes_with_its_excess(
+    request_class: type[FeeSystemContractRequest],
+) -> None:
+    """A class sets the fixed fee together with the excess that selects it."""
+    assert (request_class.excess_pre_fork is None) == (
+        request_class.pre_fork_fee is None
+    )
+
+
+@pytest.mark.parametrize(
+    "request_class",
+    [
+        pytest.param(PQValidatorRegistrationRequest, id="validator"),
+        pytest.param(PQBuilderRegistrationRequest, id="builder"),
+    ],
+)
+def test_pq_registration_pre_fork_fee(
+    request_class: type[PQValidatorRegistrationRequest]
+    | type[PQBuilderRegistrationRequest],
+) -> None:
+    """
+    While `excess_pre_fork` is stored the fee is fixed, however many
+    requests the block has, and the first system call leaves a zero excess.
+    """
+    excess = request_class.excess_pre_fork
+    fee = request_class.pre_fork_fee
+    above_target = request_class.target_per_block + 5
+
+    assert request_class.get_fee(excess) == fee
+    assert request_class.get_enqueue_fee(excess, 0) == fee
+    assert request_class.get_enqueue_fee(excess, above_target) == fee
+    assert request_class.get_excess(excess, above_target) == 0
+    # Once that call has run, the fee is the dynamic one.
+    assert request_class.get_enqueue_fees(1) == [request_class.get_fee(0)]
+
+
 @pytest.mark.parametrize(
     "request_class,calldata_size,record_size",
     [

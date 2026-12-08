@@ -27,13 +27,14 @@ from execution_testing import (
 )
 
 from .helpers import (
+    PQRequestClass,
     queue_storage,
     record_storage,
     seeded_records,
     stale_count,
     with_both_registrations,
 )
-from .spec import Spec, ref_spec_8483
+from .spec import ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
@@ -157,7 +158,7 @@ def test_bal_registration(
 def test_bal_first_system_call(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: type[FeeSystemContractRequest],
+    request_class: PQRequestClass,
 ) -> None:
     """
     The first system call finds `EXCESS_PRE_FORK` in the excess slot and a
@@ -168,7 +169,7 @@ def test_bal_first_system_call(
     pre.update_account(
         predeploy,
         storage={
-            request_class.excess_slot: Spec.EXCESS_PRE_FORK,
+            request_class.excess_slot: request_class.excess_pre_fork,
             request_class.count_slot: stale_count(request_class),
         },
     )

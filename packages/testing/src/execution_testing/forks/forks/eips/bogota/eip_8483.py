@@ -47,6 +47,12 @@ BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "pq_builder_registrations.bin"
 )
 
+# Both constructors store `EXCESS_PRE_FORK` in the excess slot. While it is
+# there a registration pays the fixed fee, whose value is provisional in the
+# EIP, and the first system call replaces it with a zero excess.
+EXCESS_PRE_FORK = 2**256 - 2
+PRE_FORK_PQ_REGISTRATION_REQUEST_FEE = 500_000_000_000_000
+
 
 class ValidatorPQData(FixedSizeBytes[64]):  # type: ignore
     """
@@ -152,6 +158,8 @@ class PQValidatorRegistrationRequest(FeeSystemContractRequest):
     min_fee: ClassVar[int] = 1
     fee_update_fraction: ClassVar[int] = 17
     excess_fee_processing: ClassVar[Literal["block", "call"]] = "call"
+    excess_pre_fork: ClassVar[int] = EXCESS_PRE_FORK
+    pre_fork_fee: ClassVar[int] = PRE_FORK_PQ_REGISTRATION_REQUEST_FEE
     # Source address, then the 48-byte validator pubkey and 64-byte pq_data.
     slots_per_request: ClassVar[int] = 5
 
@@ -233,6 +241,8 @@ class PQBuilderRegistrationRequest(FeeSystemContractRequest):
     min_fee: ClassVar[int] = 1
     fee_update_fraction: ClassVar[int] = 17
     excess_fee_processing: ClassVar[Literal["block", "call"]] = "call"
+    excess_pre_fork: ClassVar[int] = EXCESS_PRE_FORK
+    pre_fork_fee: ClassVar[int] = PRE_FORK_PQ_REGISTRATION_REQUEST_FEE
     # Source address, then the 48-byte builder pubkey and 32-byte pq_data.
     slots_per_request: ClassVar[int] = 4
 

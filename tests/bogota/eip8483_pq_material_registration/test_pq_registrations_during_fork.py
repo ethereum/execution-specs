@@ -3,7 +3,7 @@ Fork-transition tests for
 [EIP-8483: Post-Quantum Material Registration](https://eips.ethereum.org/EIPS/eip-8483).
 """
 
-from typing import Dict, List
+from typing import Dict, List, Sequence
 
 import pytest
 from execution_testing import (
@@ -26,6 +26,7 @@ from execution_testing import (
 )
 
 from .helpers import (
+    PQRequestClass,
     call_results_relay,
     deploy_fee_getter,
     factory_deployment,
@@ -33,12 +34,12 @@ from .helpers import (
     with_both_registrations,
     without_code_access_list,
 )
-from .spec import Spec, ref_spec_8483
+from .spec import ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
 
-REQUEST_CLASSES: List[type[FeeSystemContractRequest]] = [
+REQUEST_CLASSES: List[PQRequestClass] = [
     PQValidatorRegistrationRequest,
     PQBuilderRegistrationRequest,
 ]
@@ -72,7 +73,7 @@ def test_registrations_during_fork(
     # One registration per block for each class: three at the fixed fee,
     # the last at the minimum dynamic fee.
     registrations: Dict[
-        type[FeeSystemContractRequest], List[FeeSystemContractRequest]
+        type[FeeSystemContractRequest], Sequence[FeeSystemContractRequest]
     ] = {}
     for request_class in REQUEST_CLASSES:
         del pre[request_class.system_contract_address]
@@ -82,7 +83,7 @@ def test_registrations_during_fork(
         senders[request_class] = pre.fund_eoa()
         registrations[request_class] = [
             request_class.from_index(i)
-            .copy(fee=Spec.PRE_FORK_FEE)
+            .copy(fee=request_class.pre_fork_fee)
             .with_source_address(senders[request_class])
             for i in range(3)
         ] + [
@@ -107,8 +108,8 @@ def test_registrations_during_fork(
         # The fork block's transactions run before its system call, so the
         # fee is still the fixed one there.
         for when, fee in (
-            ("pre_fork", Spec.PRE_FORK_FEE),
-            ("fork_block", Spec.PRE_FORK_FEE),
+            ("pre_fork", request_class.pre_fork_fee),
+            ("fork_block", request_class.pre_fork_fee),
             ("post_fork", request_class.get_fee(0)),
         ):
             getter, storage = deploy_fee_getter(
@@ -130,7 +131,9 @@ def test_registrations_during_fork(
     underpaid_transactions: List[Transaction] = []
     underpaid_relays: Dict[Address, Account] = {}
     for request_class in REQUEST_CLASSES:
-        underpaid = request_class.from_index(4).copy(fee=Spec.PRE_FORK_FEE - 1)
+        underpaid = request_class.from_index(4).copy(
+            fee=request_class.pre_fork_fee - 1
+        )
         relay, data, relay_storage = call_results_relay(
             pre,
             [

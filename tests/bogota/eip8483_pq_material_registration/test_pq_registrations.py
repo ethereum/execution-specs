@@ -30,12 +30,13 @@ from execution_testing import (
 )
 
 from .helpers import (
+    PQRequestClass,
     queue_storage,
     record_storage,
     seeded_records,
     with_both_registrations,
 )
-from .spec import Spec, ref_spec_8483
+from .spec import ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
@@ -170,7 +171,7 @@ def test_registrations(
 def test_backlog_drains_first(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: type[FeeSystemContractRequest],
+    request_class: PQRequestClass,
     first_system_call: bool,
 ) -> None:
     """
@@ -190,17 +191,18 @@ def test_backlog_drains_first(
     max_per_block = request_class.max_per_block
     backlog = seeded_records(request_class, max_per_block + 1)
     storage = queue_storage(backlog)
-    min_fee = request_class.get_fee(0)
     if first_system_call:
         # Nothing has reset the count, so it holds the whole backlog.
+        excess = request_class.excess_pre_fork
         storage |= {
-            request_class.excess_slot: Spec.EXCESS_PRE_FORK,
+            request_class.excess_slot: excess,
             request_class.count_slot: len(backlog),
         }
-        fee = Spec.PRE_FORK_FEE
     else:
-        fee = min_fee
+        excess = 0
     pre.update_account(predeploy, storage=storage)
+    fee = request_class.get_fee(excess)
+    min_fee = request_class.get_fee(0)
 
     new_requests = [
         request_class.from_index(i).copy(fee=fee) for i in range(2)
