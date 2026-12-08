@@ -40,7 +40,10 @@ from execution_testing import (
     TransactionException,
     TransactionTestFiller,
 )
-from execution_testing.test_types import TransactionDefaults
+from execution_testing.test_types import (
+    ChainConfigDefaults,
+    TransactionDefaults,
+)
 
 from .helpers import fee_budget
 from .spec import Spec, ref_spec_8141
@@ -57,6 +60,20 @@ def blob_hash(version: int, index: int = 0) -> Hash:
 
 
 TX_FIELD_CASES = [
+    pytest.param(
+        dict(chain_id=ChainConfigDefaults.chain_id + 1),
+        TransactionException.INVALID_CHAINID,
+        id="chain_id_mismatch",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        # The chain id is a `uint256`, so one that matches the chain's
+        # only in its low 64 bits is another chain's.
+        dict(chain_id=ChainConfigDefaults.chain_id + 2**64),
+        TransactionException.INVALID_CHAINID,
+        id="chain_id_above_64_bits",
+        marks=pytest.mark.exception_test,
+    ),
     pytest.param(
         # The nonce must leave room for the post-execution
         # increment, so 2**64 - 1 is already invalid. The state test
