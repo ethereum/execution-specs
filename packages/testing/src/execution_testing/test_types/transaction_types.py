@@ -563,12 +563,13 @@ class Frame(FrameGeneric[HexNumber]):
     def copy(self, **kwargs: Any) -> Self:
         """
         Create a copy of the frame with the updated fields that are
-        validated, keeping a proof frame's proof and its signer.
+        validated, keeping the fields left out of its serialization, such
+        as its expectations and a proof frame's proof.
         """
         kept = {
             name: getattr(self, name)
-            for name in ("proof_bytes", "signed_by")
-            if name in self.model_fields_set
+            for name, field in type(self).model_fields.items()
+            if field.exclude and name in self.model_fields_set
         }
         return super().copy(**(kept | kwargs))
 
@@ -1255,6 +1256,13 @@ class Transaction(
         set.
         """
         assert self.frames is not None, "not a frame transaction"
+        assert all(
+            frame.resolved or not frame.requires_resolution
+            for frame in self.frames
+        ), (
+            "the frames' expectations only take effect once resolved: call "
+            "`resolve_frames` before encoding the transaction"
+        )
         assert self.sender is not None
         assert self.nonce_keys is not None
         assert self.max_fee is not None
@@ -1282,8 +1290,7 @@ class Transaction(
     def _frame_proofs(self) -> List[Bytes]:
         """Return the proofs the transaction carries."""
         assert self.frames is not None
-        if "proofs" in self.model_fields_set:
-            assert self.proofs is not None
+        if self.proofs is not None:
             return list(self.proofs)
         proofs = []
         for frame in self.frames:
@@ -1493,13 +1500,6 @@ class Transaction(
         placeholders the proofs replace give the same hash.
         """
         assert self.frames is not None
-        assert all(
-            frame.resolved or not frame.requires_resolution
-            for frame in self.frames
-        ), (
-            "the frames' expectations only take effect once resolved: call "
-            "`resolve_frames` before encoding the transaction"
-        )
         unsigned = [f for f in self.frames if f.signed_by is not None]
         if unsigned:
             sig_hash = frame_ssz.signature_hash(self.to_ssz())
@@ -1510,9 +1510,9 @@ class Transaction(
                 # `signed_by` marks a frame still to be signed, so a later
                 # `sign()` leaves this one alone.
                 frame.signed_by = None
-        if "proofs" not in self.model_fields_set:
+        if self.proofs is None:
             # Serialized with the transaction, so set once the proofs are
-            # signed; it stays out of the fields set, so it follows them.
+            # signed.
             self.proofs = self._frame_proofs()
 
     def sign(self: "Transaction") -> None:
