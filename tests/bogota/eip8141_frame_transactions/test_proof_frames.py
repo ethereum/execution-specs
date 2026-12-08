@@ -283,6 +283,16 @@ STATIC_CONSTRAINT_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
+        "proof_frame_in_verify_mode",
+        id="proof_frame_in_verify_mode",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "proof_frame_in_sender_mode",
+        id="proof_frame_in_sender_mode",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
         "implicit_target_frame_in_proof_mode",
         id="implicit_target_frame_in_proof_mode",
         marks=pytest.mark.exception_test,
@@ -386,6 +396,17 @@ def static_constraint_tx(
             # transaction carries a proof for the `PROOF` frames alone.
             proof.mode = HexNumber(Spec.MODE_DEFAULT)
             proofs = [signed_later]
+        case "proof_frame_in_verify_mode":
+            # After the sender is approved, where a `VERIFY` frame whose
+            # verifier stops without approving is valid.
+            proof.mode = HexNumber(Spec.MODE_VERIFY)
+            frames = [sender_proof, verify, proof, body_frame]
+            proofs = [signed_later]
+        case "proof_frame_in_sender_mode":
+            # After the sender is approved, as a `SENDER` frame must be.
+            proof.mode = HexNumber(Spec.MODE_SENDER)
+            frames = [sender_proof, verify, proof, body_frame]
+            proofs = [signed_later]
         case "proof_shorter_than_length":
             proofs = [signed_later, proof_bytes[:-1]]
         case "proof_longer_than_length":
@@ -410,6 +431,8 @@ def static_constraint_tx(
         "after_verify_frame",
         "after_sender_frame",
         "between_proofs_and_default",
+        "proof_frame_in_verify_mode",
+        "proof_frame_in_sender_mode",
     ):
         frames = [sender_proof, proof, verify, body_frame]
 
