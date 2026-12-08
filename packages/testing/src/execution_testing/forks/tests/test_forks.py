@@ -470,11 +470,11 @@ def test_setselfdelegate_starts_at_the_transition() -> None:
     costs = after.gas_costs()
     assert (
         Opcodes.SETSELFDELEGATE.gas_cost(after)
-        == 9_500 + costs.COLD_ACCOUNT_ACCESS
+        == costs.OPCODE_SETSELFDELEGATE + costs.COLD_ACCOUNT_ACCESS
     )
     assert (
         Opcodes.SETSELFDELEGATE(address_warm=True).gas_cost(after)
-        == 9_500 + costs.WARM_ACCESS
+        == costs.OPCODE_SETSELFDELEGATE + costs.WARM_ACCESS
     )
 
 
