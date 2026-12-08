@@ -65,7 +65,6 @@ def disable_ecdsa(
         sender=sender,
         to=account,
         data=Hash(delegate, left_padding=True),
-        gas_limit=500_000,
     )
 
 
@@ -105,7 +104,6 @@ def test_disables_ecdsa_and_defers_the_write(
         sender=pre.fund_eoa(),
         to=caller,
         data=Hash(high_bits + new_delegate, left_padding=True),
-        gas_limit=1_000_000,
     )
     state_test(
         pre=pre,
@@ -134,7 +132,6 @@ def test_zero_address_changes_nothing(
         sender=pre.fund_eoa(),
         to=account,
         data=Hash(high_bits + bytes(20), left_padding=True),
-        gas_limit=200_000,
     )
     state_test(
         pre=pre,
@@ -195,7 +192,6 @@ def call_that_halts(
         sender=pre.fund_eoa(),
         to=caller,
         data=Hash(argument, left_padding=True),
-        gas_limit=500_000,
     )
     state_test(
         pre=pre,
@@ -301,7 +297,6 @@ def test_failed_frame_drops_the_pending_delegation(
         sender=pre.fund_eoa(),
         to=to,
         data=Hash(new_delegate, left_padding=True),
-        gas_limit=500_000,
     )
     if ending == "stop":
         post[account] = Account(code=Spec.ECDSA_DISABLED + new_delegate)
@@ -433,7 +428,6 @@ def test_a_call_back_into_the_account_runs_the_old_code(
         sender=pre.fund_eoa(),
         to=account,
         data=Hash(new_delegate, left_padding=True),
-        gas_limit=500_000,
     )
     state_test(
         pre=pre,
@@ -462,7 +456,6 @@ def test_runs_from_a_delegation_set_in_the_same_transaction(
         sender=pre.fund_eoa(),
         to=account,
         data=Hash(new_delegate, left_padding=True),
-        gas_limit=500_000,
         authorization_list=[
             AuthorizationTuple(
                 address=wallet, nonce=account.nonce, signer=account
@@ -565,7 +558,6 @@ def test_any_code_in_the_account_context_runs_the_instruction(
             to=account,
             data=Hash(target, left_padding=True)
             + Hash(argument, left_padding=True),
-            gas_limit=2_000_000,
         )
     )
     # Slot 1 holds the instruction's result where the wallet code ran it.
@@ -682,9 +674,7 @@ def test_the_last_pending_delegation_is_written(
             first,
             0,
         )
-    tx = Transaction(
-        sender=pre.fund_eoa(), to=account, data=data, gas_limit=500_000
-    )
+    tx = Transaction(sender=pre.fund_eoa(), to=account, data=data)
     state_test(
         pre=pre,
         tx=tx,
@@ -774,7 +764,6 @@ def test_gas_cost(
             sender=relayer,
             to=account,
             data=data,
-            gas_limit=500_000,
             expected_receipt=expected_receipt,
         )
     elif gas == "state_gas_reservoir":
@@ -901,7 +890,6 @@ def test_a_call_charges_the_delegate_access(
             sender=relayer,
             to=measurer,
             access_list=access_list,
-            gas_limit=200_000,
         )
     )
     blockchain_test(
@@ -957,7 +945,6 @@ def test_a_transaction_to_the_account_charges_the_delegate_access(
             sender=relayer,
             to=account,
             access_list=access_list,
-            gas_limit=100_000,
             expected_receipt=TransactionReceipt(gas_used=intrinsic + access),
         )
     )
@@ -1000,7 +987,6 @@ def test_a_skipped_authorization_costs_its_intrinsic_gas(
         Transaction(
             sender=relayer,
             to=other,
-            gas_limit=200_000,
             authorization_list=[
                 AuthorizationTuple(address=other, nonce=nonce, signer=account)
             ],
@@ -1072,7 +1058,6 @@ def test_halts_in_an_account_under_construction(
         sender=pre.fund_eoa(),
         to=caller,
         data=bytes(creation).ljust(32, b"\0"),
-        gas_limit=1_000_000,
     )
     state_test(pre=pre, tx=tx, post={caller: Account(storage=storage)})
 
@@ -1114,7 +1099,6 @@ def test_disabled_key_authorizes_no_delegation(
         Transaction(
             sender=relayer,
             to=measurer,
-            gas_limit=200_000,
             authorization_list=[
                 AuthorizationTuple(
                     address=0 if clear else other,
@@ -1130,7 +1114,6 @@ def test_disabled_key_authorizes_no_delegation(
                 sender=relayer,
                 to=account,
                 data=Hash(last, left_padding=True),
-                gas_limit=200_000,
             )
         )
         after = Account(
@@ -1176,7 +1159,6 @@ def test_the_running_code_stays_loaded(
         sender=pre.fund_eoa(),
         to=account,
         data=Hash(new_delegate, left_padding=True),
-        gas_limit=2_000_000,
     )
     state_test(
         pre=pre,
@@ -1224,7 +1206,7 @@ def test_code_reads_return_the_disabled_indicator(
     )
     txs = [
         disable_ecdsa(relayer, account, wallet),
-        Transaction(sender=relayer, to=observer, gas_limit=1_000_000),
+        Transaction(sender=relayer, to=observer),
     ]
     blockchain_test(
         pre=pre,
@@ -1277,7 +1259,7 @@ def call_a_disabled_account(
         raise ValueError(call)
     txs = [
         disable_ecdsa(relayer, account, reporter),
-        Transaction(sender=relayer, to=caller, gas_limit=1_000_000),
+        Transaction(sender=relayer, to=caller),
     ]
     blockchain_test(
         pre=pre,
@@ -1329,7 +1311,7 @@ def test_a_transaction_with_value_runs_the_delegate_of_a_disabled_account(
     relayer = pre.fund_eoa()
     txs = [
         disable_ecdsa(relayer, account, recorder),
-        Transaction(sender=relayer, to=account, value=3, gas_limit=500_000),
+        Transaction(sender=relayer, to=account, value=3),
     ]
     blockchain_test(
         pre=pre,
@@ -1369,7 +1351,7 @@ def test_a_call_to_a_precompile_delegate_runs_no_code(
     )
     txs = [
         disable_ecdsa(relayer, account, Address(precompile)),
-        Transaction(sender=relayer, to=caller, gas_limit=500_000),
+        Transaction(sender=relayer, to=caller),
     ]
     blockchain_test(
         pre=pre,
@@ -1407,7 +1389,6 @@ def test_a_transaction_to_a_precompile_delegate_runs_no_code(
         Transaction(
             sender=relayer,
             to=account,
-            gas_limit=100_000,
             expected_receipt=TransactionReceipt(gas_used=intrinsic + access),
         ),
     ]
@@ -1498,7 +1479,7 @@ def test_a_delegation_is_followed_once(
         + Op.SSTORE(storage.store_next(1, "reached"), 1)
     )
     post[caller] = Account(storage=storage)
-    txs.append(Transaction(sender=relayer, to=caller, gas_limit=500_000))
+    txs.append(Transaction(sender=relayer, to=caller))
     # A transaction to the account halts the same way and burns its gas.
     txs.append(
         Transaction(
@@ -1533,7 +1514,7 @@ def test_delegates_to_an_address_without_an_account(
     )
     txs = [
         disable_ecdsa(relayer, account, nowhere),
-        Transaction(sender=relayer, to=caller, gas_limit=500_000),
+        Transaction(sender=relayer, to=caller),
     ]
     blockchain_test(
         pre=pre,
@@ -1675,7 +1656,6 @@ def test_block_access_list_holds_the_write(
             sender=relayer,
             to=account,
             data=Hash(new_delegate, left_padding=True) + Hash(1),
-            gas_limit=500_000,
         )
     elif shape == "two_frames":
         tx = Transaction(
@@ -1815,7 +1795,6 @@ def test_the_write_costs_no_gas(
             sender=relayer,
             to=to,
             data=data,
-            gas_limit=400_000,
             expected_receipt=TransactionReceipt(gas_used=gas_used),
         )
     txs.append(tx)
@@ -1891,7 +1870,6 @@ def test_other_authorizations_apply_beside_a_skipped_one(
         Transaction(
             sender=relayer,
             to=other,
-            gas_limit=1_000_000,
             authorization_list=[
                 AuthorizationTuple(
                     address=other, nonce=before.nonce, signer=before
@@ -1940,7 +1918,7 @@ def test_disabled_account_signs_no_later_transaction_of_the_block(
     )
     account = pre.fund_eoa(delegation=wallet)
     recorder = pre.deploy_contract(code=Op.SSTORE(0, Op.CALLER))
-    signed = Transaction(sender=account, to=recorder, gas_limit=200_000)
+    signed = Transaction(sender=account, to=recorder)
     if ending == "stop":
         signed.error = TransactionException.SENDER_NOT_EOA
         recorded = Account(storage={})
@@ -2045,7 +2023,6 @@ def test_failed_inner_frame_keeps_the_outer_pending_delegation(
         sender=pre.fund_eoa(),
         to=account,
         data=Hash(outer, left_padding=True) + Hash(inner, left_padding=True),
-        gas_limit=1_000_000,
     )
     if ending == "stop":
         written = inner
@@ -2122,7 +2099,6 @@ def test_creation_transaction_writes_the_pending_delegation(
         sender=pre.fund_eoa(),
         to=None,
         data=initcode,
-        gas_limit=1_000_000,
         expected_receipt=expected_receipt,
     )
     created = tx.created_contract
@@ -2169,7 +2145,6 @@ def test_a_disabled_account_creates_from_its_own_nonce(
             sender=relayer,
             to=account,
             data=bytes(initcode).ljust(32, b"\0"),
-            gas_limit=1_000_000,
         ),
     ]
     blockchain_test(
