@@ -996,12 +996,18 @@ def test_request_gas_boundary(
     sentry_margin = fork.call_value_stipend() - warm_sstore + 1
 
     # Keep the boundary requests third and fourth: once the in-block count
-    # passes `target_per_block` (two for exits), a request is priced on a
-    # higher count and takes a different path than the measured one. They
-    # repeat the measured second request, since requests with other inputs
-    # can cost other gas, as the proofs of EIP-8483 registrations do.
+    # passes `target_per_block` (two for exits and PQ builder registrations),
+    # a request is priced on a higher count and takes a different path than
+    # the measured one. EIP-8483 registrations repeat the measured second
+    # request because different proofs can cost different gas.
+    repeat_measured = request_class in (
+        PQValidatorRegistrationRequest,
+        PQBuilderRegistrationRequest,
+    )
     requests: List[FeeSystemContractRequest] = [
-        request_class.from_index(min(i, 1)).copy(fee=request_class.get_fee(0))
+        request_class.from_index(min(i, 1) if repeat_measured else i).copy(
+            fee=request_class.get_fee(0)
+        )
         for i in range(4)
     ]
     # Starved of gas by the relay contract.
@@ -1010,6 +1016,7 @@ def test_request_gas_boundary(
         requests=requests,
         exact_gas_indices=[3],
         exact_gas_margin=sentry_margin,
+        record_call_results=True,
     ).update_pre(pre)
     relay = interaction.request_source_address
     assert relay is not None
@@ -1076,7 +1083,10 @@ def test_request_gas_boundary(
             ),
         ],
         post={
-            relay: Account(balance=value),
+            relay: Account(
+                balance=value,
+                storage=interaction.expected_call_results,
+            ),
             predeploy: Account(balance=enqueued * value),
         },
     )

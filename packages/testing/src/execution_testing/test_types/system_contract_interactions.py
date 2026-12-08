@@ -9,7 +9,7 @@ The interaction classes (`SystemContractInteractionTransaction` /
 from dataclasses import dataclass, field, replace
 from typing import List, Self, Sequence, Type
 
-from execution_testing.base_types import Address
+from execution_testing.base_types import Address, HashInt, Storage
 from execution_testing.forks import (
     FeeSystemContractRequest,
     SystemContractRequest,
@@ -187,6 +187,11 @@ class SystemContractInteractionContract(SystemContractInteractionBase):
             )
         ]
 
+    @property
+    def contract_storage(self) -> Storage | None:
+        """Initial storage for the relay contract."""
+        return None
+
     def update_pre(self, pre: Alloc) -> Self:
         """
         Return a copy of self with the allocated sender/contract/entry
@@ -199,7 +204,9 @@ class SystemContractInteractionContract(SystemContractInteractionBase):
             else sum(r.value for r in self.requests)
         )
         contract_address = pre.deploy_contract(
-            code=self.contract_code, balance=contract_balance
+            code=self.contract_code,
+            balance=contract_balance,
+            storage=self.contract_storage,
         )
         entry_address = contract_address
         if self.call_depth > 2:
@@ -252,6 +259,33 @@ class SystemContractInteractionMeasuredOutOfGasContract(
     see. The requests marked invalid are forwarded one gas less than the
     requirement plus this margin.
     """
+    record_call_results: bool = False
+    """
+    Record each boundary call's `CALL` return value (`0` or `1`) in the relay
+    contract's storage at its request index. Zero-expected slots start with a
+    canary value so `post` distinguishes a failed call from an untouched slot,
+    even when two boundary requests share identical calldata.
+    """
+
+    @property
+    def expected_call_results(self) -> Storage:
+        """Return the expected relay storage for recorded boundary calls."""
+        if not self.record_call_results:
+            return Storage()
+        return Storage(
+            {
+                HashInt(i): HashInt(int(self.requests[i].valid))
+                for i in range(len(self.requests))
+                if not self.requests[i].valid or i in self.exact_gas_indices
+            }
+        )
+
+    @property
+    def contract_storage(self) -> Storage | None:
+        """Pre-populate canary values for zero-expected call result slots."""
+        if not self.record_call_results:
+            return None
+        return self.expected_call_results.canary()
 
     @property
     def contract_code(self) -> Bytecode:
@@ -344,6 +378,7 @@ class SystemContractInteractionMeasuredOutOfGasContract(
             index: int,
             gas_argument: Bytecode | Op,
             measure_into: int | None = None,
+            result_slot: int | None = None,
         ) -> Bytecode:
             r = self.requests[index]
             copy = Op.CALLDATACOPY(0, offsets[index], len(r.calldata))
@@ -356,19 +391,21 @@ class SystemContractInteractionMeasuredOutOfGasContract(
                 0,
                 0,
             )
-            if measure_into is None:
-                return copy + Op.POP(call)
-            return (
-                copy
-                + Op.GAS
-                + call
-                + Op.POP
-                + Op.GAS
-                + Op.SWAP1
-                + Op.SUB
-                + Op.PUSH2(measure_into)
-                + Op.MSTORE
-            )
+            if measure_into is not None:
+                return (
+                    copy
+                    + Op.GAS
+                    + call
+                    + Op.POP
+                    + Op.GAS
+                    + Op.SWAP1
+                    + Op.SUB
+                    + Op.PUSH2(measure_into)
+                    + Op.MSTORE
+                )
+            if result_slot is not None:
+                return copy + Op.SSTORE(result_slot, call)
+            return copy + Op.POP(call)
 
         warmup_index = valid_indices[0]
         probe_index = valid_indices[1]
@@ -397,9 +434,17 @@ class SystemContractInteractionMeasuredOutOfGasContract(
         if self.exact_gas_margin:
             required_gas = Op.ADD(required_gas, self.exact_gas_margin)
         for i in invalid_indices:
-            code += issue(index=i, gas_argument=Op.SUB(required_gas, 1))
+            code += issue(
+                index=i,
+                gas_argument=Op.SUB(required_gas, 1),
+                result_slot=i if self.record_call_results else None,
+            )
         for i in exact_indices:
-            code += issue(index=i, gas_argument=required_gas)
+            code += issue(
+                index=i,
+                gas_argument=required_gas,
+                result_slot=i if self.record_call_results else None,
+            )
         return code + self.extra_code
 
 

@@ -209,4 +209,8 @@ def test_bal_dequeues_at_item_cap(
         blocks=[block],
         post={},
         genesis_environment=Environment(gas_limit=gas_limit),
+        # Every block built on genesis dequeues the seeded records and hits
+        # the same access list cap, so no child block can run above the
+        # rejected one.
+        sync_block=gas_limit_offset == 0,
     )
