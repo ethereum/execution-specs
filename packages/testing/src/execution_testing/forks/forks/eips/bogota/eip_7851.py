@@ -35,8 +35,11 @@ class EIP7851(BaseFork):
     def opcode_gas_map(
         cls,
     ) -> Dict[OpcodeBase, int | Callable[[OpcodeBase], int]]:
-        """Add the SETSELFDELEGATE gas cost."""
+        """Add the SETSELFDELEGATE gas cost and its delegate access."""
+        gas_costs = cls.gas_costs()
         return {
             **super(EIP7851, cls).opcode_gas_map(),
-            Opcodes.SETSELFDELEGATE: cls.gas_costs().OPCODE_SETSELFDELEGATE,
+            Opcodes.SETSELFDELEGATE: cls._with_account_access(
+                gas_costs.OPCODE_SETSELFDELEGATE, gas_costs
+            ),
         }
