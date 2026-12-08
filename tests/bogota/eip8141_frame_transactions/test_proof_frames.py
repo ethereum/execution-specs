@@ -43,13 +43,13 @@ from execution_testing import (
 from execution_testing.base_types import HexNumber
 
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
-from tests.osaka.eip7951_p256verify_precompiles.spec import Spec as Spec7951
 
 from .helpers import APPROVE_ALL
 from .proof_helpers import (
     DIGEST,
     LEANSPHINCS_PUBLIC_KEY,
     LEANSPHINCS_SIGNATURE,
+    P256_CONTRACT_VERIFIER_CODE,
     P256_QY,
     P256_S,
     P256_SIGNATURE,
@@ -1253,19 +1253,19 @@ def test_contract_verifier_outcome(
 
 
 @pytest.mark.parametrize(
-    "wrapped",
+    "wrapped,signed",
     [
-        pytest.param("ecrecover", id="ecrecover"),
-        pytest.param("p256verify", id="p256verify"),
-    ],
-)
-@pytest.mark.parametrize(
-    "signed",
-    [
-        pytest.param(DIGEST, id="valid_signature"),
+        pytest.param("p256verify", DIGEST, id="valid_signature-p256verify"),
         pytest.param(
+            "p256verify",
             Hash(2),
-            id="signature_of_another_digest",
+            id="signature_of_another_digest-p256verify",
+            marks=pytest.mark.exception_test,
+        ),
+        pytest.param(
+            "ecrecover",
+            DIGEST,
+            id="valid_signature-ecrecover",
             marks=pytest.mark.exception_test,
         ),
     ],
@@ -1278,10 +1278,13 @@ def test_contract_verifier_wrapping_signature_precompile(
     signed: Hash,
 ) -> None:
     """
-    Check a signature in a contract verifier with a `STATICCALL` to
-    `ecrecover` or `P256VERIFY`, which the pure context admits: the
+    Check a signature in a contract verifier with a `STATICCALL` to a
+    signature precompile. The pure context admits `P256VERIFY`: the
     claim holds only when the precompile confirms the signature of
-    `msg` under `key`, and `HASCLAIM` finds it under the contract.
+    `msg` under `key`, and `HASCLAIM` finds it under the contract. It
+    does not admit `ecrecover`, which reads the recovered account's code
+    under EIP-8151: the call halts the verifier, so even a correct
+    signature proves nothing.
     """
     sender = pre.fund_eoa()
     # The wrapper reverts unless the precompile's result confirms the
@@ -1314,30 +1317,7 @@ def test_contract_verifier_wrapping_signature_precompile(
         # Proof: `r || s || qx || qy`, as the P-256 verifier takes it.
         proof_bytes = bytes(P256_SIGNER.sign_message(signed))
         key = Hash(p256_key(proof_bytes))
-        code = (
-            Op.CALLDATACOPY(0, 32, 160)
-            + Op.POP(
-                Op.STATICCALL(
-                    gas=Op.GAS,
-                    address=Spec7951.P256VERIFY,
-                    args_offset=0,
-                    args_size=160,
-                    ret_offset=160,
-                    ret_size=32,
-                )
-            )
-            + Conditional(
-                condition=Op.AND(
-                    Op.EQ(Op.MLOAD(160), 1),
-                    Op.EQ(
-                        Op.AND(Op.SHA3(96, 64), 2**160 - 1),
-                        Op.CALLDATALOAD(0),
-                    ),
-                ),
-                if_true=Op.STOP,
-                if_false=Op.REVERT(0, 0),
-            )
-        )
+        code = P256_CONTRACT_VERIFIER_CODE
     else:
         raise ValueError(wrapped)
     wrapper = pre.deploy_contract(code=code)
@@ -1349,7 +1329,7 @@ def test_contract_verifier_wrapping_signature_precompile(
         gas_limit=100_000,
     )
     target, body_frame = claim_body(pre, proof)
-    valid = signed == DIGEST
+    valid = wrapped == "p256verify" and signed == DIGEST
     tx = Transaction(
         sender=sender,
         frames=[Frame.proof(sender), proof, Frame.verify(), body_frame],
@@ -1501,7 +1481,12 @@ def test_pure_context_opcodes(
     "callee,valid",
     [
         pytest.param("identity", True, id="identity_precompile"),
-        pytest.param("ecrecover", True, id="ecrecover_precompile"),
+        pytest.param(
+            "ecrecover",
+            False,
+            id="ecrecover_precompile",
+            marks=pytest.mark.exception_test,
+        ),
         pytest.param("p256verify", True, id="p256verify_precompile"),
         pytest.param("bls12_g1add", True, id="failing_precompile"),
         pytest.param(
@@ -1531,10 +1516,11 @@ def test_pure_context_staticcall(
 ) -> None:
     """
     Admit a `STATICCALL` from a contract verifier only to an active
-    precompile; any other callee halts, failing the claim, including an
-    unassigned address in the precompile range and an account delegated
-    to a precompile. A precompile call's own failure does not, since the
-    verifier carries on.
+    precompile that reads no state; any other callee halts, failing the
+    claim, including an unassigned address in the precompile range, an
+    account delegated to a precompile, and `ecrecover`, which reads the
+    recovered account's code under EIP-8151. A precompile call's own
+    failure does not, since the verifier carries on.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
@@ -1542,6 +1528,9 @@ def test_pure_context_staticcall(
         case "identity":
             address = Address(0x04)
         case "ecrecover":
+            # The call passes no input, so `ecrecover` itself would
+            # return before it reads any account: only a halt of the
+            # instruction rejects this case.
             address = Address(0x01)
         case "p256verify":
             address = Address(0x100)
@@ -1564,6 +1553,39 @@ def test_pure_context_staticcall(
         case _:
             raise ValueError(callee)
     code = Op.POP(Op.STATICCALL(gas=50_000, address=address)) + Op.STOP
+    verifier = accepting_verifier(pre, code)
+    tx = proving_tx(
+        sender,
+        target,
+        [contract_proof(verifier)],
+        error=None if valid else INVALID_EXECUTION,
+    )
+    expect_outcome(state_test, pre, fork, sender, target, tx, valid)
+
+
+@pytest.mark.with_all_precompiles(
+    marks=lambda precompile: (
+        [pytest.mark.exception_test]
+        if precompile == EcrecoverSpec.ECRECOVER
+        else []
+    )
+)
+def test_pure_context_staticcall_to_each_precompile(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    precompile: Address,
+) -> None:
+    """
+    Admit a `STATICCALL` from a contract verifier to every active
+    precompile but `ecrecover`, the only one that reads state. The call
+    passes no input and the verifier ignores its result, so the claim
+    fails only when the instruction itself halts.
+    """
+    sender = pre.fund_eoa()
+    target = body_target(pre)
+    valid = precompile != EcrecoverSpec.ECRECOVER
+    code = Op.POP(Op.STATICCALL(gas=50_000, address=precompile)) + Op.STOP
     verifier = accepting_verifier(pre, code)
     tx = proving_tx(
         sender,
