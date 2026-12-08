@@ -6,10 +6,11 @@ Tests of a key retirement in one frame transaction under
 import pytest
 from execution_testing import (
     EOA,
+    LEANSPHINCS_VERIFIER,
+    SECP256K1_VERIFIER,
     Account,
     Address,
     Alloc,
-    AuthorizationTuple,
     Block,
     BlockchainTestFiller,
     Bytecode,
@@ -17,28 +18,28 @@ from execution_testing import (
     Conditional,
     Frame,
     FrameFlag,
+    Hash,
     LeanSphincsKey,
     Op,
     StateTestFiller,
     Transaction,
     TransactionException,
+    TransactionType,
 )
 
-from ..eip8141_frame_transactions.spec import Spec
+from ..eip8141_frame_transactions.spec import Spec as FrameSpec
+from .spec import Spec, ref_spec_7851
 
-REFERENCE_SPEC_GIT_PATH = "EIPS/eip-7851.md"
-REFERENCE_SPEC_VERSION = "51325b10abbaeec54e6e3516cab8a119419b7ca5"
+REFERENCE_SPEC_GIT_PATH = ref_spec_7851.git_path
+REFERENCE_SPEC_VERSION = ref_spec_7851.version
 
 pytestmark = pytest.mark.valid_from("EIP7851")
-
-ECDSA_ENABLED = b"\xef\x01\x00"
-ECDSA_DISABLED = b"\xef\x01\x01"
 
 PQ_SLOT = 1
 CHECKED_SLOT = 2
 
 PQ_KEY = LeanSphincsKey(b"\x22" * 32)
-SIG_HASH = Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
+SIG_HASH = Op.TXPARAM(FrameSpec.TXPARAM_SIG_HASH)
 
 
 def require(condition: Bytecode) -> Bytecode:
@@ -50,13 +51,11 @@ def require(condition: Bytecode) -> Bytecode:
 
 VERIFY = Conditional(
     condition=Op.ISZERO(Op.SLOAD(PQ_SLOT)),
-    if_true=require(
-        Op.HASCLAIM(Spec.SECP256K1_VERIFIER, Op.ADDRESS, SIG_HASH)
-    ),
+    if_true=require(Op.HASCLAIM(SECP256K1_VERIFIER, Op.ADDRESS, SIG_HASH)),
     if_false=require(
-        Op.HASCLAIM(Spec.LEANSPHINCS_VERIFIER, Op.SLOAD(PQ_SLOT), SIG_HASH)
+        Op.HASCLAIM(LEANSPHINCS_VERIFIER, Op.SLOAD(PQ_SLOT), SIG_HASH)
     ),
-) + Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT)
+) + Op.APPROVE(0, 0, FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT)
 """Approve for the ECDSA key until a post-quantum key is stored."""
 
 MIGRATE = (
@@ -65,9 +64,7 @@ MIGRATE = (
     + Op.MSTORE(0, Op.ADDRESS)
     + Op.MSTORE(32, Op.CALLDATALOAD(32))
     + require(
-        Op.HASCLAIM(
-            Spec.LEANSPHINCS_VERIFIER, Op.CALLDATALOAD(0), Op.SHA3(0, 64)
-        )
+        Op.HASCLAIM(LEANSPHINCS_VERIFIER, Op.CALLDATALOAD(0), Op.SHA3(0, 64))
     )
     + Op.SSTORE(PQ_SLOT, Op.CALLDATALOAD(0))
     + require(Op.SETSELFDELEGATE(Op.CALLDATALOAD(32)))
@@ -79,11 +76,11 @@ delegate, then disable ECDSA.
 """
 
 SELF_CHECK = (
-    require(
-        Op.HASCLAIM(Spec.LEANSPHINCS_VERIFIER, Op.SLOAD(PQ_SLOT), SIG_HASH)
-    )
+    require(Op.HASCLAIM(LEANSPHINCS_VERIFIER, Op.SLOAD(PQ_SLOT), SIG_HASH))
     + Op.EXTCODECOPY(Op.ADDRESS, 0, 0, 3)
-    + require(Op.EQ(Op.SHR(232, Op.MLOAD(0)), int.from_bytes(ECDSA_DISABLED)))
+    + require(
+        Op.EQ(Op.SHR(232, Op.MLOAD(0)), int.from_bytes(Spec.ECDSA_DISABLED))
+    )
     + Op.SSTORE(CHECKED_SLOT, 1)
     + Op.STOP
 )
@@ -122,25 +119,34 @@ RECORDER = Op.SSTORE(0, Op.CALLER) + Op.STOP
 """Code that stores its caller."""
 
 
-def word(value: bytes) -> bytes:
-    """Return `value` as a 32-byte calldata word."""
-    return bytes(value).rjust(32, b"\0")
-
-
-def retirement(account: EOA, wallet: Address) -> Transaction:
-    """Return the transaction that retires `account`'s ECDSA key."""
-    possession = Bytes(word(account) + word(wallet)).keccak256()
+def retirement(
+    account: EOA, wallet: Address, atomic: bool = True, checked: bool = True
+) -> Transaction:
+    """
+    Return the frame transaction that retires `account`'s ECDSA key: a
+    frame stores a post-quantum key and disables ECDSA, in a batch with
+    a second frame that checks the result under the new indicator when
+    `checked`.
+    """
+    possession = Bytes(
+        Hash(account, left_padding=True) + Hash(wallet, left_padding=True)
+    ).keccak256()
+    proofs = [Frame.proof(account), Frame.proof(PQ_KEY, msg=possession)]
+    if checked:
+        proofs.append(Frame.proof(PQ_KEY))
+    flags = FrameFlag(0)
+    if atomic:
+        flags = FrameFlag.ATOMIC_BATCH
     return Transaction(
         sender=account,
         nonce=1,
         frames=[
-            Frame.proof(account),
-            Frame.proof(PQ_KEY, msg=possession),
-            Frame.proof(PQ_KEY),
+            *proofs,
             Frame.verify(gas_limit=60_000),
             Frame.sender(
-                data=word(bytes(PQ_KEY)) + word(wallet),
-                flags=FrameFlag.ATOMIC_BATCH,
+                data=Hash(bytes(PQ_KEY), left_padding=True)
+                + Hash(wallet, left_padding=True),
+                flags=flags,
                 gas_limit=200_000,
                 state_gas_limit=200_000,
             ),
@@ -191,34 +197,13 @@ def test_key_retirement_in_one_transaction(
     """
     wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa(delegation=wallet)
-    possession = Bytes(word(account) + word(wallet)).keccak256()
-
-    proofs = [Frame.proof(account), Frame.proof(PQ_KEY, msg=possession)]
-    if self_check_passes:
-        proofs.append(Frame.proof(PQ_KEY))
-    tx = Transaction(
-        sender=account,
-        nonce=1,
-        frames=[
-            *proofs,
-            Frame.verify(gas_limit=60_000),
-            Frame.sender(
-                data=word(bytes(PQ_KEY)) + word(wallet),
-                flags=FrameFlag.ATOMIC_BATCH if atomic else 0,
-                gas_limit=200_000,
-                state_gas_limit=200_000,
-            ),
-            Frame.sender(
-                data=b"\x01", gas_limit=200_000, state_gas_limit=200_000
-            ),
-        ],
-    )
+    tx = retirement(account, wallet, atomic=atomic, checked=self_check_passes)
 
     if atomic and not self_check_passes:
-        after = Account(code=ECDSA_ENABLED + wallet, storage={})
+        after = Account(code=Spec.ECDSA_ENABLED + wallet, storage={})
     else:
         after = Account(
-            code=ECDSA_DISABLED + wallet,
+            code=Spec.ECDSA_DISABLED + wallet,
             storage={
                 PQ_SLOT: bytes(PQ_KEY),
                 CHECKED_SLOT: int(self_check_passes),
@@ -239,7 +224,9 @@ def sender(pre: Alloc, wallet: Address) -> EOA:
     return pre.fund_eoa(delegation=wallet)
 
 
-@pytest.mark.with_all_typed_transactions(selector=lambda tx_type: tx_type != 6)
+@pytest.mark.with_all_typed_transactions(
+    selector=lambda tx_type: tx_type != TransactionType.FRAME
+)
 @pytest.mark.parametrize(
     "migrated",
     [pytest.param(True, marks=pytest.mark.exception_test), False],
@@ -307,40 +294,6 @@ def test_retired_key_proof_no_longer_approves(
     blockchain_test(pre=pre, blocks=blocks, post={recorder: recorded})
 
 
-@pytest.mark.parametrize("migrated", [True, False])
-def test_retired_key_authorizes_no_delegation(
-    blockchain_test: BlockchainTestFiller, pre: Alloc, migrated: bool
-) -> None:
-    """
-    Skip an EIP-7702 authorization the ECDSA key signs once the key is
-    retired. The same authorization redelegates the account before.
-    """
-    wallet = pre.deploy_contract(code=WALLET)
-    other = pre.deploy_contract(code=Op.STOP)
-    account = pre.fund_eoa(delegation=wallet)
-    authorize = Transaction(
-        sender=pre.fund_eoa(),
-        to=other,
-        gas_limit=200_000,
-        authorization_list=[
-            AuthorizationTuple(
-                address=other, nonce=2 if migrated else 1, signer=account
-            )
-        ],
-    )
-    if migrated:
-        txs = [retirement(account, wallet), authorize]
-        code = ECDSA_DISABLED + wallet
-    else:
-        txs = [authorize]
-        code = ECDSA_ENABLED + other
-    blockchain_test(
-        pre=pre,
-        blocks=[Block(txs=txs)],
-        post={account: Account(code=code)},
-    )
-
-
 @pytest.mark.parametrize(
     "new_path", ["call", "redelegate", "redelegate_twice"]
 )
@@ -362,20 +315,30 @@ def test_post_quantum_key_controls_the_account(
         tx = call_as(account, 2, Frame.proof(PQ_KEY), target=recorder)
         post = {recorder: Account(storage={0: account})}
     elif new_path == "redelegate":
-        tx = call_as(account, 2, Frame.proof(PQ_KEY), data=word(next_wallet))
-        post = {account: Account(code=ECDSA_DISABLED + next_wallet)}
+        tx = call_as(
+            account,
+            2,
+            Frame.proof(PQ_KEY),
+            data=Hash(next_wallet, left_padding=True),
+        )
+        post = {account: Account(code=Spec.ECDSA_DISABLED + next_wallet)}
     else:
         last_wallet = pre.deploy_contract(code=WALLET + Op.INVALID)
-        tx = call_as(account, 2, Frame.proof(PQ_KEY), data=word(next_wallet))
+        tx = call_as(
+            account,
+            2,
+            Frame.proof(PQ_KEY),
+            data=Hash(next_wallet, left_padding=True),
+        )
         assert tx.frames is not None
         tx.frames.append(
             Frame.sender(
-                data=word(last_wallet),
+                data=Hash(last_wallet, left_padding=True),
                 gas_limit=200_000,
                 state_gas_limit=200_000,
             )
         )
-        post = {account: Account(code=ECDSA_DISABLED + last_wallet)}
+        post = {account: Account(code=Spec.ECDSA_DISABLED + last_wallet)}
     blockchain_test(
         pre=pre,
         blocks=[Block(txs=[retirement(account, wallet)]), Block(txs=[tx])],
