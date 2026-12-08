@@ -21,6 +21,12 @@ class DelegationDesignation(Bytes, Enum):
     account's ECDSA key valid.
     """
 
+    ECDSA_DISABLED = b"\xef\x01\x01"
+    """
+    Designation set by EIP-7851's `SETSELFDELEGATE`, which disables the
+    account's ECDSA key.
+    """
+
     def __str__(self) -> str:
         """Return the member name, used as the parametrized test id."""
         return self.name.lower()
