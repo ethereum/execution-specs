@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Set, Tuple
 
 import pytest
 from ethereum.forks.bogota.transactions import (
@@ -42,6 +42,7 @@ from .. import frame_ssz, transaction_types
 from ..account_types import EOA, P256Signer
 from ..receipt_types import FrameReceipt, TransactionReceipt
 from ..transaction_types import (
+    REQUIRES_RESOLUTION,
     Frame,
     FrameMode,
     FrameOutcome,
@@ -601,6 +602,20 @@ still counts, since the caller set it.
 """
 
 
+def test_expectation_fields_name_every_expectation() -> None:
+    """`EXPECTATION_FIELDS` sets every field that requires resolution."""
+    listed: Set[str] = set()
+    for param in EXPECTATION_FIELDS:
+        [expectation] = param.values
+        assert isinstance(expectation, dict)
+        listed |= expectation.keys()
+    assert listed == {
+        name
+        for name, field in Frame.model_fields.items()
+        if REQUIRES_RESOLUTION in field.metadata
+    }
+
+
 @pytest.mark.parametrize("expectation", EXPECTATION_FIELDS)
 def test_frame_expectation_requires_resolution(
     expectation: Dict[str, Any],
@@ -695,6 +710,15 @@ def test_frame_copy_keeps_expectations(expectation: Dict[str, Any]) -> None:
         "flags",
         name,
     }
+
+
+def test_frame_copy_keeps_the_signer() -> None:
+    """A proof frame's copy is signed later by the same signer."""
+    frame = Frame.proof(EOA(key=SIGNING_KEY))
+    copy = frame.copy(flags=0)
+    assert frame.signed_by is not None
+    assert copy.signed_by is frame.signed_by
+    assert copy.proof_bytes == frame.proof_bytes
 
 
 def test_frame_copy_kwargs_override_expectations() -> None:
