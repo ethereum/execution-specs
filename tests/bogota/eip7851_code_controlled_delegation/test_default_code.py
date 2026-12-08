@@ -19,6 +19,7 @@ from execution_testing import (
     BlockchainTestFiller,
     Bytecode,
     Conditional,
+    DelegationDesignation,
     Fork,
     Frame,
     FrameFlag,
@@ -350,6 +351,7 @@ def test_an_account_with_code_runs_its_code(
         "no_account",
         "key_only_account",
         "delegated_account",
+        "disabled_account",
         "the_account_itself",
         "created_in_an_earlier_frame",
     ],
@@ -373,6 +375,11 @@ def test_halts_for_a_delegate_the_instruction_refuses(
         argument = pre.fund_eoa()
     elif delegate == "delegated_account":
         argument = pre.fund_eoa(delegation=wallet)
+    elif delegate == "disabled_account":
+        argument = pre.fund_eoa(
+            delegation=wallet,
+            delegation_designation=DelegationDesignation.ECDSA_DISABLED,
+        )
     elif delegate == "the_account_itself":
         argument = account
     elif delegate == "created_in_an_earlier_frame":
