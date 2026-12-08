@@ -135,9 +135,13 @@ def call_that_halts(
     pre: Alloc,
     call: Op,
     target: Address,
+    target_code: Bytecode | bytes,
     delegate: str,
 ) -> None:
-    """Fill a test in which `call` to `target` runs `PROBE` and halts."""
+    """
+    Fill a test in which `call` to `target` runs `PROBE` and halts,
+    leaving `target_code` in the account.
+    """
     storage = Storage()
     caller = pre.deploy_contract(
         code=Op.MSTORE(0, Op.CALLDATALOAD(0))
@@ -159,10 +163,20 @@ def call_that_halts(
         data=Hash(argument, left_padding=True),
         gas_limit=500_000,
     )
-    state_test(pre=pre, tx=tx, post={caller: Account(storage=storage)})
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            caller: Account(storage=storage),
+            target: Account(code=target_code),
+        },
+    )
 
 
-@pytest.mark.with_all_call_opcodes
+# A static call halts for its context too, in a test of its own.
+@pytest.mark.with_all_call_opcodes(
+    selector=lambda call_opcode: call_opcode != Op.STATICCALL
+)
 @pytest.mark.parametrize("delegate", ["a_contract", "zero_address"])
 def test_halts_without_a_delegation(
     state_test: StateTestFiller, pre: Alloc, call_opcode: Op, delegate: str
@@ -172,7 +186,7 @@ def test_halts_without_a_delegation(
     delegation, also for the zero address.
     """
     probe = pre.deploy_contract(code=PROBE)
-    call_that_halts(state_test, pre, call_opcode, probe, delegate)
+    call_that_halts(state_test, pre, call_opcode, probe, PROBE, delegate)
 
 
 @pytest.mark.parametrize("delegate", ["a_contract", "zero_address"])
@@ -183,8 +197,12 @@ def test_halts_in_a_static_call(
     Halt in a static call of a delegated account, also for the zero
     address.
     """
-    account = pre.fund_eoa(delegation=pre.deploy_contract(code=PROBE))
-    call_that_halts(state_test, pre, Op.STATICCALL, account, delegate)
+    probe = pre.deploy_contract(code=PROBE)
+    account = pre.fund_eoa(delegation=probe)
+    indicator = Spec.ECDSA_ENABLED + probe
+    call_that_halts(
+        state_test, pre, Op.STATICCALL, account, indicator, delegate
+    )
 
 
 @pytest.mark.parametrize("ending", ["stop", "revert", "halt"])
@@ -825,9 +843,12 @@ def test_a_skipped_authorization_costs_its_intrinsic_gas(
     txs = []
     if skipped_for == "ecdsa_disabled":
         txs.append(disable_ecdsa(relayer, account, wallet))
-        nonce, code = int(account.nonce), Spec.ECDSA_DISABLED + wallet
+        code = Spec.ECDSA_DISABLED + wallet
+        nonce = state_nonce = int(account.nonce)
     elif skipped_for == "wrong_nonce":
-        nonce, code = int(account.nonce) + 1, Spec.ECDSA_ENABLED + wallet
+        code = Spec.ECDSA_ENABLED + wallet
+        nonce = int(account.nonce) + 1
+        state_nonce = nonce - 1
     else:
         raise ValueError(skipped_for)
     intrinsic = fork.transaction_intrinsic_cost_calculator()(
@@ -844,8 +865,11 @@ def test_a_skipped_authorization_costs_its_intrinsic_gas(
             expected_receipt=TransactionReceipt(gas_used=intrinsic),
         )
     )
+    # The nonce in the state shows which check skipped the authorization.
     blockchain_test(
-        pre=pre, blocks=[Block(txs=txs)], post={account: Account(code=code)}
+        pre=pre,
+        blocks=[Block(txs=txs)],
+        post={account: Account(code=code, nonce=state_nonce)},
     )
 
 
