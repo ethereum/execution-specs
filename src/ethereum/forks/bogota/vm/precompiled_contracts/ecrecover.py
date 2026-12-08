@@ -74,6 +74,9 @@ def ecrecover(evm: Evm) -> None:
     charge_gas(evm, access_gas_cost)
 
     # STATE ACCESS (STATE-DEPENDENT GAS)
+    # This read is why `ECRECOVER` is listed in
+    # `STATE_READING_PRE_COMPILED_CONTRACTS`, which keeps it out of the
+    # pure context of a proof frame's verifier.
     if is_cold_access:
         evm.accessed_addresses.add(address)
     tx_state = evm.tx_env.state
