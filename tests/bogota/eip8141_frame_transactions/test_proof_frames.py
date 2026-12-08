@@ -43,13 +43,13 @@ from execution_testing import (
 from execution_testing.base_types import HexNumber
 
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
-from tests.osaka.eip7951_p256verify_precompiles.spec import Spec as Spec7951
 
 from .helpers import APPROVE_ALL
 from .proof_helpers import (
     DIGEST,
     LEANSPHINCS_PUBLIC_KEY,
     LEANSPHINCS_SIGNATURE,
+    P256_CONTRACT_VERIFIER_CODE,
     P256_QY,
     P256_S,
     P256_SIGNATURE,
@@ -1393,30 +1393,7 @@ def test_contract_verifier_wrapping_signature_precompile(
         # Proof: `r || s || qx || qy`, as the P-256 verifier takes it.
         proof_bytes = bytes(P256_SIGNER.sign_message(signed))
         key = Hash(p256_key(proof_bytes))
-        code = (
-            Op.CALLDATACOPY(0, 32, 160)
-            + Op.POP(
-                Op.STATICCALL(
-                    gas=Op.GAS,
-                    address=Spec7951.P256VERIFY,
-                    args_offset=0,
-                    args_size=160,
-                    ret_offset=160,
-                    ret_size=32,
-                )
-            )
-            + Conditional(
-                condition=Op.AND(
-                    Op.EQ(Op.MLOAD(160), 1),
-                    Op.EQ(
-                        Op.AND(Op.SHA3(96, 64), 2**160 - 1),
-                        Op.CALLDATALOAD(0),
-                    ),
-                ),
-                if_true=Op.STOP,
-                if_false=Op.REVERT(0, 0),
-            )
-        )
+        code = P256_CONTRACT_VERIFIER_CODE
     else:
         raise ValueError(wrapped)
     wrapper = pre.deploy_contract(code=code)

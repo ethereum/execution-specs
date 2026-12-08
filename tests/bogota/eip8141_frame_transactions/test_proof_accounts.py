@@ -39,8 +39,7 @@ from execution_testing import (
     compute_create2_address,
 )
 
-from tests.osaka.eip7951_p256verify_precompiles.spec import Spec as Spec7951
-
+from .proof_helpers import P256_CONTRACT_VERIFIER_CODE
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -58,27 +57,6 @@ INVALID_EXECUTION = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
 
 CONTRACT_VERIFIER_GAS = 20_000
 """Execution budget of a contract verifier's proof frame."""
-
-CONTRACT_VERIFIER_CODE = (
-    Op.CALLDATACOPY(0, 32, 160)
-    + Op.POP(Op.STATICCALL(Op.GAS, Spec7951.P256VERIFY, 0, 160, 160, 32))
-    + Conditional(
-        condition=Op.AND(
-            Op.AND(Op.EQ(Op.CALLDATASIZE, 192), Op.EQ(Op.MLOAD(160), 1)),
-            Op.EQ(Op.AND(Op.SHA3(96, 64), 2**160 - 1), Op.CALLDATALOAD(0)),
-        ),
-        if_true=Op.STOP,
-        if_false=Op.REVERT(0, 0),
-    )
-)
-"""
-A contract verifier of P-256 signatures: it accepts the proof
-`r || s || qx || qy` when the `P256VERIFY` precompile confirms it over
-`msg` and the public key hashes to `key`, within the pure context. It
-cannot check a secp256k1 signature the same way: `ecrecover` reads the
-recovered account's code under EIP-8151, so the pure context halts a
-call to it.
-"""
 
 DEPLOY_GAS = dict(gas_limit=1_000_000, state_gas_limit=2_000_000)
 """Budgets of the frame deploying an account."""
@@ -170,7 +148,7 @@ def make_owner(scheme: str, pre: Alloc, seed: int) -> Owner:
         case "contract":
             return Owner(
                 P256Signer(0x4000 + seed),
-                pre.deploy_contract(CONTRACT_VERIFIER_CODE),
+                pre.deploy_contract(P256_CONTRACT_VERIFIER_CODE),
             )
         case _:
             raise ValueError(scheme)
