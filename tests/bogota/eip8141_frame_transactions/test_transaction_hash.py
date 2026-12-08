@@ -9,6 +9,7 @@ proof's length, so the identifying hash alone tells apart two
 transactions that differ only in a proof.
 """
 
+from hashlib import sha256
 from typing import Dict, List
 
 import pytest
@@ -125,6 +126,19 @@ def test_transaction_hash_vectors(
     assert ssz.hash_tree_root() == vector.tx_root
     assert tx.signature_hash == vector.sig_hash
     assert tx.hash == vector.tx_hash
+    if vector.partial is not None:
+        # A partial transaction gives the signing preimage, and each proof
+        # by its root or by its bytes.
+        preimage = vector.partial.signing_preimage
+        assert preimage[:32] == vector.payload_root
+        assert Hash(sha256(preimage).digest()) == tx.signature_hash
+        for proof_input, proof in zip(
+            vector.partial.proof_inputs, ssz.proofs, strict=True
+        ):
+            if proof_input.root is not None:
+                assert proof_input.root == proof.hash_tree_root()
+            else:
+                assert proof_input.proof == bytes(proof)
 
     transaction_test(tx=tx)
 
