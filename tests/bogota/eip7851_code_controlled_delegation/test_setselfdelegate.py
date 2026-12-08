@@ -656,6 +656,7 @@ def test_gas_cost_in_a_frame(
 
 
 @pytest.mark.with_all_call_opcodes
+@pytest.mark.parametrize("delegate_warm", [True, False])
 @pytest.mark.parametrize("indicator", ["ecdsa_enabled", "ecdsa_disabled"])
 def test_a_call_charges_the_delegate_access(
     blockchain_test: BlockchainTestFiller,
@@ -663,10 +664,12 @@ def test_a_call_charges_the_delegate_access(
     fork: Fork,
     call_opcode: Op,
     indicator: str,
+    delegate_warm: bool,
 ) -> None:
     """
-    Charge a call to an account with an ECDSA-disabled indicator the cold
-    access of its delegate, as for an EIP-7702 delegation.
+    Charge a call to an account with an ECDSA-disabled indicator the
+    access of its delegate, warm from the access list or cold, as for an
+    EIP-7702 delegation.
     """
     delegate = pre.deploy_contract(code=Op.STOP)
     relayer = pre.fund_eoa()
@@ -693,14 +696,25 @@ def test_a_call_charges_the_delegate_access(
         address=account,
         address_warm=False,
         delegated_address=True,
-        delegated_address_warm=False,
+        delegated_address_warm=delegate_warm,
     )
     measurer = pre.deploy_contract(
         code=CodeGasMeasure(
             code=call, overhead_cost=0, extra_stack_items=1, sstore_key=0
         )
     )
-    txs.append(Transaction(sender=relayer, to=measurer, gas_limit=200_000))
+    if delegate_warm:
+        access_list = [AccessList(address=delegate, storage_keys=[])]
+    else:
+        access_list = []
+    txs.append(
+        Transaction(
+            sender=relayer,
+            to=measurer,
+            access_list=access_list,
+            gas_limit=200_000,
+        )
+    )
     blockchain_test(
         pre=pre,
         blocks=[Block(txs=txs)],
@@ -797,9 +811,9 @@ def test_a_skipped_authorization_costs_its_intrinsic_gas(
                 gas_limit=200_000,
             )
         )
-        nonce, code = 1, ECDSA_DISABLED + wallet
+        nonce, code = int(account.nonce), ECDSA_DISABLED + wallet
     elif skipped_for == "wrong_nonce":
-        nonce, code = 2, ECDSA_ENABLED + wallet
+        nonce, code = int(account.nonce) + 1, ECDSA_ENABLED + wallet
     else:
         raise ValueError(skipped_for)
     intrinsic = fork.transaction_intrinsic_cost_calculator()(
