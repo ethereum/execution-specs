@@ -228,8 +228,12 @@ def sender(pre: Alloc, wallet: Address) -> EOA:
     selector=lambda tx_type: tx_type != TransactionType.FRAME
 )
 @pytest.mark.parametrize(
-    "migrated",
-    [pytest.param(True, marks=pytest.mark.exception_test), False],
+    "retired",
+    [
+        pytest.param("in_an_earlier_block", marks=pytest.mark.exception_test),
+        pytest.param("earlier_in_the_block", marks=pytest.mark.exception_test),
+        "not_yet",
+    ],
 )
 def test_retired_key_signs_no_transaction(
     blockchain_test: BlockchainTestFiller,
@@ -237,24 +241,33 @@ def test_retired_key_signs_no_transaction(
     sender: EOA,
     wallet: Address,
     typed_transaction: Transaction,
-    migrated: bool,
+    retired: str,
 ) -> None:
     """
     Reject a transaction of any ECDSA-signed type that the retired key
-    signs. The same transaction is valid for the account before.
+    signs, in a later block and later in the block of the frame
+    transaction that retired it. The same transaction is valid for the
+    account before.
     """
     recorder = pre.deploy_contract(code=RECORDER)
-    tx = typed_transaction.copy(nonce=2 if migrated else 1, to=recorder)
-    if migrated:
-        tx.error = TransactionException.SENDER_NOT_EOA
+    tx = typed_transaction.copy(nonce=1, to=recorder)
+    recorded = Account(storage={})
+    if retired == "in_an_earlier_block":
+        tx = tx.copy(nonce=2, error=TransactionException.SENDER_NOT_EOA)
         blocks = [
             Block(txs=[retirement(sender, wallet)]),
             Block(txs=[tx], exception=tx.error),
         ]
-        recorded = Account(storage={})
-    else:
+    elif retired == "earlier_in_the_block":
+        tx = tx.copy(nonce=2, error=TransactionException.SENDER_NOT_EOA)
+        blocks = [
+            Block(txs=[retirement(sender, wallet), tx], exception=tx.error)
+        ]
+    elif retired == "not_yet":
         blocks = [Block(txs=[tx])]
         recorded = Account(storage={0: sender})
+    else:
+        raise ValueError(retired)
     blockchain_test(pre=pre, blocks=blocks, post={recorder: recorded})
 
 
@@ -351,6 +364,57 @@ def test_retired_key_proof_gets_no_default_code(
             account: Account(code=Spec.ECDSA_DISABLED + idle),
         },
     )
+
+
+@pytest.mark.parametrize(
+    "new_code",
+    [
+        "approves_payment",
+        pytest.param("approves_nothing", marks=pytest.mark.exception_test),
+    ],
+)
+def test_payment_is_approved_by_the_code_delegated_to_in_between(
+    state_test: StateTestFiller, pre: Alloc, new_code: str
+) -> None:
+    """
+    Run the new delegate's code in a `VERIFY` frame that follows the
+    frame that redelegated: the old code approves execution only, so
+    the transaction is valid exactly when the new code approves payment.
+    """
+    old_code = Conditional(
+        condition=Op.ISZERO(Op.CALLDATASIZE),
+        if_true=Op.APPROVE(0, 0, FrameFlag.APPROVE_EXECUTION),
+        if_false=REDELEGATE,
+    )
+    if new_code == "approves_payment":
+        new = pre.deploy_contract(
+            code=Op.APPROVE(0, 0, FrameFlag.APPROVE_PAYMENT)
+        )
+    elif new_code == "approves_nothing":
+        new = pre.deploy_contract(code=Op.STOP)
+    else:
+        raise ValueError(new_code)
+    old = pre.deploy_contract(code=old_code)
+    account = pre.fund_eoa(delegation=old)
+    tx = Transaction(
+        sender=account,
+        nonce=1,
+        frames=[
+            Frame.verify(flags=FrameFlag.APPROVE_EXECUTION, gas_limit=60_000),
+            Frame.sender(
+                data=Hash(new, left_padding=True),
+                gas_limit=200_000,
+                state_gas_limit=200_000,
+            ),
+            Frame.verify(flags=FrameFlag.APPROVE_PAYMENT, gas_limit=60_000),
+        ],
+    )
+    if new_code == "approves_payment":
+        after = Account(code=Spec.ECDSA_DISABLED + new, nonce=2)
+    else:
+        tx.error = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
+        after = Account(code=Spec.ECDSA_ENABLED + old, nonce=1)
+    state_test(pre=pre, tx=tx, post={account: after})
 
 
 @pytest.mark.parametrize(
