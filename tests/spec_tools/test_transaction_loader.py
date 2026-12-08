@@ -201,6 +201,7 @@ def test_malformed_frame_json_maps_to_no_exception(
     """
     error = rejection(edit)
     assert isinstance(error, UndefinedException)
+    assert error.mapper_name == "ExecutionSpecsExceptionMapper"
     assert cause in error
 
 
