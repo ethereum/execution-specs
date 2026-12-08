@@ -9,6 +9,8 @@ Supported Opcodes:
 - MCOPY
 """
 
+import itertools
+
 import pytest
 from execution_testing import (
     Alloc,
@@ -70,8 +72,6 @@ def test_msize(
 @pytest.mark.parametrize("offset_step", [0, 1, 32])
 def test_memory_access(
     benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-    fork: Fork,
     opcode: Op,
     offset_step: int,
 ) -> None:
@@ -87,19 +87,13 @@ def test_memory_access(
             return Op.POP(Op.MLOAD(Op.PUSH3[offset]))
         return opcode(Op.PUSH3[offset], Op.DUP1)
 
-    setup = Op.PUSH1(42)
-    code_prefix = setup + Op.JUMPDEST
-    code_suffix = Op.JUMP(len(setup))
-    room = fork.max_code_size() - len(code_prefix) - len(code_suffix)
-    body = sum(
-        (access(offset_step * i) for i in range(room // len(access(0)))),
-        Bytecode(),
+    benchmark_test(
+        target_opcode=opcode,
+        code_generator=JumpLoopGenerator(
+            setup=Op.PUSH1(42),
+            attack_block=(access(offset_step * i) for i in itertools.count()),
+        ),
     )
-    tx = Transaction(
-        to=pre.deploy_contract(code=code_prefix + body + code_suffix),
-        sender=pre.fund_eoa(),
-    )
-    benchmark_test(target_opcode=opcode, tx=tx)
 
 
 @pytest.mark.repricing
