@@ -135,6 +135,7 @@ def transfer_exceeding_balance(
         pytest.param(True, id="recipient_delegated_eoa"),
     ],
 )
+@pytest.mark.with_all_delegation_designations
 def test_value_transfer_exceeding_balance(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -172,6 +173,7 @@ def test_value_transfer_exceeding_balance(
 
 
 @pytest.mark.with_all_precompiles
+@pytest.mark.with_all_delegation_designations
 def test_value_transfer_exceeding_balance_to_precompile_delegate(
     state_test: StateTestFiller,
     pre: Alloc,

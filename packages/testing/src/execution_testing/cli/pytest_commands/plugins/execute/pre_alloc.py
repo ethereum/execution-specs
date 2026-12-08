@@ -24,7 +24,11 @@ from execution_testing.base_types.conversions import (
     BytesConvertible,
     NumberConvertible,
 )
-from execution_testing.forks import Fork, TransitionFork
+from execution_testing.forks import (
+    DelegationDesignation,
+    Fork,
+    TransitionFork,
+)
 from execution_testing.logging import get_logger
 from execution_testing.recipient_type import RecipientType
 from execution_testing.rpc import EthRPC
@@ -676,12 +680,23 @@ class Alloc(SharedAlloc):
         code: BytesConvertible | None,
         delegation: Address | Literal["Self"] | None,
         nonce: NumberConvertible | None,
+        delegation_designation: DelegationDesignation,
     ) -> EOA:
         """
         Execute implementation of EOA funding.
         """
         assert nonce is None, "nonce parameter is not supported for execute"
         assert code is None, "code parameter is not supported for execute"
+        # The delegation is set by an EIP-7702 authorization, which can only
+        # write the designation that leaves the account's key valid.
+        if (
+            delegation is not None
+            and delegation_designation != DelegationDesignation.ECDSA_ENABLED
+        ):
+            raise ValueError(
+                f"delegation designation {delegation_designation} is not "
+                "supported for execute"
+            )
         eoa = next(self._eoa_iterator)
         eoa.label = label
         amount_str = (
@@ -1288,6 +1303,7 @@ def pre(
     max_priority_fee_per_gas: int,
     dry_run: bool,
     sender_fund_refund_gas_limit: int,
+    delegation_designation: DelegationDesignation,
     request: pytest.FixtureRequest,
 ) -> Generator[Alloc, None, None]:
     """Return default pre allocation for all tests (Empty alloc)."""
@@ -1307,6 +1323,7 @@ def pre(
         node_id=request.node.nodeid,
         address_stubs=address_stubs,
         funding_gas_limit=sender_fund_refund_gas_limit,
+        delegation_designation=delegation_designation,
         verify_full=getattr(
             request.config.option, "verify_full_accounts", False
         ),

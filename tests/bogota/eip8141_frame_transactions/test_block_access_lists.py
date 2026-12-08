@@ -266,6 +266,7 @@ def test_bal_frame_revert_write_dropped(
     )
 
 
+@pytest.mark.with_all_delegation_designations
 def test_bal_unaffordable_designation_absent(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,

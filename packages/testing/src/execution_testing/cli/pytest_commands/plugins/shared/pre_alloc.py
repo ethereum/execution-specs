@@ -17,7 +17,11 @@ from execution_testing.base_types.conversions import (
     FixedSizeBytesConvertible,
     NumberConvertible,
 )
-from execution_testing.forks import Fork, TransitionFork
+from execution_testing.forks import (
+    DelegationDesignation,
+    Fork,
+    TransitionFork,
+)
 from execution_testing.test_types import EOA, Account
 from execution_testing.test_types import Alloc as BaseAlloc
 
@@ -43,6 +47,9 @@ class Alloc(BaseAlloc):
         default_factory=set
     )
     _stub_eoas: Dict[str, EOA] = PrivateAttr(default_factory=dict)
+    _delegation_designation: DelegationDesignation = PrivateAttr(
+        DelegationDesignation.ECDSA_ENABLED
+    )
 
     def is_mutable(self) -> bool:
         """Return whether the pre-alloc is mutable."""
@@ -63,12 +70,21 @@ class Alloc(BaseAlloc):
         fork: Fork | TransitionFork,
         flags: AllocFlags,
         stub_eoas: Dict[str, EOA] | None = None,
+        delegation_designation: DelegationDesignation = (
+            DelegationDesignation.ECDSA_ENABLED
+        ),
         **kwargs: Any,
     ) -> None:
-        """Initialize allocation with the given properties."""
+        """
+        Initialize allocation with the given properties.
+
+        `delegation_designation` is the designation `fund_eoa` writes for a
+        delegation when the call names none.
+        """
         super().__init__(*args, **kwargs)
         self._fork = fork
         self._flags = flags
+        self._delegation_designation = delegation_designation
         self._state_commitment = fork.transitions_from().state_commitment()
         if stub_eoas is not None:
             self._stub_eoas = stub_eoas
@@ -241,6 +257,7 @@ class Alloc(BaseAlloc):
         code: BytesConvertible | None = None,
         delegation: Address | Literal["Self"] | None = None,
         nonce: NumberConvertible | None = None,
+        delegation_designation: DelegationDesignation | None = None,
     ) -> EOA:
         """
         Add a previously unused EOA to the pre-alloc with the balance specified
@@ -248,12 +265,20 @@ class Alloc(BaseAlloc):
 
         If amount is 0, nothing will be added to the pre-alloc but a new and
         unique EOA will be returned.
+
+        With `delegation`, the account's code is `delegation_designation`
+        followed by the delegate's address. Without it, the pre-alloc's
+        default designation applies, which the
+        `with_all_delegation_designations` marker parametrizes.
         """
         if code is not None:
             self.assert_mutable()
 
         if nonce is not None:
             self.assert_mutable()
+
+        if delegation_designation is not None and delegation is None:
+            raise ValueError("delegation_designation needs a delegation")
 
         return self._fund_eoa(
             amount=amount,
@@ -262,6 +287,11 @@ class Alloc(BaseAlloc):
             code=code,
             delegation=delegation,
             nonce=nonce,
+            delegation_designation=(
+                self._delegation_designation
+                if delegation_designation is None
+                else delegation_designation
+            ),
         )
 
     def _fund_eoa(
@@ -272,6 +302,7 @@ class Alloc(BaseAlloc):
         code: BytesConvertible | None,
         delegation: Address | Literal["Self"] | None,
         nonce: NumberConvertible | None,
+        delegation_designation: DelegationDesignation,
     ) -> EOA:
         """
         Sub-class implementation of fund_eoa.

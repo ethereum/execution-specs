@@ -22,6 +22,7 @@ from execution_testing import (
     BlockAccessListExpectation,
     Bytes,
     CodeGasMeasure,
+    DelegationDesignation,
     Fork,
     Frame,
     GasConsumer,
@@ -38,7 +39,6 @@ from execution_testing import (
 from execution_testing import Macros as Om
 
 from ...cancun.eip4844_blobs.spec import Spec as Spec4844
-from ...prague.eip7702_set_code_tx.spec import Spec as Spec7702
 from .helpers import APPROVE_ALL, CALL_VALUE
 from .proof_helpers import DIGEST, protocol_verifier_proof
 from .spec import Spec, ref_spec_8141
@@ -481,6 +481,7 @@ def test_verifier_call_in_atomic_batch(
 
 @pytest.mark.with_all_protocol_verifiers
 @pytest.mark.with_all_call_opcodes
+@pytest.mark.with_all_delegation_designations
 def test_call_to_account_delegating_to_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -489,7 +490,7 @@ def test_call_to_account_delegating_to_verifier(
     call_opcode: Op,
 ) -> None:
     """
-    Call an account whose EIP-7702 designation names a protocol
+    Call an account whose designation names a protocol
     verifier: the call runs no code and succeeds, as it does for a
     designation naming a precompile. It pays the cold access to the
     verifier, which is warm afterwards.
@@ -613,16 +614,25 @@ def test_transaction_to_verifier(
         pytest.param(CALL_VALUE, id="non_zero_value"),
     ],
 )
+@pytest.mark.with_all_delegation_designations
+@pytest.mark.filter_combinations(
+    lambda tx_type, delegation_designation, **_: (
+        tx_type != 4
+        or delegation_designation == DelegationDesignation.ECDSA_ENABLED
+    ),
+    reason="an authorization sets only the EIP-7702 designation",
+)
 def test_transaction_to_account_delegating_to_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     protocol_verifier: Address,
+    delegation_designation: DelegationDesignation,
     tx_type: int,
     value: int,
 ) -> None:
     """
-    Send a transaction of every other type to an account whose EIP-7702
+    Send a transaction of every other type to an account whose
     designation names a protocol verifier: it runs no code and succeeds,
     paying the cold access to the verifier, and the value arrives. A
     set-code transaction installs that designation itself.
@@ -687,7 +697,7 @@ def test_transaction_to_account_delegating_to_verifier(
             authority: Account(
                 nonce=1,
                 balance=1 + value,
-                code=Spec7702.delegation_designation(protocol_verifier),
+                code=delegation_designation.designate(protocol_verifier),
             ),
             protocol_verifier: Account.NONEXISTENT,
         },

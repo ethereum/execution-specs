@@ -49,6 +49,7 @@ from ..base_fork import (
     TransactionDataFloorCostCalculator,
     TransactionIntrinsicCostCalculator,
 )
+from ..delegation_designation import DelegationDesignation
 from ..gas_costs import BASE, HIGH, LOW, MID, VERY_LOW, GasCosts
 from ..requests import SystemContractRequest
 from . import eips
@@ -1098,6 +1099,11 @@ class Frontier(BaseFork):
     @classmethod
     def protocol_verifiers(cls) -> List[Address]:
         """At Genesis, no protocol verifiers are present."""
+        return []
+
+    @classmethod
+    def delegation_designations(cls) -> List[DelegationDesignation]:
+        """At Genesis, no account can delegate its code."""
         return []
 
     @classmethod

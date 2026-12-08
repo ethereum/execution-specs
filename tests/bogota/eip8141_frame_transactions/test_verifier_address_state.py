@@ -22,6 +22,7 @@ from execution_testing import (
     BlockAccessListExpectation,
     BlockchainTestFiller,
     Bytes,
+    DelegationDesignation,
     Environment,
     Fork,
     Frame,
@@ -32,7 +33,6 @@ from execution_testing import (
     TransactionException,
 )
 
-from ...prague.eip7702_set_code_tx.spec import Spec as Spec7702
 from .helpers import APPROVE_ALL, BASE_FEE, PRIORITY_FEE
 from .proof_helpers import DIGEST, protocol_verifier_proof
 from .spec import ref_spec_8141
@@ -277,10 +277,12 @@ def test_call_ignores_code_at_verifier(
 @pytest.mark.pre_alloc_mutable
 @pytest.mark.with_all_protocol_verifiers
 @pytest.mark.with_all_call_opcodes
+@pytest.mark.with_all_delegation_designations
 def test_call_ignores_delegation_at_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
     protocol_verifier: Address,
+    delegation_designation: DelegationDesignation,
     call_opcode: Op,
 ) -> None:
     """
@@ -291,7 +293,7 @@ def test_call_ignores_delegation_at_verifier(
     delegate = pre.deploy_contract(code=Op.MSTORE(0, 1) + Op.RETURN(0, 32))
     pre.deploy_contract(
         address=protocol_verifier,
-        code=Spec7702.delegation_designation(delegate),
+        code=delegation_designation.designate(delegate),
     )
 
     storage = Storage()
@@ -314,10 +316,12 @@ def test_call_ignores_delegation_at_verifier(
 @pytest.mark.pre_alloc_mutable
 @pytest.mark.with_all_protocol_verifiers
 @pytest.mark.parametrize("entry", ["frame", "transaction"])
+@pytest.mark.with_all_delegation_designations
 def test_target_ignores_delegation_at_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
     protocol_verifier: Address,
+    delegation_designation: DelegationDesignation,
     entry: str,
 ) -> None:
     """
@@ -329,7 +333,7 @@ def test_target_ignores_delegation_at_verifier(
     delegate = pre.deploy_contract(code=Op.SSTORE(0, 1) + Op.STOP)
     pre.deploy_contract(
         address=protocol_verifier,
-        code=Spec7702.delegation_designation(delegate),
+        code=delegation_designation.designate(delegate),
     )
     sender = pre.fund_eoa()
 

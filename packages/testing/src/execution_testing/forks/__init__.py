@@ -1,6 +1,7 @@
 """Ethereum test fork definitions."""
 
 from .base_fork import GasDimension, RefundTypes, SystemCallPhase
+from .delegation_designation import DelegationDesignation
 from .forks.eips.amsterdam.eip_8282 import (
     BuilderDepositRequest,
     BuilderExitRequest,
@@ -101,6 +102,7 @@ __all__ = [
     "BuilderDepositRequest",
     "BuilderExitRequest",
     "ConsolidationRequest",
+    "DelegationDesignation",
     "DepositRequest",
     "FeeSystemContractRequest",
     "RequestBase",
