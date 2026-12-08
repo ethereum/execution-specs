@@ -422,7 +422,8 @@ def static_constraint_tx(
     if proofs is not None:
         assert proofs[0] == signed_later
         tx = tx.resolve_frames(fork)
-        tx.proofs = [sender.sign_message(tx.signature_hash), *proofs[1:]]
+        signature = sender.sign_message(tx.signature_hash)
+        tx.proofs = [Bytes(proof) for proof in [signature, *proofs[1:]]]
     return sender, target, tx
 
 
