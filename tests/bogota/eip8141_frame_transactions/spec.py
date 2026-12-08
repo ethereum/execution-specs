@@ -90,6 +90,10 @@ class Spec:
     TXPARAM_CURRENT_FRAME_INDEX = 0x0A
     TXPARAM_STATE_GAS_LEFT = 0x0B
 
+    # Default code
+    SET_DELEGATE_SELECTOR = bytes.fromhex("ca5eb5e1")
+    """The selector of `setDelegate(address)`."""
+
     # FRAMEPARAM selectors
     FRAMEPARAM_RESOLVED_TARGET = 0x00
     FRAMEPARAM_EXECUTION_GAS_LIMIT = 0x01
