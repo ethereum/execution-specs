@@ -1106,6 +1106,7 @@ def test_sender_as_verifier(
     ],
 )
 @pytest.mark.exception_test
+@pytest.mark.with_all_delegation_designations
 def test_contract_verifier_without_code(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -1143,6 +1144,7 @@ def test_contract_verifier_without_code(
 
 @pytest.mark.exception_test
 @pytest.mark.with_all_protocol_verifiers
+@pytest.mark.with_all_delegation_designations
 def test_verifier_delegated_to_protocol_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -1519,6 +1521,7 @@ def test_pure_context_opcodes(
         ],
     ],
 )
+@pytest.mark.with_all_delegation_designations
 def test_pure_context_staticcall(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -1580,6 +1583,7 @@ def test_pure_context_staticcall(
         pytest.param(True, id="delegated_to_protocol_verifier"),
     ],
 )
+@pytest.mark.with_all_delegation_designations
 def test_pure_context_staticcall_to_protocol_verifier(
     state_test: StateTestFiller,
     pre: Alloc,

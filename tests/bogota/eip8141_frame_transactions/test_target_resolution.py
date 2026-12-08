@@ -21,6 +21,7 @@ from execution_testing import (
     BalAccountExpectation,
     BalBalanceChange,
     BlockAccessListExpectation,
+    DelegationDesignation,
     Fork,
     Frame,
     FrameOutcome,
@@ -241,6 +242,7 @@ def test_verify_frame_target_inside_the_precompile_gap(
         pytest.param(True, id="warm_delegate"),
     ],
 )
+@pytest.mark.with_all_delegation_designations
 def test_delegated_target_entry_charge(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -338,6 +340,7 @@ def test_dead_target_entry_charge(
     state_test(pre=pre, tx=tx, post=post)
 
 
+@pytest.mark.with_all_delegation_designations
 def test_delegated_to_precompile_target(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -524,6 +527,7 @@ def test_default_code_entry_gas_shortfall(
     )
 
 
+@pytest.mark.with_all_delegation_designations
 def test_verify_frame_delegated_to_precompile_target(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -731,6 +735,7 @@ def test_protocol_verifier_target_unrolls_batch(
     "budget",
     ["cold_delegate", "one_gas_short", "warm_delegate"],
 )
+@pytest.mark.with_all_delegation_designations
 def test_delegated_to_protocol_verifier_target(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -819,6 +824,7 @@ SLOT_CALL_SUCCEEDED = 0x01
 
 @pytest.mark.exception_test
 @pytest.mark.with_all_protocol_verifiers
+@pytest.mark.with_all_delegation_designations
 def test_verify_frame_sender_delegated_to_protocol_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -840,6 +846,72 @@ def test_verify_frame_sender_delegated_to_protocol_verifier(
 
     # The rejected transaction leaves the sender's nonce untouched.
     state_test(pre=pre, tx=tx, post={sender: Account(nonce_change=0)})
+
+
+@pytest.mark.with_all_delegation_designations
+@pytest.mark.parametrize(
+    "delegate",
+    [
+        pytest.param(
+            "key_only_account",
+            marks=pytest.mark.exception_test,
+            id="key_only_account",
+        ),
+        pytest.param(
+            "no_account", marks=pytest.mark.exception_test, id="no_account"
+        ),
+        pytest.param(
+            "precompile", marks=pytest.mark.exception_test, id="precompile"
+        ),
+        pytest.param("not_delegated", id="not_delegated"),
+    ],
+)
+def test_verify_frame_sender_delegated_to_codeless_target(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    delegation_designation: DelegationDesignation,
+    delegate: str,
+) -> None:
+    """
+    Reject the transaction whose sender designates an address without
+    code, although a proof frame proves the sender's signature: the
+    `VERIFY` frame follows the designation into empty code rather than
+    running the default code, and so approves nothing. A sender without
+    code gets the default code, which approves the same transaction.
+    """
+    delegate_address: Address | None
+    if delegate == "key_only_account":
+        delegate_address = pre.fund_eoa()
+    elif delegate == "no_account":
+        delegate_address = pre.fund_eoa(amount=0)
+    elif delegate == "precompile":
+        delegate_address = IDENTITY
+    elif delegate == "not_delegated":
+        delegate_address = None
+    else:
+        raise ValueError(delegate)
+
+    if delegate_address is None:
+        sender = pre.fund_eoa()
+        error = None
+        # The default code approves, and the transaction bumps the nonce.
+        sender_after = Account(code=b"", nonce_change=1)
+    else:
+        sender = pre.fund_eoa(delegation=delegate_address)
+        error = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
+        # The rejected transaction leaves the sender untouched.
+        sender_after = Account(
+            code=delegation_designation.designate(delegate_address),
+            nonce_change=0,
+        )
+
+    tx = Transaction(
+        sender=sender,
+        frames=[Frame.proof(sender), Frame.verify()],
+        error=error,
+    )
+
+    state_test(pre=pre, tx=tx, post={sender: sender_after})
 
 
 def protocol_verifier_neighbour(fork: Fork, above: bool) -> Address:

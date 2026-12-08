@@ -22,6 +22,7 @@ from execution_testing import (
     BlockAccessListExpectation,
     Bytes,
     CodeGasMeasure,
+    DelegationDesignation,
     Fork,
     Frame,
     GasConsumer,
@@ -38,7 +39,6 @@ from execution_testing import (
 from execution_testing import Macros as Om
 
 from ...cancun.eip4844_blobs.spec import Spec as Spec4844
-from ...prague.eip7702_set_code_tx.spec import Spec as Spec7702
 from .helpers import APPROVE_ALL, CALL_VALUE
 from .proof_helpers import DIGEST, protocol_verifier_proof
 from .spec import Spec, ref_spec_8141
@@ -481,6 +481,7 @@ def test_verifier_call_in_atomic_batch(
 
 @pytest.mark.with_all_protocol_verifiers
 @pytest.mark.with_all_call_opcodes
+@pytest.mark.with_all_delegation_designations
 def test_call_to_account_delegating_to_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -613,11 +614,13 @@ def test_transaction_to_verifier(
         pytest.param(CALL_VALUE, id="non_zero_value"),
     ],
 )
+@pytest.mark.with_all_delegation_designations
 def test_transaction_to_account_delegating_to_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     protocol_verifier: Address,
+    delegation_designation: DelegationDesignation,
     tx_type: int,
     value: int,
 ) -> None:
@@ -630,6 +633,12 @@ def test_transaction_to_account_delegating_to_verifier(
     sender = pre.fund_eoa()
     authorization_list = []
     if tx_type == 4:
+        # The account's own key signs the authorization, which can only
+        # set the designation that keeps that key valid.
+        if delegation_designation != DelegationDesignation.ECDSA_ENABLED:
+            raise NotImplementedError(
+                f"set-code case not reviewed for {delegation_designation}"
+            )
         authority = pre.fund_eoa(amount=1)
         authorization_list = [
             AuthorizationTuple(
@@ -687,7 +696,7 @@ def test_transaction_to_account_delegating_to_verifier(
             authority: Account(
                 nonce=1,
                 balance=1 + value,
-                code=Spec7702.delegation_designation(protocol_verifier),
+                code=delegation_designation.designate(protocol_verifier),
             ),
             protocol_verifier: Account.NONEXISTENT,
         },

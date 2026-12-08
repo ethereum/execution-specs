@@ -25,6 +25,7 @@ from execution_testing import (
     Bytecode,
     Bytes,
     Conditional,
+    DelegationDesignation,
     Fork,
     Frame,
     Hash,
@@ -556,7 +557,9 @@ def test_eoa_migrates_to_account(
         ],
         post={
             eoa: Account(
-                code=b"\xef\x01\x00" + bytes(implementation),
+                code=DelegationDesignation.ECDSA_ENABLED.designate(
+                    implementation
+                ),
                 nonce=3 if valid else 2,
             ),
             target: Account(storage={SLOT_EXECUTED: 1} if valid else {}),
