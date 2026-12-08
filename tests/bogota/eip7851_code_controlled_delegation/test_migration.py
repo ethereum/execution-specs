@@ -258,6 +258,36 @@ def test_retired_key_signs_no_transaction(
     blockchain_test(pre=pre, blocks=blocks, post={recorder: recorded})
 
 
+@pytest.mark.with_all_typed_transactions(
+    selector=lambda tx_type: tx_type != TransactionType.FRAME
+)
+def test_key_retires_itself_in_a_transaction_it_signs(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    sender: EOA,
+    typed_transaction: Transaction,
+) -> None:
+    """
+    Disable ECDSA in a transaction of any ECDSA-signed type that the
+    account sends to itself: the sender is checked before the transaction
+    runs, so the last transaction the key signs is valid.
+    """
+    next_wallet = pre.deploy_contract(code=WALLET + Op.STOP)
+    tx = typed_transaction.copy(
+        to=sender, data=Hash(next_wallet, left_padding=True)
+    )
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(
+                code=Spec.ECDSA_DISABLED + next_wallet,
+                nonce=int(tx.nonce) + 1,
+            ),
+        },
+    )
+
+
 @pytest.mark.parametrize(
     "migrated",
     [pytest.param(True, marks=pytest.mark.exception_test), False],
@@ -292,6 +322,35 @@ def test_retired_key_proof_no_longer_approves(
         blocks = [Block(txs=[tx])]
         recorded = Account(storage={0: account})
     blockchain_test(pre=pre, blocks=blocks, post={recorder: recorded})
+
+
+@pytest.mark.exception_test
+def test_retired_key_proof_gets_no_default_code(
+    blockchain_test: BlockchainTestFiller, pre: Alloc
+) -> None:
+    """
+    Reject a frame transaction carrying the retired key's secp256k1
+    proof when the account is delegated to an address without code: the
+    default code, which approves for that proof, runs only for an account
+    whose own code is empty.
+    """
+    wallet = pre.deploy_contract(code=WALLET)
+    account = pre.fund_eoa(delegation=wallet)
+    recorder = pre.deploy_contract(code=RECORDER)
+    nowhere = pre.fund_eoa(amount=0)
+    tx = call_as(account, 2, Frame.proof(account), target=recorder)
+    tx.error = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(txs=[retirement(account, nowhere, checked=False)]),
+            Block(txs=[tx], exception=tx.error),
+        ],
+        post={
+            recorder: Account(storage={}),
+            account: Account(code=Spec.ECDSA_DISABLED + nowhere),
+        },
+    )
 
 
 @pytest.mark.parametrize(
