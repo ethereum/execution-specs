@@ -18,11 +18,11 @@ from typing import (
     TypeVar,
 )
 
-from ethereum_types.numeric import U64, U256, Uint
+from ethereum_types.numeric import U32, U64, U256, Uint
 
 from ethereum_spec_tools.forks import Hardfork
 
-W = TypeVar("W", Uint, U64, U256)
+W = TypeVar("W", Uint, U32, U64, U256)
 
 EXCEPTION_MAPS = {
     "FrontierToHomesteadAt5": {

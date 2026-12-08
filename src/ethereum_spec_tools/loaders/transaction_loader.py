@@ -8,7 +8,7 @@ from typing import Any, List, Tuple
 
 from ethereum_rlp import rlp
 from ethereum_types.bytes import Bytes, Bytes0, Bytes32
-from ethereum_types.numeric import U64, U256, Uint
+from ethereum_types.numeric import U32, U64, U256, Uint
 
 from ethereum.utils.hexadecimal import (
     hex_to_bytes,
@@ -141,48 +141,104 @@ class TransactionLoad:
             for blob_hash in self.raw.get("blobVersionedHashes")
         ]
 
-    def json_to_sender(self) -> Any:
-        """Get the explicit sender address of a frame transaction."""
-        return self.fork.hex_to_address(self.raw.get("sender"))
+    def json_to_payload(self) -> Any:
+        """
+        Get the payload of a frame transaction: every field but its
+        proofs.
+        """
+        types = self.fork.frame_transaction
+        try:
+            return types.BasicFrameTransactionPayload(
+                chain_id=hex_to_u256(self.raw.get("chainId", "0x01")),
+                nonce_keys=self.json_to_nonce_keys(),
+                nonce=U64(hex_to_u256(self.raw.get("nonce"))),
+                sender=self.fork.hex_to_address(self.raw.get("sender")),
+                frames=self.json_to_frames(),
+                fees=types.FrameTxFees(
+                    max_fee=hex_to_u256(self.raw.get("maxFee")),
+                    max_priority_fee_per_gas=hex_to_u256(
+                        self.raw.get("maxPriorityFeePerGas")
+                    ),
+                ),
+                blob_versioned_hashes=tuple(
+                    self.json_to_blob_versioned_hashes()
+                ),
+            )
+        except (ValueError, OverflowError) as e:
+            # A value wider than its SSZ type has no encoding, so reject
+            # the transaction instead of crashing.
+            raise UnsupportedTxError(None, f"invalid frame field: {e}") from e
 
-    def json_to_fees(self) -> Any:
-        """Get the nested fee parameters of a frame transaction."""
-        return self.fork.TransactionFees(
-            max_fee=hex_to_uint(self.raw.get("maxFee")),
-            max_priority_fee_per_gas=hex_to_uint(
-                self.raw.get("maxPriorityFeePerGas")
-            ),
+    def json_to_proofs(self) -> Tuple[Bytes, ...]:
+        """Get the proofs of a frame transaction's proof frames."""
+        return tuple(
+            hex_to_bytes(proof) for proof in self.raw.get("proofs", [])
         )
 
     def json_to_frames(self) -> Any:
-        """Get the frames of a frame transaction."""
+        """
+        Get the frames of a frame transaction.
+
+        A frame with a `claim` is a `ProofFrame`, a frame without a
+        `target` an `ImplicitTargetFrame`, and any other a `BasicFrame`.
+        """
+        types = self.fork.frame_transaction
         frames = []
         for frame_data in self.raw.get("frames", []):
             target_raw = frame_data.get("target")
-            if target_raw is None or target_raw in ("", "0x"):
-                to: Any = Bytes0(b"")
-            else:
-                to = self.fork.hex_to_address(target_raw)
+            has_target = target_raw not in (None, "", "0x")
             try:
-                frame = self.fork.Frame(
-                    mode=self.fork.FrameMode(
-                        parse_hex_or_int(frame_data.get("mode", 0), Uint)
-                    ),
-                    flags=self.fork.FrameFlag(
-                        parse_hex_or_int(frame_data.get("flags", 0), Uint)
-                    ),
-                    to=to,
-                    gas_limits=self.fork.GasLimits(
-                        execution=parse_hex_or_int(
-                            frame_data.get("gasLimit", 0), U64
-                        ),
-                        state=parse_hex_or_int(
-                            frame_data.get("stateGasLimit", 0), U64
-                        ),
-                    ),
-                    value=parse_hex_or_int(frame_data.get("value", 0), U256),
-                    data=hex_to_bytes(frame_data.get("data", "0x")),
+                mode = types.FrameMode(
+                    parse_hex_or_int(frame_data.get("mode", 0), Uint)
                 )
+                flags = types.FrameFlag(
+                    parse_hex_or_int(frame_data.get("flags", 0), Uint)
+                )
+                limits = types.FrameGasAmounts(
+                    execution=parse_hex_or_int(
+                        frame_data.get("gasLimit", 0), U64
+                    ),
+                    state=parse_hex_or_int(
+                        frame_data.get("stateGasLimit", 0), U64
+                    ),
+                )
+                if "claim" in frame_data:
+                    if not has_target:
+                        raise ValueError("a proof frame names its target")
+                    claim = frame_data["claim"]
+                    frame = types.ProofFrame(
+                        mode=mode,
+                        flags=flags,
+                        target=self.fork.hex_to_address(target_raw),
+                        limits=limits,
+                        claim=types.ProofClaim(
+                            key=hex_to_bytes32(claim.get("key")),
+                            msg=hex_to_bytes32(claim.get("msg")),
+                        ),
+                        proof_length=parse_hex_or_int(
+                            frame_data.get("proofLength", 0), U32
+                        ),
+                    )
+                else:
+                    value = parse_hex_or_int(frame_data.get("value", 0), U256)
+                    data = hex_to_bytes(frame_data.get("data", "0x"))
+                    if has_target:
+                        frame = types.BasicFrame(
+                            mode=mode,
+                            flags=flags,
+                            target=self.fork.hex_to_address(target_raw),
+                            limits=limits,
+                            value=value,
+                            data=data,
+                        )
+                    else:
+                        frame = types.ImplicitTargetFrame(
+                            mode=mode,
+                            flags=flags,
+                            limits=limits,
+                            value=value,
+                            data=data,
+                        )
             except (ValueError, OverflowError) as e:
                 # A field value the transaction types reject as they
                 # are constructed — an undefined mode, a reserved flag

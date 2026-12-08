@@ -22,6 +22,7 @@ from ethereum.exceptions import (
     NonceOverflowError,
 )
 from ethereum.state import Address
+from ethereum.utils.ssz import encode, hash_tree_root
 
 from ..exceptions import (
     BlobCountExceededError,
@@ -36,7 +37,11 @@ from ..exceptions import (
     TransactionTypeError,
 )
 from ..fork_types import Authorization, ExecutionGas, VersionedHash
-from .frame_transaction import FrameTransaction, compute_frame_transaction_hash
+from .frame_transaction import (
+    FrameTransaction,
+    compute_frame_transaction_hash,
+    decode_frame_transaction,
+)
 
 
 @final
@@ -560,7 +565,9 @@ def encode_transaction(tx: Transaction) -> LegacyTransaction | Bytes:
     Needed because non-legacy transactions aren't RLP.
 
     Legacy transactions are returned as-is, while other transaction types
-    are prefixed with their type identifier and RLP encoded.
+    are prefixed with their type identifier and RLP encoded. A
+    `FrameTransaction` is prefixed with its type identifier and SSZ
+    encoded.
     """
     if isinstance(tx, LegacyTransaction):
         return tx
@@ -573,9 +580,24 @@ def encode_transaction(tx: Transaction) -> LegacyTransaction | Bytes:
     elif isinstance(tx, SetCodeTransaction):
         return b"\x04" + rlp.encode(tx)
     elif isinstance(tx, FrameTransaction):
-        return b"\x06" + rlp.encode(tx)
+        return b"\x06" + encode(tx)
     else:
         raise Exception(f"Unable to encode transaction of type {type(tx)}")
+
+
+def transaction_trie_value(tx: Transaction) -> LegacyTransaction | Bytes:
+    """
+    Return the value the transactions trie holds for a transaction.
+
+    That is the transaction's encoding, except for a `FrameTransaction`:
+    its type followed by its `hash_tree_root`, which is the preimage of
+    its [transaction hash][th].
+
+    [th]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_transaction_hash
+    """  # noqa: E501
+    if isinstance(tx, FrameTransaction):
+        return b"\x06" + hash_tree_root(tx)
+    return encode_transaction(tx)
 
 
 def decode_transaction(tx: LegacyTransaction | Bytes) -> Transaction:
@@ -602,7 +624,7 @@ def decode_transaction(tx: LegacyTransaction | Bytes) -> Transaction:
         elif tx[0] == 4:
             return rlp.decode_to(SetCodeTransaction, tx[1:])
         elif tx[0] == 6:
-            return rlp.decode_to(FrameTransaction, tx[1:])
+            return decode_frame_transaction(tx[1:])
         elif 0xC0 <= tx[0] <= 0xFE:
             return rlp.decode_to(LegacyTransaction, tx)
         else:
@@ -905,7 +927,7 @@ def check_nonce(tx: Transaction, sender_nonce: Uint) -> None:
         raise NonceMismatchError("nonce too high")
 
 
-def chain_id(tx: Transaction) -> None | U64:
+def chain_id(tx: Transaction) -> None | U64 | U256:
     """
     Extract the chain identifier from a transaction. See [EIP-155].
 
@@ -1162,8 +1184,8 @@ def get_transaction_hash(tx: Bytes | LegacyTransaction) -> Hash32:
     etc.).
 
     A `FrameTransaction` is the exception: its hash is not that of its
-    encoding, but binds its canonical signature hash to the digests of its
-    proofs (see [`compute_frame_transaction_hash`][cfth]).
+    encoding, but that of its type and its `hash_tree_root` (see
+    [`compute_frame_transaction_hash`][cfth]).
 
     [cfth]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_transaction_hash
     """  # noqa: E501

@@ -12,6 +12,7 @@ from ethereum.ethash import *
 from ethereum.fork_criteria import Unscheduled
 from ethereum.forks.bogota.transactions.frame_transaction import (
     FrameMode,
+    SigningData,
 )
 from ethereum.trace import EvmTracer
 from ethereum.utils.hexadecimal import hex_to_bytes256
@@ -48,6 +49,9 @@ Unscheduled
 # src/ethereum/forks/bogota/transactions/frame_transaction.py -
 # constructed while decoding transactions, never compared explicitly
 FrameMode.DEFAULT
+# read by the SSZ encoder, which walks the dataclass fields
+SigningData.object_root
+SigningData.domain
 
 # src/ethereum/ethash.py
 ethash.generate_dataset
@@ -84,8 +88,8 @@ TransactionLoad.json_to_max_fee_per_gas
 TransactionLoad.json_to_max_priority_fee_per_gas
 TransactionLoad.json_to_max_fee_per_blob_gas
 TransactionLoad.json_to_blob_versioned_hashes
-TransactionLoad.json_to_sender
-TransactionLoad.json_to_fees
+TransactionLoad.json_to_payload
+TransactionLoad.json_to_proofs
 TransactionLoad.json_to_frames
 TransactionLoad.json_to_signatures
 TransactionLoad.json_to_v

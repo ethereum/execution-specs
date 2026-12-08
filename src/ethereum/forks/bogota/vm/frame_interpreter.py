@@ -32,12 +32,15 @@ from ..state_tracker import (
 )
 from ..transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
+    BasicFrame,
     Frame,
     FrameFlag,
     FrameMode,
     FrameStatus,
+    ImplicitTargetFrame,
+    ProofFrame,
+    proof_frame_input,
     proves_claim,
-    resolve_claim,
     resolve_frame_target,
 )
 from . import (
@@ -247,7 +250,7 @@ def unroll_atomic_batch(
 def create_evm_from_frame(
     block_env: BlockEnvironment,
     tx_env: TransactionEnvironment,
-    frame: Frame,
+    frame: BasicFrame | ImplicitTargetFrame,
     resolved_target: Address,
     gas_meter: GasMeter,
     accessed_addresses: Set[Address],
@@ -322,7 +325,7 @@ def create_evm_from_frame(
 
 def proves_default_code_signature(
     tx_env: TransactionEnvironment,
-    frame: Frame,
+    frame: BasicFrame | ImplicitTargetFrame,
 ) -> bool:
     """
     Check whether the transaction proves the secp256k1 signature of a
@@ -351,7 +354,7 @@ def proves_default_code_signature(
 
 def execute_default_verify_code(
     tx_env: TransactionEnvironment,
-    frame: Frame,
+    frame: BasicFrame | ImplicitTargetFrame,
 ) -> FrameStatus:
     """
     Execute the protocol default code of a `VERIFY` frame whose
@@ -407,10 +410,11 @@ def verify_claim(
     frame_context = tx_env.frame_context
     assert frame_context is not None
     tx = frame_context.tx
-    verifier = resolve_frame_target(tx, frame)
+    assert isinstance(frame, ProofFrame)
+    verifier = frame.target
 
     gas_meter = GasMeter(
-        gas_left=ExecutionGas(Uint(frame.gas_limits.execution)),
+        gas_left=ExecutionGas(Uint(frame.limits.execution)),
         reservoir=None,
     )
     accessed_addresses: Set[Address] = set(PRE_COMPILED_CONTRACTS.keys())
@@ -426,7 +430,11 @@ def verify_claim(
     except ExceptionalHalt:
         return False
 
-    key, msg, proof = resolve_claim(frame, frame_context.signature_hash)
+    proof_input = proof_frame_input(
+        tx,
+        int(frame_context.current_frame_index),
+        frame_context.signature_hash,
+    )
 
     if verifier in PROTOCOL_VERIFIERS:
         protocol_verifier = PROTOCOL_VERIFIERS[verifier]
@@ -434,7 +442,7 @@ def verify_claim(
             charge_gas_from_meter(gas_meter, protocol_verifier.gas_cost)
         except ExceptionalHalt:
             return False
-        return protocol_verifier.verify(key + msg + proof)
+        return protocol_verifier.verify(proof_input)
 
     if verifier in PRE_COMPILED_CONTRACTS:
         return False
@@ -457,7 +465,7 @@ def verify_claim(
         caller=FRAME_ENTRY_POINT,
         current_target=verifier,
         value=U256(0),
-        call_data=key + msg + proof,
+        call_data=proof_input,
         should_transfer_value=False,
         is_static=True,
         disable_precompiles=False,
@@ -518,6 +526,8 @@ def execute_frame(
     keeps a payer warm for later frames — and a failed frame's
     accesses are discarded, so nothing it touched stays warm.
     """
+    # `verify_claim` evaluates proof frames instead.
+    assert not isinstance(frame, ProofFrame)
     frame_context = tx_env.frame_context
     assert frame_context is not None
     tx = frame_context.tx
@@ -528,8 +538,8 @@ def execute_frame(
     # state gas restores to here, and any edits it made to earlier
     # receipts are undone with it.
     entry_snapshot = copy_frame_context(tx_env)
-    state_budget = Uint(frame.gas_limits.state)
-    execution_budget = Uint(frame.gas_limits.execution)
+    state_budget = Uint(frame.limits.state)
+    execution_budget = Uint(frame.limits.execution)
 
     gas_meter = GasMeter(
         gas_left=ExecutionGas(execution_budget),
@@ -777,7 +787,7 @@ def process_frames(
             tx_env.origin = FRAME_ENTRY_POINT
 
         # Seed the frame's state gas pool from its declared budget.
-        frame_context.state_gas_left = StateGas(Uint(frame.gas_limits.state))
+        frame_context.state_gas_left = StateGas(Uint(frame.limits.state))
 
         if frame.mode == FrameMode.PROOF:
             if not verify_claim(block_env, tx_env, frame):
@@ -790,7 +800,7 @@ def process_frames(
                 FrameReceipt(
                     status=FrameStatus.SUCCESS,
                     gas_used=GasUsed(
-                        execution=Uint(frame.gas_limits.execution),
+                        execution=Uint(frame.limits.execution),
                         state=Uint(0),
                     ),
                     logs=(),
@@ -836,11 +846,9 @@ def process_frames(
         tx.frames, frame_context.frame_receipts, strict=True
     ):
         unused_execution_gas += (
-            Uint(frame.gas_limits.execution) - receipt.gas_used.execution
+            Uint(frame.limits.execution) - receipt.gas_used.execution
         )
-        unused_state_gas += (
-            Uint(frame.gas_limits.state) - receipt.gas_used.state
-        )
+        unused_state_gas += Uint(frame.limits.state) - receipt.gas_used.state
         state_gas_used += receipt.gas_used.state
 
     return TransactionOutput(

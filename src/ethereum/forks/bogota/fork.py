@@ -78,6 +78,7 @@ from .transactions import (
     get_transaction_hash,
     has_access_list,
     recover_sender,
+    transaction_trie_value,
     validate_transaction,
 )
 from .transactions.frame_transaction import FrameTransaction
@@ -1055,7 +1056,7 @@ def process_transaction(
     trie_set(
         block_output.transactions_trie,
         rlp.encode(index),
-        encode_transaction(tx),
+        transaction_trie_value(tx),
     )
 
     tx_chain_id = chain_id(tx)
