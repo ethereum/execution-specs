@@ -278,8 +278,8 @@ STATIC_CONSTRAINT_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        "proof_frame_in_sender_mode",
-        id="proof_frame_in_sender_mode",
+        "proof_frame_in_default_mode",
+        id="proof_frame_in_default_mode",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
@@ -316,7 +316,7 @@ as an exception test.
 
 
 def static_constraint_tx(
-    pre: Alloc, case: str
+    pre: Alloc, fork: Fork, case: str
 ) -> Tuple[EOA, Address, Transaction]:
     """
     Return the sender, the body frame's target and the transaction of a
@@ -333,8 +333,7 @@ def static_constraint_tx(
     frames: List[Frame]
     sender_proof = Frame.proof(sender)
     # The sender's proof is signed with the transaction, so a case that
-    # sets the proofs itself carries its placeholder: the case is
-    # invalid before any proof is verified.
+    # sets the proofs itself starts from its placeholder, signed below.
     signed_later = sender_proof.proof_bytes
     assert signed_later is not None
     proofs: List[bytes] | None = None
@@ -380,10 +379,10 @@ def static_constraint_tx(
                 state_gas_limit=0,
             )
             proofs = [signed_later, proof_bytes]
-        case "proof_frame_in_sender_mode":
+        case "proof_frame_in_default_mode":
             # The frame keeps its claim, so it is a `ProofFrame`, and the
             # transaction carries a proof for the `PROOF` frames alone.
-            proof.mode = HexNumber(Spec.MODE_SENDER)
+            proof.mode = HexNumber(Spec.MODE_DEFAULT)
             proofs = [signed_later]
         case "proof_shorter_than_length":
             proofs = [signed_later, proof_bytes[:-1]]
@@ -418,6 +417,10 @@ def static_constraint_tx(
         error=error,
         proofs=proofs,
     )
+    if proofs is not None:
+        assert proofs[0] == signed_later
+        tx = tx.resolve_frames(fork)
+        tx.proofs = [sender.sign_message(tx.signature_hash), *proofs[1:]]
     return sender, target, tx
 
 
@@ -432,7 +435,7 @@ def test_proof_frame_static_constraints(
     Check each static constraint on proof frames, with a valid
     counterpart where one exists.
     """
-    sender, target, tx = static_constraint_tx(pre, case)
+    sender, target, tx = static_constraint_tx(pre, fork, case)
     if tx.error is None:
         expect_outcome(state_test, pre, fork, sender, target, tx, True)
         return
@@ -458,7 +461,7 @@ def test_proof_frame_static_constraints_transaction(
     Assert the static constraints of `test_proof_frame_static_constraints`
     on the transaction itself rather than on a block containing it.
     """
-    _, _, tx = static_constraint_tx(pre, case)
+    _, _, tx = static_constraint_tx(pre, fork, case)
     transaction_test(pre=pre, tx=tx.resolve_frames(fork))
 
 
@@ -2140,8 +2143,8 @@ def test_frameparam_of_proof_frames(
 ) -> None:
     """
     Read a proof frame's fields with `FRAMEPARAM`, for a contract
-    verifier and a protocol verifier: its full data length, its mode and
-    flags, its success, and its full budget as gas used.
+    verifier and a protocol verifier: its full data length, its mode,
+    flags and value, its success, and its full budget as gas used.
     """
     sender = pre.fund_eoa()
     verifier = accepting_verifier(pre)
@@ -2150,9 +2153,8 @@ def test_frameparam_of_proof_frames(
         Spec.FRAMEPARAM_RESOLVED_TARGET: verifier,
         Spec.FRAMEPARAM_EXECUTION_GAS_LIMIT: 50_000,
         Spec.FRAMEPARAM_MODE: int(Spec.MODE_PROOF),
-        # A proof frame sets no flags, so the slot is pre-set to a
-        # sentinel that only the read clears.
         Spec.FRAMEPARAM_FLAGS: 0,
+        Spec.FRAMEPARAM_VALUE: 0,
         Spec.FRAMEPARAM_DATA_LENGTH: 74,
         Spec.FRAMEPARAM_STATUS: int(Spec.STATUS_SUCCESS),
         Spec.FRAMEPARAM_STATE_GAS_LIMIT: 0,
@@ -2177,8 +2179,11 @@ def test_frameparam_of_proof_frames(
         code += Op.SSTORE(param, Op.FRAMEPARAM(1, param))
     for param in sender_proof_params:
         code += Op.SSTORE(sender_proof_slots + param, Op.FRAMEPARAM(0, param))
+    # A slot that should read zero is pre-set to a sentinel only the read
+    # clears.
     recorder = pre.deploy_contract(
-        code=code + Op.STOP, storage={Spec.FRAMEPARAM_FLAGS: 0xFF}
+        code=code + Op.STOP,
+        storage={param: 0xFF for param, value in params.items() if value == 0},
     )
     tx = Transaction(
         sender=sender,
