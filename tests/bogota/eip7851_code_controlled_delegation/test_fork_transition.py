@@ -64,10 +64,13 @@ def test_instruction_runs_from_the_fork_block(
         ],
         post={
             before: Account(
-                code=DelegationDesignation.ECDSA_ENABLED + wallet, storage={}
+                code=DelegationDesignation.ECDSA_ENABLED.designate(wallet),
+                storage={},
             ),
             after: Account(
-                code=DelegationDesignation.ECDSA_DISABLED + new_delegate,
+                code=DelegationDesignation.ECDSA_DISABLED.designate(
+                    new_delegate
+                ),
                 storage={1: 1},
             ),
         },

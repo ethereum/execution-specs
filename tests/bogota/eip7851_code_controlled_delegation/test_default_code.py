@@ -179,7 +179,7 @@ def test_sets_the_first_delegation(
         tx=transaction(account, fork, frames),
         post={
             account: Account(
-                code=DelegationDesignation.ECDSA_DISABLED + wallet,
+                code=DelegationDesignation.ECDSA_DISABLED.designate(wallet),
                 storage={1: 1},
             ),
         },
@@ -341,7 +341,7 @@ def test_an_account_with_code_runs_its_code(
         tx=tx,
         post={
             account: Account(
-                code=DelegationDesignation.ECDSA_ENABLED + wallet,
+                code=DelegationDesignation.ECDSA_ENABLED.designate(wallet),
                 storage={1: 1},
             ),
         },
@@ -354,8 +354,6 @@ def test_an_account_with_code_runs_its_code(
         "zero_address",
         "no_account",
         "key_only_account",
-        "delegated_account",
-        "disabled_account",
         "the_account_itself",
         "created_in_an_earlier_frame",
     ],
@@ -367,7 +365,6 @@ def test_halts_for_a_delegate_the_instruction_refuses(
     Halt, consuming the frame's execution budget and no state gas, for
     every delegate `SETSELFDELEGATE` refuses, and skip the next frame.
     """
-    wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa()
     earlier: List[Frame] = []
     post: Dict[Address, Account] = {}
@@ -377,13 +374,6 @@ def test_halts_for_a_delegate_the_instruction_refuses(
         argument = pre.fund_eoa(amount=0)
     elif delegate == "key_only_account":
         argument = pre.fund_eoa()
-    elif delegate == "delegated_account":
-        argument = pre.fund_eoa(delegation=wallet)
-    elif delegate == "disabled_account":
-        argument = pre.fund_eoa(
-            delegation=wallet,
-            delegation_designation=DelegationDesignation.ECDSA_DISABLED,
-        )
     elif delegate == "the_account_itself":
         argument = account
     elif delegate == "created_in_an_earlier_frame":
@@ -413,6 +403,21 @@ def test_halts_for_a_delegate_the_instruction_refuses(
     post[account] = unchanged()
     frames = [*earlier, *halting_frames(fork, argument)]
     state_test(pre=pre, tx=transaction(account, fork, frames), post=post)
+
+
+@pytest.mark.with_all_delegation_designations
+def test_halts_for_a_delegate_with_a_delegation(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork
+) -> None:
+    """Halt for a delegate that holds a delegation of its own."""
+    wallet = pre.deploy_contract(code=WALLET)
+    account = pre.fund_eoa()
+    frames = halting_frames(fork, pre.fund_eoa(delegation=wallet))
+    state_test(
+        pre=pre,
+        tx=transaction(account, fork, frames),
+        post={account: unchanged()},
+    )
 
 
 @pytest.mark.with_all_precompiles
@@ -482,7 +487,7 @@ def test_halts_below_its_cost(
         raise ValueError(budget)
     follower = wallet_frame(fork)
     after = Account(
-        code=DelegationDesignation.ECDSA_DISABLED + wallet,
+        code=DelegationDesignation.ECDSA_DISABLED.designate(wallet),
         storage={1: 1},
         nonce=1,
     )
@@ -597,7 +602,7 @@ def test_pays_for_an_account_that_does_not_exist_yet(
         tx=tx,
         post={
             account: Account(
-                code=DelegationDesignation.ECDSA_DISABLED + wallet,
+                code=DelegationDesignation.ECDSA_DISABLED.designate(wallet),
                 nonce=int(tx.nonce) + 1,
             ),
         },
@@ -623,7 +628,8 @@ def test_value_is_checked_before_the_operation(
             wallet_frame(fork),
         ]
         after = Account(
-            code=DelegationDesignation.ECDSA_DISABLED + wallet, storage={1: 1}
+            code=DelegationDesignation.ECDSA_DISABLED.designate(wallet),
+            storage={1: 1},
         )
     elif value == "the_whole_balance":
         frames = [
@@ -716,7 +722,9 @@ def test_block_access_list_holds_the_delegate_once_it_is_charged(
         code_changes.append(
             BalCodeChange(
                 block_access_index=1,
-                new_code=DelegationDesignation.ECDSA_DISABLED + delegate,
+                new_code=DelegationDesignation.ECDSA_DISABLED.designate(
+                    delegate
+                ),
             )
         )
     expectations: Dict[Address, BalAccountExpectation | None] = {
