@@ -28,3 +28,9 @@ class Spec:
     ECRECOVER = Address(0x01)
     DELEGATION_MARKER = bytes.fromhex("ef0100")
     DELEGATED_CODE_LENGTH = 23
+
+    # `keccak256(b"EIP-8151 vouch")`, written out as the EIP gives it so
+    # that the tests do not derive it the way the spec does.
+    VOUCH_PREFIX = bytes.fromhex(
+        "0a49df071b52ad385cf3b868cfb9a22dcb15cf05316eb181a1c94a3b7ef68e19"
+    )
