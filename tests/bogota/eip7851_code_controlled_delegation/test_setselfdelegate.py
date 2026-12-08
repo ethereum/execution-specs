@@ -25,6 +25,7 @@ from execution_testing import (
     Frame,
     FrameFlag,
     Hash,
+    Header,
     Op,
     RecipientType,
     StateTestFiller,
@@ -717,8 +718,9 @@ def test_gas_cost(
     """
     Charge the instruction's fixed cost, as regular gas only, on every
     execution of it: the measurement and the receipt hold with and
-    without a state gas reservoir. Slot 2 shows the shape was reached
-    where the final code does not.
+    without a state gas reservoir, and the block's gas used is the
+    state gas of the storage writes alone. Slot 2 shows the shape was
+    reached where the final code does not.
     """
     measured: Bytecode = CodeGasMeasure(
         code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)),
@@ -762,6 +764,10 @@ def test_gas_cost(
         + measured.gas_cost(fork)
     )
     expected_receipt = TransactionReceipt(gas_used=gas_used)
+    # The header takes the larger of the block's regular and state gas.
+    # State gas is the larger here, with room for the earlier disable.
+    state_gas = measured.state_cost(fork)
+    assert state_gas > 2 * (gas_used - state_gas)
     if gas == "no_reservoir":
         # Any state gas spills into the gas the measurement reads.
         tx = Transaction(
@@ -772,15 +778,13 @@ def test_gas_cost(
             expected_receipt=expected_receipt,
         )
     elif gas == "state_gas_reservoir":
-        # A reservoir that outlasts the storage writes: a cost charged
-        # as state gas is drawn from it and not measured.
-        reservoir = measured.state_cost(fork)
-        assert reservoir > 0
+        # A reservoir for the storage writes: a cost charged as state
+        # gas is drawn from it and not measured.
         tx = Transaction(
             sender=relayer,
             to=account,
             data=data,
-            state_gas_reservoir=reservoir,
+            state_gas_reservoir=state_gas,
             expected_receipt=expected_receipt,
         )
     else:
@@ -792,7 +796,7 @@ def test_gas_cost(
         code = Spec.ECDSA_DISABLED + argument
     blockchain_test(
         pre=pre,
-        blocks=[Block(txs=txs)],
+        blocks=[Block(txs=txs, header_verify=Header(gas_used=state_gas))],
         post={
             account: Account(
                 code=code,
