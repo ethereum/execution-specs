@@ -78,6 +78,18 @@ Exact length, in bytes, of an expiry verifier frame's data: an unsigned
 big-endian expiry timestamp.
 """
 
+SET_DELEGATE_SELECTOR: Final[bytes] = bytes.fromhex("ca5eb5e1")
+"""
+Selector of `setDelegate(address)`, which leads the data of a frame that
+runs the set-delegate operation of the protocol default code.
+"""
+
+SET_DELEGATE_DATA_LENGTH: Final[int] = 36
+"""
+Exact length, in bytes, of a set-delegate frame's data: the selector
+followed by the delegate's address, left-padded to 32 bytes.
+"""
+
 PROOF_CLAIM_LENGTH: Final[int] = 64
 """
 Length, in bytes, of the claim leading a [`PROOF`][p] frame's data: the
