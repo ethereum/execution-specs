@@ -1626,6 +1626,9 @@ def test_pure_context_staticcall(
         case "identity":
             address = Address(0x04)
         case "ecrecover":
+            # The call passes no input, so `ecrecover` itself would
+            # return before it reads any account: only a halt of the
+            # instruction rejects this case.
             address = Address(0x01)
         case "p256verify":
             address = Address(0x100)
@@ -1648,6 +1651,39 @@ def test_pure_context_staticcall(
         case _:
             raise ValueError(callee)
     code = Op.POP(Op.STATICCALL(gas=50_000, address=address)) + Op.STOP
+    verifier = accepting_verifier(pre, code)
+    tx = proving_tx(
+        sender,
+        target,
+        [contract_proof(verifier)],
+        error=None if valid else INVALID_EXECUTION,
+    )
+    expect_outcome(state_test, pre, fork, sender, target, tx, valid)
+
+
+@pytest.mark.with_all_precompiles(
+    marks=lambda precompile: (
+        [pytest.mark.exception_test]
+        if precompile == EcrecoverSpec.ECRECOVER
+        else []
+    )
+)
+def test_pure_context_staticcall_to_each_precompile(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    precompile: Address,
+) -> None:
+    """
+    Admit a `STATICCALL` from a contract verifier to every active
+    precompile but `ecrecover`, the only one that reads state. The call
+    passes no input and the verifier ignores its result, so the claim
+    fails only when the instruction itself halts.
+    """
+    sender = pre.fund_eoa()
+    target = body_target(pre)
+    valid = precompile != EcrecoverSpec.ECRECOVER
+    code = Op.POP(Op.STATICCALL(gas=50_000, address=precompile)) + Op.STOP
     verifier = accepting_verifier(pre, code)
     tx = proving_tx(
         sender,
