@@ -248,7 +248,7 @@ class TransactionLoad:
                 # bit, an overflowing gas limit. Such a transaction
                 # never decodes, so reject it instead of crashing.
                 raise UnsupportedTxError(
-                    None, f"invalid frame field: {e}"
+                    None, f"invalid frame field: {e!r}"
                 ) from e
             except (AttributeError, KeyError, TypeError) as e:
                 # A field missing from the JSON or of the wrong JSON
