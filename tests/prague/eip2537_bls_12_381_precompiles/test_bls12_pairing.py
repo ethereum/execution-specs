@@ -125,6 +125,20 @@ pytestmark = [
             None,
             id="partial_sign_cancellation",
         ),
+        pytest.param(  # e(P, Q)^9 · e(P, −Q)^9 == 1 (18 pairs)
+            (Spec.G1 + Spec.G2) * 9 + (Spec.G1 + (-Spec.G2)) * 9,
+            Spec.PAIRING_TRUE,
+            None,
+            id="many_pairs_cancellation",
+        ),
+        pytest.param(  # e(P, Q)^9 · e(P, −Q)^8 · e(inf, −Q) == e(P, Q)
+            (Spec.G1 + Spec.G2) * 9
+            + (Spec.G1 + (-Spec.G2)) * 8
+            + (Spec.INF_G1 + (-Spec.G2)),
+            Spec.PAIRING_FALSE,
+            None,
+            id="many_pairs_cancellation_last_g1_inf",
+        ),
     ],
 )
 @pytest.mark.eels_base_coverage
