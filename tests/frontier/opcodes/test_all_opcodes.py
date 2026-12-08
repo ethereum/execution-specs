@@ -69,6 +69,10 @@ FRAME_TRANSACTION_OPCODES = [
     Op.HASCLAIM,
 ]
 
+# EIP-7851's SETSELFDELEGATE is valid from Bogota, but halts unless the
+# account running it holds a delegation indicator.
+DELEGATED_ACCOUNT_OPCODES = [Op.SETSELFDELEGATE]
+
 
 @pytest.mark.ported_from(
     [
@@ -134,6 +138,7 @@ def test_all_opcodes(
                         0
                         if opcode == Op.REVERT
                         or opcode in FRAME_TRANSACTION_OPCODES
+                        or opcode in DELEGATED_ACCOUNT_OPCODES
                         else 1
                     )
                     for opcode in fork.valid_opcodes()
@@ -239,6 +244,7 @@ def fork_opcodes_with_non_increasing_stack(
                 Op.BLOCKHASH,  # Incompatible with state_test
                 Op.SELFDESTRUCT,  # selfdestructs the contract in old forks
                 *FRAME_TRANSACTION_OPCODES,  # Halt under a legacy transaction
+                *DELEGATED_ACCOUNT_OPCODES,  # Halt in a contract
             ]:
                 yield opcode
 
@@ -313,6 +319,9 @@ def constant_gas_opcodes(fork: Fork) -> Generator[ParameterSet, None, None]:
             continue
         # The frame transaction opcodes halt under a legacy transaction.
         if opcode in FRAME_TRANSACTION_OPCODES:
+            continue
+        # Halts in a contract; EIP-7851's tests measure its gas.
+        if opcode in DELEGATED_ACCOUNT_OPCODES:
             continue
         yield pytest.param(
             opcode,
