@@ -32,7 +32,7 @@ REFERENCE_SPEC_VERSION = ref_spec_8141.version
 pytestmark = pytest.mark.valid_from("Bogota")
 
 HASH_VECTORS = load_transaction_hash_vectors()
-"""The EIP's transaction hash vectors, by name."""
+"""The transaction hash vectors, by name."""
 
 VECTOR_VERIFIER = Address(0x2222222222222222222222222222222222222222)
 """Verifier the proof frames of the vectors name."""

@@ -110,7 +110,7 @@ def test_verifier_call_fails(
     """
     Call a protocol verifier from a contract: the call fails, returning
     nothing and leaving its output buffer untouched, and the caller
-    carries on. It fails alike with the data of a valid proof frame, of
+    carries on. It fails alike with the input of a valid proof frame, of
     an invalid one, and with no data, under every call instruction.
     """
     if call_input == "accepted_proof":
@@ -558,7 +558,7 @@ def test_transaction_to_verifier(
 ) -> None:
     """
     Send a transaction of every other type to a protocol verifier, with
-    the data of a valid proof frame: its message call halts, so the
+    the input of a valid proof frame: its message call halts, so the
     transaction is included, fails, consumes its whole gas limit and
     moves no value.
     """

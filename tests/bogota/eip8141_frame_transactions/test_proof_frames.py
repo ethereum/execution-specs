@@ -283,6 +283,11 @@ STATIC_CONSTRAINT_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
+        "implicit_target_frame_in_proof_mode",
+        id="implicit_target_frame_in_proof_mode",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
         "proof_shorter_than_length",
         id="proof_shorter_than_length",
         marks=pytest.mark.exception_test,
@@ -367,6 +372,14 @@ def static_constraint_tx(
                 state_gas_limit=0,
             )
             proofs = [signed_later, proof_bytes]
+        case "implicit_target_frame_in_proof_mode":
+            # Without a target the frame is an `ImplicitTargetFrame`.
+            proof = Frame(
+                mode=Spec.MODE_PROOF,
+                gas_limit=proof.gas_limit,
+                state_gas_limit=0,
+            )
+            proofs = [signed_later, proof_bytes]
         case "proof_frame_in_sender_mode":
             # The frame keeps its claim, so it is a `ProofFrame`, and the
             # transaction carries a proof for the `PROOF` frames alone.
@@ -386,7 +399,7 @@ def static_constraint_tx(
             error = None
         case "zero_key":
             assert proof.claim is not None
-            proof.claim = proof.claim.model_copy(update={"key": Hash(0)})
+            proof.claim = proof.claim.copy(key=Hash(0))
         case "reserved_flag":
             proof.flags = HexNumber(Spec.RESERVED_FLAG)
         case _:
@@ -403,7 +416,7 @@ def static_constraint_tx(
         sender=sender,
         frames=frames,
         error=error,
-        **({} if proofs is None else {"proofs": proofs}),
+        proofs=proofs,
     )
     return sender, target, tx
 
@@ -477,9 +490,7 @@ def test_leading_proof_frames(
 def with_claim_and_proof(frame: Frame, claim: bytes, proof: bytes) -> Frame:
     """Return the proof frame `frame` proving `claim` with `proof`."""
     assert frame.claim is not None
-    frame.claim = frame.claim.model_copy(
-        update={"key": Hash(claim[:32]), "msg": Hash(claim[32:])}
-    )
+    frame.claim = frame.claim.copy(key=claim[:32], msg=claim[32:])
     frame.proof_bytes = Bytes(proof)
     return frame
 
@@ -1101,9 +1112,9 @@ def test_sender_as_verifier(
 ) -> None:
     """
     Name the sender as a proof frame's verifier: its code runs in the
-    pure context, its entry access
-    is charged as cold although the sender is warm in every other frame,
-    and `HASCLAIM` finds the claim under the sender as its verifier.
+    pure context, its entry access is charged as cold although the
+    sender is warm in every other frame, and `HASCLAIM` finds the claim
+    under the sender as its verifier.
     """
     verifier_path = (
         Op.JUMPI(Op.ADD(Op.PC, 0), Op.CALLDATASIZE) + Op.JUMPDEST + Op.STOP
@@ -1497,7 +1508,7 @@ def pure_context_verifier_code(op: Opcode) -> Bytecode:
     if op in PURE_CONTEXT_ADMITTED_OP_CODE:
         return PURE_CONTEXT_ADMITTED_OP_CODE[op]
     # Read the `VERIFY` frame of `proving_tx`, frame 2, whose data other
-    # frames may read: a proof frame's data halts every reader.
+    # frames may read: reading a proof frame halts every reader.
     if op == Op.FRAMEDATALOAD:
         return Op.POP(Op.FRAMEDATALOAD(offset=0, frame_index=2)) + Op.STOP
     if op == Op.FRAMEDATACOPY:
@@ -1743,7 +1754,7 @@ def test_sig_hash_elides_proofs(
         )
 
     tx = build(proof_bytes).resolve_frames(fork)
-    other = build(bytes(b ^ 0x5A for b in proof_bytes))
+    other = build(bytes(b ^ 0x5A for b in proof_bytes)).resolve_frames(fork)
     sig_hash = tx.signature_hash
     other_sig_hash = other.signature_hash
     assert sig_hash == other_sig_hash
@@ -1884,8 +1895,8 @@ def test_default_code_claim(
                 msg=None,
             )
             assert proof.claim is not None
-            proof.claim = proof.claim.model_copy(
-                update={"key": Hash(bytes(sender), left_padding=True)}
+            proof.claim = proof.claim.copy(
+                key=Hash(bytes(sender), left_padding=True)
             )
             proofs = [proof]
         case _:
@@ -2218,8 +2229,8 @@ def test_verify_frame_cannot_read_proof(
     read: str,
 ) -> None:
     """
-    Halt a `VERIFY` frame reading a proof frame's data, even with a
-    zero-length copy, invalidating the transaction: only its verifier
+    Halt a `VERIFY` frame reading a proof frame, which has no data, even
+    with a zero-length copy, invalidating the transaction: only its verifier
     receives the proof. The account approves when a read returns the
     encoded data, so a read that does not halt validates the transaction.
     """
@@ -2354,8 +2365,8 @@ def test_non_verify_frame_cannot_read_proof(
     opcode: str,
 ) -> None:
     """
-    Halt a non-`VERIFY` frame reading a proof frame's data, even with a
-    zero-length copy; the frame fails alone, forfeiting its budget.
+    Halt a non-`VERIFY` frame reading a proof frame, which has no data,
+    even with a zero-length copy; the frame fails alone, forfeiting its budget.
     """
     sender = pre.fund_eoa()
     match opcode:
@@ -2402,7 +2413,8 @@ def test_non_verify_frame_cannot_read_proof_in_nested_call(
 ) -> None:
     """
     Halt a contract that a non-`VERIFY` frame calls when it reads a
-    proof frame's data: the call fails alone and the frame carries on.
+    proof frame, which has no data: the call fails alone and the frame
+    carries on.
     """
     sender = pre.fund_eoa()
     reader = pre.deploy_contract(

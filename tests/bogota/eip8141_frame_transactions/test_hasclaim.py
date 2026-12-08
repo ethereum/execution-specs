@@ -59,7 +59,7 @@ SIG_HASH = Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
 
 
 def contract_claim(
-    verifier: Address | None,
+    verifier: Address,
     key: Hash = KEY,
     msg: Hash | None = DIGEST,
     proof: bytes = b"",

@@ -193,13 +193,14 @@ TRANSACTION_HASH_VECTORS_PATH = (
     Path(__file__).parent / "transaction_hash_vectors.json"
 )
 """
-The EIP's transaction hash vectors: a copy of its
-`assets/eip-8141/transaction-hash-vectors.json`.
+The EIP's transaction hash vectors, `assets/eip-8141/
+transaction-hash-vectors.json`, with every root computed with SHA-256 in
+place of the EIP's Keccak-256; the transactions are the EIP's.
 """
 
 
 def load_transaction_hash_vectors() -> Dict[str, TransactionHashVector]:
-    """Return the EIP's transaction hash vectors, by name."""
+    """Return the transaction hash vectors, by name."""
     vectors = TypeAdapter(List[TransactionHashVector]).validate_json(
         TRANSACTION_HASH_VECTORS_PATH.read_text()
     )
