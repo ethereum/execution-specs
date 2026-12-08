@@ -61,8 +61,10 @@ P256_CONTRACT_VERIFIER_CODE = (
 """
 A contract verifier of P-256 signatures: it accepts the proof
 `r || s || qx || qy` when the `P256VERIFY` precompile confirms it over
-`msg` and the public key hashes to `key`, within the pure context. No
-protocol verifier checks P-256 signatures.
+`msg` and the public key hashes to `key`, within the pure context. It
+cannot check a secp256k1 signature the same way: `ecrecover` reads the
+recovered account's code under EIP-8151, so the pure context halts a
+call to it. No protocol verifier checks P-256 signatures.
 """
 
 LEANSPHINCS_KEY = LeanSphincsKey(b"\x11" * 32)

@@ -73,7 +73,10 @@ from ..gas import (
     withhold_create_gas,
 )
 from ..memory import memory_read_bytes, memory_write
-from ..precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
+from ..precompiled_contracts.mapping import (
+    PRE_COMPILED_CONTRACTS,
+    STATE_READING_PRE_COMPILED_CONTRACTS,
+)
 from ..stack import pop, push
 
 
@@ -936,9 +939,13 @@ def staticcall(evm: Evm) -> None:
     memory_output_start_position = pop(evm.stack)
     memory_output_size = pop(evm.stack)
 
-    # A verifier in the pure context may call nothing but a precompile.
-    if to not in PRE_COMPILED_CONTRACTS and is_pure_context(evm.tx_env):
-        raise InvalidInPureContext("call to a non-precompile")
+    # A verifier in the pure context may call nothing but a precompile,
+    # and no precompile that reads state.
+    if is_pure_context(evm.tx_env):
+        if to not in PRE_COMPILED_CONTRACTS:
+            raise InvalidInPureContext("call to a non-precompile")
+        if to in STATE_READING_PRE_COMPILED_CONTRACTS:
+            raise InvalidInPureContext("call to a state-reading precompile")
 
     # GAS (STATE-INDEPENDENT)
     # Price what is computable without touching state, and check it is

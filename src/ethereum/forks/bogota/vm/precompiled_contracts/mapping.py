@@ -11,7 +11,7 @@ Introduction
 Mapping of precompiled contracts to their implementations.
 """
 
-from typing import Callable, Dict
+from typing import Callable, Dict, FrozenSet
 
 from ethereum.state import Address
 
@@ -76,3 +76,16 @@ PRE_COMPILED_CONTRACTS: Dict[Address, Callable] = {
     BLS12_MAP_FP2_TO_G2_ADDRESS: bls12_map_fp2_to_g2,
     P256VERIFY_ADDRESS: p256verify,
 }
+
+STATE_READING_PRE_COMPILED_CONTRACTS: FrozenSet[Address] = frozenset(
+    {ECRECOVER_ADDRESS}
+)
+"""
+Precompiled contracts whose result depends on the state, and not on
+their input alone.
+
+`ECRECOVER` reads the code of the account it recovers. The pure context
+of a [`PROOF`][p] frame's verifier admits a call to none of them.
+
+[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+"""  # noqa: E501
