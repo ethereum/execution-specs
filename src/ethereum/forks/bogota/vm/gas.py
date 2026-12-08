@@ -87,6 +87,7 @@ class GasCosts:
     # Call
     CALL_STIPEND: Final[ExecutionGas] = ExecutionGas(Uint(2300))
     ACCOUNT_WRITE: Final[ExecutionGas] = ExecutionGas(Uint(9000))
+    OPCODE_SETSELFDELEGATE: Final[ExecutionGas] = ExecutionGas(Uint(9500))
     CALL_VALUE: Final[ExecutionGas] = ACCOUNT_WRITE + CALL_STIPEND
 
     # Contract Creation
