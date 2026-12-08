@@ -739,7 +739,8 @@ def test_gas_cost(
     txs = []
     if shape == "already_disabled":
         # Only the wallet the account is disabled to writes slot 2.
-        disabled_to = pre.deploy_contract(code=Op.SSTORE(2, 1) + measured)
+        measured = Op.SSTORE(2, 1) + measured
+        disabled_to = pre.deploy_contract(code=measured)
         reached = 1
         txs.append(disable_ecdsa(relayer, account, disabled_to))
     argument = bytes(new_delegate)
@@ -755,12 +756,14 @@ def test_gas_cost(
         )
     elif gas == "state_gas_reservoir":
         # A reservoir that outlasts the storage writes: a cost charged
-        # as state gas is drawn from it and not measured.
+        # as state gas, by either instruction, is drawn from it and not
+        # measured.
         tx = Transaction(
             sender=relayer,
             to=account,
             data=data,
-            state_gas_reservoir=1_000_000,
+            state_gas_reservoir=measured.state_cost(fork)
+            + 2 * fork.gas_costs().OPCODE_SETSELFDELEGATE,
         )
     else:
         raise ValueError(gas)
@@ -1410,6 +1413,7 @@ def test_a_transaction_to_a_precompile_delegate_runs_no_code(
 def test_a_delegation_is_followed_once(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
+    fork: Fork,
     call_opcode: Op,
     delegate: str,
 ) -> None:
@@ -1447,12 +1451,27 @@ def test_a_delegation_is_followed_once(
     else:
         txs.append(disable_ecdsa(relayer, account, target))
         post[account] = Account(code=Spec.ECDSA_DISABLED + target, storage={})
+    # Not all the gas: a halt burns what the call was given.
+    given = 100_000
+    measured = call_opcode(
+        gas=given,
+        address=account,
+        address_warm=False,
+        delegated_address=True,
+        delegated_address_warm=delegate == "itself",
+    )
     storage = Storage()
     caller = pre.deploy_contract(
-        code=Op.SSTORE(
+        code=CodeGasMeasure(
+            code=measured,
+            extra_stack_items=1,
+            sstore_key=storage.store_next(
+                measured.gas_cost(fork) + given, "gas the call costs"
+            ),
+        )
+        + Op.SSTORE(
             storage.store_next(0, "call fails"),
-            # Not all the gas: a halt burns what the call was given.
-            call_opcode(gas=100_000, address=account),
+            call_opcode(gas=given, address=account),
         )
         + Op.SSTORE(storage.store_next(1, "reached"), 1)
     )
@@ -1463,8 +1482,8 @@ def test_a_delegation_is_followed_once(
         Transaction(
             sender=relayer,
             to=account,
-            gas_limit=100_000,
-            expected_receipt=TransactionReceipt(gas_used=100_000),
+            gas_limit=given,
+            expected_receipt=TransactionReceipt(gas_used=given),
         )
     )
     blockchain_test(pre=pre, blocks=[Block(txs=txs)], post=post)
