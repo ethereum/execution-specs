@@ -455,8 +455,8 @@ def test_protocol_verifier_addresses() -> None:
 
 def test_setselfdelegate_starts_at_the_transition() -> None:
     """
-    `SETSELFDELEGATE` is valid and costs the EIP-7851 9,500 gas only once
-    EIP-7851 is enabled.
+    `SETSELFDELEGATE` is valid, and costs the EIP-7851 9,500 gas plus the
+    delegate's account access, only once EIP-7851 is enabled.
     """
     fork = AmsterdamToBogotaAtTime15k
     before = fork.fork_at(timestamp=14_999)
@@ -467,7 +467,15 @@ def test_setselfdelegate_starts_at_the_transition() -> None:
     assert Opcodes.SETSELFDELEGATE in after.valid_opcodes()
     assert before.gas_costs().OPCODE_SETSELFDELEGATE == 0
     assert after.gas_costs().OPCODE_SETSELFDELEGATE == 9_500
-    assert Opcodes.SETSELFDELEGATE.gas_cost(after) == 9_500
+    costs = after.gas_costs()
+    assert (
+        Opcodes.SETSELFDELEGATE.gas_cost(after)
+        == 9_500 + costs.COLD_ACCOUNT_ACCESS
+    )
+    assert (
+        Opcodes.SETSELFDELEGATE(address_warm=True).gas_cost(after)
+        == 9_500 + costs.WARM_ACCESS
+    )
 
 
 @pytest.mark.parametrize("fork", sorted(ALL_FORKS, key=str), ids=str)
