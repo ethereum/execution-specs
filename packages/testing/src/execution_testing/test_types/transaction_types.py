@@ -1958,6 +1958,17 @@ class Transaction(
             return super().rlp_size()
         return len(self.rlp())
 
+    def trie_value(self) -> Bytes:
+        """
+        Return the transaction's value in the transactions trie: its
+        encoding, or for an EIP-8141 frame transaction its type and its
+        root.
+        """
+        if self.frames is None:
+            return self.rlp()
+        self.sign()
+        return Bytes(self.get_rlp_prefix() + self.to_ssz().hash_tree_root())
+
     @cached_property
     def hash(self) -> Hash:
         """

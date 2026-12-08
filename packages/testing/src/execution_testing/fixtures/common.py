@@ -1,16 +1,13 @@
 """Common types used to define multiple fixture types."""
 
-from typing import Any, ClassVar, Dict, List, Self, Sequence
+from typing import Any, ClassVar, Dict, List
 
-import ethereum_rlp as eth_rlp
-from ethereum_types.numeric import Uint
 from pydantic import (
     AliasChoices,
     Field,
     computed_field,
     model_validator,
 )
-from trie import HexaryTrie
 
 from execution_testing.base_types import (
     BlobSchedule,
@@ -246,14 +243,6 @@ class FixtureTransactionReceipt(CamelModel, RLPSerializable):
         if self.payer is None:
             return self.rlp()
         return Bytes(self.get_rlp_prefix() + self.to_ssz().hash_tree_root())
-
-    @classmethod
-    def list_root(cls, element_list: Sequence[Self]) -> bytes:
-        """Return the root of the receipts trie holding the receipts."""
-        trie = HexaryTrie(db={})
-        for i, receipt in enumerate(element_list):
-            trie.set(eth_rlp.encode(Uint(i)), receipt.trie_value())
-        return trie.root_hash
 
     def get_rlp_prefix(self) -> bytes:
         """

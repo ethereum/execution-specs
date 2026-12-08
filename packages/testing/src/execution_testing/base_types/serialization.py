@@ -239,15 +239,16 @@ class RLPSerializable:
             self.to_list(signing=False)
         )
 
+    def trie_value(self) -> Bytes:
+        """Return the object's value in a trie: its serialization."""
+        return self.rlp()
+
     @classmethod
     def list_root(cls, element_list: Sequence[Self]) -> bytes:
         """Return the root of a list of the given type."""
         t = HexaryTrie(db={})
         for i, e in enumerate(element_list):
-            t.set(
-                eth_rlp.encode(Uint(i)),
-                e.rlp(),
-            )
+            t.set(eth_rlp.encode(Uint(i)), e.trie_value())
         return t.root_hash
 
 
