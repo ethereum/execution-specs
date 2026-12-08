@@ -67,7 +67,7 @@ MIGRATE = (
         Op.HASCLAIM(LEANSPHINCS_VERIFIER, Op.CALLDATALOAD(0), Op.SHA3(0, 64))
     )
     + Op.SSTORE(PQ_SLOT, Op.CALLDATALOAD(0))
-    + require(Op.SETSELFDELEGATE(Op.CALLDATALOAD(32)))
+    + Op.SETSELFDELEGATE(Op.CALLDATALOAD(32))
     + Op.STOP
 )
 """
@@ -91,7 +91,7 @@ now holds the ECDSA-disabled indicator.
 
 REDELEGATE = (
     require(Op.EQ(Op.CALLER, Op.ADDRESS))
-    + require(Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)))
+    + Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
     + Op.STOP
 )
 """`redelegate(delegate)`, for the account itself."""
@@ -330,25 +330,25 @@ def test_retired_key_proof_gets_no_default_code(
 ) -> None:
     """
     Reject a frame transaction carrying the retired key's secp256k1
-    proof when the account is delegated to an address without code: the
-    default code, which approves for that proof, runs only for an account
-    whose own code is empty.
+    proof when the account's delegate never approves: the default code,
+    which approves for that proof, runs only for an account whose own
+    code is empty.
     """
     wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa(delegation=wallet)
     recorder = pre.deploy_contract(code=RECORDER)
-    nowhere = pre.fund_eoa(amount=0)
+    idle = pre.deploy_contract(code=Op.STOP)
     tx = call_as(account, 2, Frame.proof(account), target=recorder)
     tx.error = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
     blockchain_test(
         pre=pre,
         blocks=[
-            Block(txs=[retirement(account, nowhere, checked=False)]),
+            Block(txs=[retirement(account, idle, checked=False)]),
             Block(txs=[tx], exception=tx.error),
         ],
         post={
             recorder: Account(storage={}),
-            account: Account(code=Spec.ECDSA_DISABLED + nowhere),
+            account: Account(code=Spec.ECDSA_DISABLED + idle),
         },
     )
 
