@@ -37,10 +37,9 @@ from ...utils.address import (
 )
 from ...vm.eoa_delegation import (
     ECDSA_DISABLED_DELEGATION_MARKER,
-    NULL_ADDRESS,
     calculate_delegation_cost,
+    check_ecdsa_disabled_delegate,
     get_delegated_code_address,
-    is_valid_delegation,
 )
 from .. import (
     CALL_SUCCESS,
@@ -53,7 +52,6 @@ from ..exceptions import (
     InvalidInPureContext,
     OutOfGasError,
     Revert,
-    SelfDelegateToInvalidDelegate,
     SelfDelegateWithoutDelegation,
     WriteInStaticContext,
 )
@@ -75,7 +73,6 @@ from ..gas import (
 )
 from ..memory import memory_read_bytes, memory_write
 from ..precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
-from ..protocol_verifiers.mapping import PROTOCOL_VERIFIERS
 from ..stack import pop, push
 
 
@@ -1092,20 +1089,7 @@ def setselfdelegate(evm: Evm) -> None:
     if get_delegated_code_address(current_code) is None:
         raise SelfDelegateWithoutDelegation
 
-    # The key is gone once the indicator is written, so a delegate that
-    # has no code to run, or can lose it, would lock the account.
-    delegate_code = get_code(
-        tx_state, get_account(tx_state, delegate_address).code_hash
-    )
-    if (
-        delegate_address == NULL_ADDRESS
-        or delegate_address in PRE_COMPILED_CONTRACTS
-        or delegate_address in PROTOCOL_VERIFIERS
-        or len(delegate_code) == 0
-        or is_valid_delegation(delegate_code)
-        or delegate_address in tx_state.created_accounts
-    ):
-        raise SelfDelegateToInvalidDelegate
+    check_ecdsa_disabled_delegate(tx_state, delegate_address)
 
     # OPERATION
     set_pending_delegation(
