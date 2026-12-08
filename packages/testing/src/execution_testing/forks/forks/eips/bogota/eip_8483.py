@@ -219,8 +219,10 @@ class PQValidatorRegistrationRequest(FeeSystemContractRequest):
     @classmethod
     def from_index(cls, index: int) -> Self:
         """
-        Build a registration from a sequential index. The proofs repeat, but
-        `index` is the unsigned part of `pq_data`, so every record differs.
+        Build a registration from a sequential index. The proofs repeat, and
+        `index` is the unsigned part of `pq_data`. From index 1 that part
+        isn't zero, which the tests that need a value in every storage slot
+        of a record rely on.
         """
         proofs = PROOFS_OF_POSSESSION.proofs
         return cls.from_proof(proofs[index % len(proofs)], unsigned=index)

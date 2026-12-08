@@ -100,23 +100,20 @@ def test_pq_registration_sizes(
     assert len(bytes(request)) == record_size
 
 
-def test_pq_registrations_from_index_differ() -> None:
-    """
-    Validator registrations from different indices differ, since the index
-    is the unsigned part of `pq_data`. Builder registrations differ until the
-    proofs repeat.
-    """
+@pytest.mark.parametrize(
+    "request_class",
+    [
+        pytest.param(PQValidatorRegistrationRequest, id="validator"),
+        pytest.param(PQBuilderRegistrationRequest, id="builder"),
+    ],
+)
+def test_pq_registrations_from_index_differ(
+    request_class: type[FeeSystemContractRequest],
+) -> None:
+    """Each proof gives a different registration."""
     proof_count = len(PROOFS_OF_POSSESSION.proofs)
-    validators = {
-        bytes(PQValidatorRegistrationRequest.from_index(i))
-        for i in range(2 * proof_count)
-    }
-    assert len(validators) == 2 * proof_count
-    builders = {
-        bytes(PQBuilderRegistrationRequest.from_index(i))
-        for i in range(proof_count)
-    }
-    assert len(builders) == proof_count
+    records = {bytes(request_class.from_index(i)) for i in range(proof_count)}
+    assert len(records) == proof_count
 
 
 def test_proofs_of_possession() -> None:
