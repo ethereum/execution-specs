@@ -21,6 +21,7 @@ from execution_testing import (
     ChainConfig,
     CodeGasMeasure,
     Conditional,
+    DelegationDesignation,
     Fork,
     Frame,
     FrameFlag,
@@ -36,7 +37,7 @@ from execution_testing import (
     compute_create_address,
 )
 
-from .spec import Spec, ref_spec_7851
+from .spec import ref_spec_7851
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_7851.git_path
 REFERENCE_SPEC_VERSION = ref_spec_7851.version
@@ -80,7 +81,7 @@ def test_disables_ecdsa_and_defers_the_write(
     wallet = pre.deploy_contract(code=WALLET)
     new_delegate = pre.deploy_contract(code=Op.STOP)
     account = pre.fund_eoa(delegation=wallet)
-    old_indicator = Spec.ECDSA_ENABLED + wallet
+    old_indicator = DelegationDesignation.ECDSA_ENABLED + wallet
     storage = Storage()
     caller = pre.deploy_contract(
         code=Op.MSTORE(0, Op.CALLDATALOAD(0))
@@ -111,7 +112,8 @@ def test_disables_ecdsa_and_defers_the_write(
         post={
             caller: Account(storage=storage),
             account: Account(
-                code=Spec.ECDSA_DISABLED + new_delegate, storage={1: 1}
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate,
+                storage={1: 1},
             ),
         },
     )
@@ -135,7 +137,8 @@ def test_pushes_nothing(state_test: StateTestFiller, pre: Alloc) -> None:
         tx=disable_ecdsa(pre.fund_eoa(), account, new_delegate),
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + new_delegate, storage={1: 5}
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate,
+                storage={1: 5},
             ),
         },
     )
@@ -233,7 +236,7 @@ def test_halts_in_a_contract_that_runs_delegated_code(
     """
     probe = pre.deploy_contract(code=PROBE)
     account = pre.fund_eoa(delegation=probe)
-    indicator = Spec.ECDSA_ENABLED + probe
+    indicator = DelegationDesignation.ECDSA_ENABLED + probe
     call_that_halts(
         state_test, pre, fork, call_opcode, account, indicator, True
     )
@@ -245,7 +248,7 @@ def test_halts_in_a_static_call(
     """Halt in a static call of a delegated account."""
     probe = pre.deploy_contract(code=PROBE)
     account = pre.fund_eoa(delegation=probe)
-    indicator = Spec.ECDSA_ENABLED + probe
+    indicator = DelegationDesignation.ECDSA_ENABLED + probe
     call_that_halts(
         state_test, pre, fork, Op.STATICCALL, account, indicator, True
     )
@@ -257,7 +260,7 @@ def test_halts_on_an_empty_stack(
     """Halt in a delegated account when the stack holds no argument."""
     wallet = pre.deploy_contract(code=Op.SETSELFDELEGATE + Op.STOP)
     account = pre.fund_eoa(delegation=wallet)
-    indicator = Spec.ECDSA_ENABLED + wallet
+    indicator = DelegationDesignation.ECDSA_ENABLED + wallet
     call_that_halts(state_test, pre, fork, Op.CALL, account, indicator, True)
 
 
@@ -300,9 +303,13 @@ def test_failed_frame_drops_the_pending_delegation(
         data=Hash(new_delegate, left_padding=True),
     )
     if ending == "stop":
-        post[account] = Account(code=Spec.ECDSA_DISABLED + new_delegate)
+        post[account] = Account(
+            code=DelegationDesignation.ECDSA_DISABLED + new_delegate
+        )
     else:
-        post[account] = Account(code=Spec.ECDSA_ENABLED + wallet)
+        post[account] = Account(
+            code=DelegationDesignation.ECDSA_ENABLED + wallet
+        )
     state_test(pre=pre, tx=tx, post=post)
 
 
@@ -348,9 +355,9 @@ def test_each_frame_writes_its_pending_delegation(
         ],
     )
     if ending == "stop":
-        code = Spec.ECDSA_DISABLED + new_delegate
+        code = DelegationDesignation.ECDSA_DISABLED + new_delegate
     else:
-        code = Spec.ECDSA_ENABLED + wallet
+        code = DelegationDesignation.ECDSA_ENABLED + wallet
     state_test(
         pre=pre,
         tx=tx,
@@ -401,7 +408,9 @@ def test_halts_in_a_verify_frame(
         pre=pre,
         tx=tx,
         post={
-            account: Account(code=Spec.ECDSA_ENABLED + wallet),
+            account: Account(
+                code=DelegationDesignation.ECDSA_ENABLED + wallet
+            ),
             recorder: Account(storage={0: recorded}),
         },
     )
@@ -436,7 +445,7 @@ def test_a_call_back_into_the_account_runs_the_old_code(
         tx=tx,
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + new_delegate,
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate,
                 storage={1: 1, 2: 1, 3: 1},
             ),
         },
@@ -469,7 +478,7 @@ def test_runs_from_a_delegation_set_in_the_same_transaction(
         tx=tx,
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + new_delegate,
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate,
                 nonce=int(account.nonce) + 1,
                 storage={1: 1},
             ),
@@ -548,10 +557,10 @@ def test_any_code_in_the_account_context_runs_the_instruction(
     relayer = pre.fund_eoa()
     txs = []
     if ecdsa == "enabled":
-        marker = Spec.ECDSA_ENABLED
+        marker = DelegationDesignation.ECDSA_ENABLED
     elif ecdsa == "disabled":
         txs.append(disable_ecdsa(relayer, account, wallet))
-        marker = Spec.ECDSA_DISABLED
+        marker = DelegationDesignation.ECDSA_DISABLED
     else:
         raise ValueError(ecdsa)
     txs.append(
@@ -567,7 +576,7 @@ def test_any_code_in_the_account_context_runs_the_instruction(
     if ecdsa == "disabled" or reached in ("the_delegate", "the_account"):
         slot_1 = 1
     if redelegates:
-        code = Spec.ECDSA_DISABLED + new_delegate
+        code = DelegationDesignation.ECDSA_DISABLED + new_delegate
     else:
         code = marker + wallet
     # Slot 2 holds the result of the call that ran the instruction.
@@ -603,7 +612,8 @@ def test_other_code_runs_it_in_a_frame_transaction(
         ],
     )
     after = Account(
-        code=Spec.ECDSA_DISABLED + new_delegate, storage={2: 1, 3: 1}
+        code=DelegationDesignation.ECDSA_DISABLED + new_delegate,
+        storage={2: 1, 3: 1},
     )
     state_test(pre=pre, tx=tx, post={account: after})
 
@@ -629,7 +639,8 @@ def test_the_same_delegate_again_does_not_halt(
         blocks=[Block(txs=txs)],
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + wallet, storage={1: 2}
+                code=DelegationDesignation.ECDSA_DISABLED + wallet,
+                storage={1: 2},
             ),
         },
     )
@@ -655,10 +666,15 @@ def test_the_last_pending_delegation_is_written(
     if second == "another_delegate":
         other = pre.deploy_contract(code=Op.INVALID)
         data = Hash(first, left_padding=True) + Hash(other, left_padding=True)
-        after = Account(code=Spec.ECDSA_DISABLED + other, storage={1: 1, 2: 1})
+        after = Account(
+            code=DelegationDesignation.ECDSA_DISABLED + other,
+            storage={1: 1, 2: 1},
+        )
     elif second == "zero_address":
         data = Hash(first, left_padding=True) + Hash(0)
-        after = Account(code=Spec.ECDSA_ENABLED + wallet, storage={})
+        after = Account(
+            code=DelegationDesignation.ECDSA_ENABLED + wallet, storage={}
+        )
     else:
         raise ValueError(second)
     tx = Transaction(sender=pre.fund_eoa(), to=account, data=data)
@@ -700,10 +716,10 @@ def test_halts_for_a_delegate_with_no_code_to_run(
     txs = []
     post: dict[Address, Account | None] = {}
     if ecdsa == "enabled":
-        marker = Spec.ECDSA_ENABLED
+        marker = DelegationDesignation.ECDSA_ENABLED
     elif ecdsa == "disabled":
         txs.append(disable_ecdsa(relayer, account, wallet))
-        marker = Spec.ECDSA_DISABLED
+        marker = DelegationDesignation.ECDSA_DISABLED
     else:
         raise ValueError(ecdsa)
     high_bits = b""
@@ -724,7 +740,9 @@ def test_halts_for_a_delegate_with_no_code_to_run(
     elif delegate == "disabled_account":
         argument = pre.fund_eoa(delegation=wallet)
         txs.append(disable_ecdsa(relayer, argument, wallet))
-        post[argument] = Account(code=Spec.ECDSA_DISABLED + wallet)
+        post[argument] = Account(
+            code=DelegationDesignation.ECDSA_DISABLED + wallet
+        )
     elif delegate == "the_account_itself":
         argument = account
     elif delegate == "a_precompile":
@@ -761,7 +779,7 @@ def test_halts_for_a_delegate_with_no_code_to_run(
         )
         code = marker + wallet
     else:
-        code = Spec.ECDSA_DISABLED + argument
+        code = DelegationDesignation.ECDSA_DISABLED + argument
     post[caller] = Account(storage=storage)
     # The wallet sets slot 1 after an instruction that did not halt.
     ran = ecdsa == "disabled" or not halts
@@ -782,7 +800,7 @@ def test_halts_for_a_precompile_delegate(
         fork,
         Op.CALL,
         account,
-        Spec.ECDSA_ENABLED + wallet,
+        DelegationDesignation.ECDSA_ENABLED + wallet,
         True,
         argument=Address(precompile),
     )
@@ -804,7 +822,7 @@ def test_halts_for_a_protocol_verifier_delegate(
         fork,
         Op.CALL,
         account,
-        Spec.ECDSA_ENABLED + wallet,
+        DelegationDesignation.ECDSA_ENABLED + wallet,
         True,
         argument=protocol_verifier,
     )
@@ -871,7 +889,8 @@ def test_halts_for_a_delegate_created_in_the_transaction(
             factory: Account(storage=storage),
             created: Account(code=Op.STOP),
             account: Account(
-                code=Spec.ECDSA_DISABLED + created, storage={1: 1}
+                code=DelegationDesignation.ECDSA_DISABLED + created,
+                storage={1: 1},
             ),
         },
     )
@@ -977,7 +996,7 @@ def test_gas_cost(
         blocks=[Block(txs=txs, header_verify=Header(gas_used=state_gas))],
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + argument,
+                code=DelegationDesignation.ECDSA_DISABLED + argument,
                 storage={
                     1: instruction.gas_cost(fork),
                     2: reached,
@@ -1022,7 +1041,7 @@ def test_gas_cost_in_a_frame(
         tx=tx,
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + new_delegate,
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate,
                 storage={1: Op.SETSELFDELEGATE.gas_cost(fork)},
             ),
         },
@@ -1050,12 +1069,12 @@ def test_a_call_charges_the_delegate_access(
     txs = []
     if indicator == "ecdsa_enabled":
         account = pre.fund_eoa(delegation=delegate)
-        code = Spec.ECDSA_ENABLED + delegate
+        code = DelegationDesignation.ECDSA_ENABLED + delegate
     elif indicator == "ecdsa_disabled":
         wallet = pre.deploy_contract(code=WALLET)
         account = pre.fund_eoa(delegation=wallet)
         txs.append(disable_ecdsa(relayer, account, delegate))
-        code = Spec.ECDSA_DISABLED + delegate
+        code = DelegationDesignation.ECDSA_DISABLED + delegate
     else:
         raise ValueError(indicator)
     call = call_opcode(
@@ -1110,12 +1129,12 @@ def test_a_transaction_to_the_account_charges_the_delegate_access(
     txs = []
     if indicator == "ecdsa_enabled":
         account = pre.fund_eoa(delegation=delegate)
-        code = Spec.ECDSA_ENABLED + delegate
+        code = DelegationDesignation.ECDSA_ENABLED + delegate
     elif indicator == "ecdsa_disabled":
         wallet = pre.deploy_contract(code=WALLET)
         account = pre.fund_eoa(delegation=wallet)
         txs.append(disable_ecdsa(relayer, account, delegate))
-        code = Spec.ECDSA_DISABLED + delegate
+        code = DelegationDesignation.ECDSA_DISABLED + delegate
     else:
         raise ValueError(indicator)
     if delegate_warm:
@@ -1161,10 +1180,10 @@ def test_a_skipped_authorization_costs_its_intrinsic_gas(
     txs = []
     if skipped_for == "ecdsa_disabled":
         txs.append(disable_ecdsa(relayer, account, wallet))
-        code = Spec.ECDSA_DISABLED + wallet
+        code = DelegationDesignation.ECDSA_DISABLED + wallet
         nonce = state_nonce = int(account.nonce)
     elif skipped_for == "wrong_nonce":
-        code = Spec.ECDSA_ENABLED + wallet
+        code = DelegationDesignation.ECDSA_ENABLED + wallet
         nonce = int(account.nonce) + 1
         state_nonce = nonce - 1
     else:
@@ -1306,7 +1325,7 @@ def test_disabled_key_authorizes_no_delegation(
             )
         )
         after = Account(
-            code=Spec.ECDSA_DISABLED + last,
+            code=DelegationDesignation.ECDSA_DISABLED + last,
             nonce=account.nonce,
             storage={1: 1},
         )
@@ -1314,7 +1333,8 @@ def test_disabled_key_authorizes_no_delegation(
         after = Account(code=b"", nonce=int(account.nonce) + 1)
     else:
         after = Account(
-            code=Spec.ECDSA_ENABLED + other, nonce=int(account.nonce) + 1
+            code=DelegationDesignation.ECDSA_ENABLED + other,
+            nonce=int(account.nonce) + 1,
         )
     blockchain_test(
         pre=pre,
@@ -1345,7 +1365,7 @@ def test_the_running_code_stays_loaded(
     wallet = pre.deploy_contract(code=code)
     new_delegate = pre.deploy_contract(code=Op.STOP)
     account = pre.fund_eoa(delegation=wallet)
-    old_indicator = Spec.ECDSA_ENABLED + wallet
+    old_indicator = DelegationDesignation.ECDSA_ENABLED + wallet
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=account,
@@ -1356,7 +1376,7 @@ def test_the_running_code_stays_loaded(
         tx=tx,
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + new_delegate,
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate,
                 storage={
                     1: 1,
                     2: len(code),
@@ -1380,7 +1400,7 @@ def test_code_reads_return_the_disabled_indicator(
     wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa(delegation=wallet)
     relayer = pre.fund_eoa()
-    indicator = Spec.ECDSA_DISABLED + wallet
+    indicator = DelegationDesignation.ECDSA_DISABLED + wallet
     storage = Storage()
     observer = pre.deploy_contract(
         code=Op.SSTORE(
@@ -1459,7 +1479,7 @@ def call_a_disabled_account(
         post={
             caller: Account(storage=storage),
             account: Account(
-                code=Spec.ECDSA_DISABLED + reporter,
+                code=DelegationDesignation.ECDSA_DISABLED + reporter,
                 balance_change=gained,
             ),
         },
@@ -1510,7 +1530,7 @@ def test_a_transaction_with_value_runs_the_delegate_of_a_disabled_account(
         blocks=[Block(txs=txs)],
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + recorder,
+                code=DelegationDesignation.ECDSA_DISABLED + recorder,
                 storage={1: 1, 2: 3},
                 balance_change=3,
             ),
@@ -1575,8 +1595,10 @@ def test_a_delegation_to_a_disabled_account_is_not_followed(
         blocks=[Block(txs=txs)],
         post={
             caller: Account(storage=storage),
-            target: Account(code=Spec.ECDSA_DISABLED + last),
-            account: Account(code=Spec.ECDSA_ENABLED + target, storage={}),
+            target: Account(code=DelegationDesignation.ECDSA_DISABLED + last),
+            account: Account(
+                code=DelegationDesignation.ECDSA_ENABLED + target, storage={}
+            ),
         },
     )
 
@@ -1594,10 +1616,10 @@ def test_warms_the_delegate_unless_it_halts(
     account = pre.fund_eoa(delegation=wallet)
     if delegate == "a_contract":
         argument = pre.deploy_contract(code=Op.STOP)
-        code = Spec.ECDSA_DISABLED + argument
+        code = DelegationDesignation.ECDSA_DISABLED + argument
     elif delegate == "key_only_account":
         argument = pre.fund_eoa()
-        code = Spec.ECDSA_ENABLED + wallet
+        code = DelegationDesignation.ECDSA_ENABLED + wallet
     else:
         raise ValueError(delegate)
     halts = delegate == "key_only_account"
@@ -1663,7 +1685,9 @@ def test_the_delegate_stays_warm_in_the_next_frame(
         pre=pre,
         tx=tx,
         post={
-            account: Account(code=Spec.ECDSA_DISABLED + new_delegate),
+            account: Account(
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate
+            ),
             meter: Account(storage={1: warm}),
         },
     )
@@ -1758,7 +1782,7 @@ def test_block_access_list_holds_the_write(
         code_changes.append(
             BalCodeChange(
                 block_access_index=2,
-                new_code=Spec.ECDSA_DISABLED + written,
+                new_code=DelegationDesignation.ECDSA_DISABLED + written,
             )
         )
     blocks.append(
@@ -1776,7 +1800,11 @@ def test_block_access_list_holds_the_write(
     blockchain_test(
         pre=pre,
         blocks=blocks,
-        post={account: Account(code=Spec.ECDSA_DISABLED + written)},
+        post={
+            account: Account(
+                code=DelegationDesignation.ECDSA_DISABLED + written
+            )
+        },
     )
 
 
@@ -1886,7 +1914,9 @@ def test_halts_for_a_delegate_created_in_an_earlier_frame(
         post={
             factory: Account(storage={0: created}),
             created: Account(code=Op.STOP),
-            account: Account(code=Spec.ECDSA_ENABLED + wallet, storage={}),
+            account: Account(
+                code=DelegationDesignation.ECDSA_ENABLED + wallet, storage={}
+            ),
         },
     )
 
@@ -1916,7 +1946,11 @@ def test_the_write_costs_no_gas(
         recipient_type=RecipientType.DELEGATION_7702
     )
     txs = []
-    post = {account: Account(code=Spec.ECDSA_DISABLED + new_delegate)}
+    post = {
+        account: Account(
+            code=DelegationDesignation.ECDSA_DISABLED + new_delegate
+        )
+    }
     if transaction in ("regular", "redelegation"):
         if transaction == "redelegation":
             txs.append(disable_ecdsa(relayer, account, wallet))
@@ -1955,8 +1989,12 @@ def test_the_write_costs_no_gas(
         )
         to = pre.deploy_contract(code=both)
         post = {
-            account: Account(code=Spec.ECDSA_DISABLED + new_delegate),
-            other: Account(code=Spec.ECDSA_DISABLED + new_delegate),
+            account: Account(
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate
+            ),
+            other: Account(
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate
+            ),
         }
     elif transaction == "frame":
         tx = Transaction(
@@ -2018,11 +2056,11 @@ def test_runs_out_of_gas_below_its_cost(
     if gas == "its_cost":
         given = probe.gas_cost(fork)
         succeeds = 1
-        code = Spec.ECDSA_DISABLED + new_delegate
+        code = DelegationDesignation.ECDSA_DISABLED + new_delegate
     elif gas == "one_less":
         given = probe.gas_cost(fork) - 1
         succeeds = 0
-        code = Spec.ECDSA_ENABLED + wallet
+        code = DelegationDesignation.ECDSA_ENABLED + wallet
     else:
         raise ValueError(gas)
     storage = Storage()
@@ -2090,14 +2128,15 @@ def test_other_authorizations_apply_beside_a_skipped_one(
             ],
         ),
     ]
-    applied = Spec.ECDSA_ENABLED + other
+    applied = DelegationDesignation.ECDSA_ENABLED + other
     blockchain_test(
         pre=pre,
         blocks=[Block(txs=txs)],
         post={
             before: Account(code=applied, nonce=int(before.nonce) + 1),
             account: Account(
-                code=Spec.ECDSA_DISABLED + wallet, nonce=account.nonce
+                code=DelegationDesignation.ECDSA_DISABLED + wallet,
+                nonce=account.nonce,
             ),
             after: Account(code=applied, nonce=int(after.nonce) + 1),
         },
@@ -2140,7 +2179,9 @@ def test_disabled_account_signs_no_later_transaction_of_the_block(
         ],
         post={
             recorder: recorded,
-            account: Account(code=Spec.ECDSA_ENABLED + wallet),
+            account: Account(
+                code=DelegationDesignation.ECDSA_ENABLED + wallet
+            ),
         },
     )
 
@@ -2164,7 +2205,8 @@ def test_selfdestruct_keeps_the_pending_delegation(
         tx=disable_ecdsa(pre.fund_eoa(), account, new_delegate),
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + new_delegate, balance=0
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate,
+                balance=0,
             ),
             heir: Account(balance=7),
         },
@@ -2188,7 +2230,10 @@ def test_every_pending_delegation_is_written(
             for account in accounts
         )
     )
-    disabled = Account(code=Spec.ECDSA_DISABLED + new_delegate, storage={1: 1})
+    disabled = Account(
+        code=DelegationDesignation.ECDSA_DISABLED + new_delegate,
+        storage={1: 1},
+    )
     state_test(
         pre=pre,
         tx=disable_ecdsa(pre.fund_eoa(), caller, new_delegate),
@@ -2244,7 +2289,7 @@ def test_failed_inner_frame_keeps_the_outer_pending_delegation(
         tx=tx,
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + written,
+                code=DelegationDesignation.ECDSA_DISABLED + written,
                 storage={1: 1, 2: int(ending == "stop"), 3: 1},
             ),
         },
@@ -2314,12 +2359,16 @@ def test_creation_transaction_writes_the_pending_delegation(
     post: dict[Address, Account | None]
     if deposit == "succeeds":
         post = {
-            account: Account(code=Spec.ECDSA_DISABLED + new_delegate),
+            account: Account(
+                code=DelegationDesignation.ECDSA_DISABLED + new_delegate
+            ),
             created: Account(code=Op.STOP),
         }
     elif deposit == "fails":
         post = {
-            account: Account(code=Spec.ECDSA_ENABLED + wallet, storage={}),
+            account: Account(
+                code=DelegationDesignation.ECDSA_ENABLED + wallet, storage={}
+            ),
             created: Account.NONEXISTENT,
         }
     state_test(pre=pre, tx=tx, post=post)
@@ -2361,7 +2410,7 @@ def test_a_disabled_account_creates_from_its_own_nonce(
         blocks=[Block(txs=txs)],
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + creator,
+                code=DelegationDesignation.ECDSA_DISABLED + creator,
                 nonce=int(account.nonce) + 1,
                 storage={1: 1, 2: created},
             ),
