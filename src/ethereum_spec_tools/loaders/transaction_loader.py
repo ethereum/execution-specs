@@ -207,7 +207,7 @@ class TransactionLoad:
                 )
                 if "claim" in frame_data:
                     if not has_target:
-                        raise ValueError("a proof frame names its target")
+                        raise KeyError("target")
                     claim = frame_data["claim"]
                     frame = types.ProofFrame(
                         mode=mode,
