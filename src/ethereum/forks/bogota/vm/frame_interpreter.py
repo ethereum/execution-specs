@@ -34,6 +34,8 @@ from ..state_tracker import (
 )
 from ..transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
+    SET_DELEGATE_DATA_LENGTH,
+    SET_DELEGATE_SELECTOR,
     Frame,
     FrameFlag,
     FrameMode,
@@ -71,10 +73,6 @@ from .precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
 from .protocol_verifiers import SECP256K1_VERIFIER_ADDRESS, address_key
 from .protocol_verifiers.mapping import PROTOCOL_VERIFIERS
 from .runtime import get_valid_jump_destinations
-
-# The selector of `setDelegate(address)`, and the length of a call to it.
-SET_DELEGATE_SELECTOR = bytes.fromhex("ca5eb5e1")
-SET_DELEGATE_DATA_LENGTH = 36
 
 
 @final
@@ -331,6 +329,27 @@ def create_evm_from_frame(
     )
 
 
+def proves_secp256k1_signature(
+    tx_env: TransactionEnvironment, address: Address
+) -> bool:
+    """
+    Check whether the transaction proves the secp256k1 signature of
+    `address` over the canonical signature hash: the claim of the
+    secp256k1 protocol verifier, for `address` as `key` and the
+    signature hash as `msg`, as `HASCLAIM` tests it (see `proves_claim`).
+    """
+    frame_context = tx_env.frame_context
+    assert frame_context is not None
+
+    return proves_claim(
+        frame_context.tx,
+        frame_context.signature_hash,
+        verifier=Bytes32(address_key(SECP256K1_VERIFIER_ADDRESS)),
+        key=Bytes32(address_key(address)),
+        msg=frame_context.signature_hash,
+    )
+
+
 def proves_default_code_signature(
     tx_env: TransactionEnvironment,
     frame: Frame,
@@ -339,24 +358,17 @@ def proves_default_code_signature(
     Check whether the transaction proves the secp256k1 signature of a
     `VERIFY` frame's resolved target over the canonical signature hash.
 
-    The frame's data must be empty, and the transaction must prove the
-    claim of the secp256k1 protocol verifier, for the resolved target as
-    `key` and the canonical signature hash as `msg`, as `HASCLAIM` tests
-    it (see `proves_claim`).
+    The frame's data must be empty, and the transaction must prove
+    that signature (see `proves_secp256k1_signature`).
     """
     frame_context = tx_env.frame_context
     assert frame_context is not None
-    tx = frame_context.tx
 
     if len(frame.data) != 0:
         return False
 
-    return proves_claim(
-        tx,
-        frame_context.signature_hash,
-        verifier=Bytes32(address_key(SECP256K1_VERIFIER_ADDRESS)),
-        key=Bytes32(address_key(resolve_frame_target(tx, frame))),
-        msg=frame_context.signature_hash,
+    return proves_secp256k1_signature(
+        tx_env, resolve_frame_target(frame_context.tx, frame)
     )
 
 
@@ -415,8 +427,8 @@ def execute_default_set_delegate_code(
     The operation then applies `SETSELFDELEGATE` for the sender: the
     delegate's access is charged and the delegate is checked as the
     instruction does, halting the frame exceptionally on a delegate it
-    refuses. The instruction's own cost is not charged; the 23 bytes
-    of new code are paid as state gas instead.
+    refuses. The instruction's own cost is not charged; the new
+    indicator is paid as state gas instead.
 
     [EIP-7851]: https://eips.ethereum.org/EIPS/eip-7851
     """
@@ -425,6 +437,7 @@ def execute_default_set_delegate_code(
     tx = frame_context.tx
     tx_state = tx_env.state
 
+    # The selector, 12 bytes of zero padding, then the address.
     data = frame.data
     if len(data) != SET_DELEGATE_DATA_LENGTH or any(data[4:16]):
         return FrameStatus.FAILURE
@@ -442,13 +455,7 @@ def execute_default_set_delegate_code(
     ):
         return FrameStatus.FAILURE
 
-    if not proves_claim(
-        tx,
-        frame_context.signature_hash,
-        verifier=Bytes32(address_key(SECP256K1_VERIFIER_ADDRESS)),
-        key=Bytes32(address_key(tx.sender)),
-        msg=frame_context.signature_hash,
-    ):
+    if not proves_secp256k1_signature(tx_env, tx.sender):
         return FrameStatus.FAILURE
 
     if delegate_address in accessed_addresses:
