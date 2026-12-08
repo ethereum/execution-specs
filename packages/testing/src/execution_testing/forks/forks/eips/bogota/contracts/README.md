@@ -14,7 +14,8 @@ verifier of `src/common/leanxmss.eas` in its own code:
 Their init code, sys-asm `bytecode/<contract>/ctor.hex` at the same commit,
 is in the `<contract>_factory_deploy.json` files of
 `tests/bogota/eip8483_pq_material_registration/`, which deploy it through
-the EIP-7997 factory with a zero salt.
+the EIP-7997 factory with provisional salts chosen to give `0x0000`-prefixed
+addresses (`0x...5f93` for validators, `0x...137e8` for builders).
 
 The EIP doesn't set the addresses of the predeploys yet. The ones here are
 provisional: they are the addresses that those deployments give, so they

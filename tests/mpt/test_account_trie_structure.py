@@ -248,12 +248,12 @@ def test_insert_splits_extension_above_deep_branch(
     """
     Create an account between an unchanged subtree and a deeper branch.
 
-    pre:  branch@0 -> {.., e: branch@1, f: ext(2) -> branch@3 -> {..}}
-    post: branch@0 -> {.., f: ext(1) -> branch@2 -> {new, branch@3}}
+    pre:  branch@0 -> {.., 1: branch@1, 2: ext(2) -> branch@3 -> {..}}
+    post: branch@0 -> {.., 2: ext(1) -> branch@2 -> {new, branch@3}}
     The account trie version of the storage test of the same name: the new
-    leaf sorts after the unchanged subtree under `ef` and before the
-    committed branches under `f0c` below the extension it splits. No other
-    account starts with the mined first nibbles e and f, so the shape
+    leaf sorts after the unchanged subtree under `1f` and before the
+    committed branches under `201` below the extension it splits. No other
+    account starts with the mined first nibbles 1 and 2, so the shape
     asserts pin every node below the root.
     """
     committed = [Address(x) for x in ADDR_EXT_ABOVE_DEEP_BRANCH]
@@ -287,11 +287,11 @@ def test_insert_splits_extension_above_deep_branch(
         (2, "branch", 2),
         (3, "leaf", 61),
     ]
-    # Same key order as the storage test: `ef` carries to `f0`, the new key
-    # sorts first under `f`, the deep branch is the first child of `f0c`.
+    # Same key order as the storage test: `1f` carries to `20`, the new key
+    # sorts first under `2`, the deep branch is the first child of `201`.
     key = {a: bytes(keccak256(a)).hex() for a in [*committed, new]}
-    assert key[left][:2] == "ef" and key[new][:3] == "f00"
-    assert key[deep][:4] == "f0cd" and key[committed[6]][:4] == "f0ce"
+    assert key[left][:2] == "1f" and key[new][:3] == "200"
+    assert key[deep][:4] == "201b" and key[committed[6]][:4] == "201c"
 
     blockchain_test(
         pre=pre,
@@ -361,8 +361,8 @@ def test_insert_before_deep_branch_below_extension(
     """
     Create an account before a deep branch without splitting the extension.
 
-    pre:  branch@0 -> {.., e: branch@1, f: ext(2) -> branch@3 -> {..}}
-    post: branch@0 -> {.., f: ext(2) -> branch@3 -> {new, branch@4, ..}}
+    pre:  branch@0 -> {.., 1: branch@1, 2: ext(2) -> branch@3 -> {..}}
+    post: branch@0 -> {.., 2: ext(2) -> branch@3 -> {new, branch@4, ..}}
     The account trie version of the storage test of the same name.
     """
     committed = [Address(x) for x in ADDR_EXT_ABOVE_DEEP_BRANCH]
@@ -371,7 +371,7 @@ def test_insert_before_deep_branch_below_extension(
         pre.fund_address(address, amount=i + 1)
     sender = pre.fund_eoa()
     deep = committed[3]
-    assert keccak256(new).hex().startswith("0xf0c0")
+    assert keccak256(new).hex().startswith("0x2013")
     assert account_shape(pre, deep)[1:3] == [(1, "ext", 2), (3, "branch", 2)]
     deep_after = [
         (1, "ext", 2),

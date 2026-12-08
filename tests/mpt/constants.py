@@ -217,25 +217,24 @@ ADDR_EXT_MERGE_TRIO: Final = (65755, 66515, 66334)
 TWO_ADDRS_EXT4_SIBLING_DEPTH1: Final = 65545
 TWO_ADDRS_EXT4_SIBLING_DEPTH3: Final = 68252
 
-# EXT_ABOVE_DEEP_BRANCH's rule over addresses, with n = e: the first
-# nibbles n and n + 1 must be free of the genesis, sender and coinbase
-# accounts on every fork from Osaka. Only 1 and e were, and from Bogota a
-# predeploy of EIP-8483 is under 1. Prefixes e0, ef0, ef6, f0cd3 (x2),
-# f0cd0, f0ce; the sibling f00.
+# EXT_ABOVE_DEEP_BRANCH's rule over addresses, with n restricted to 1 or
+# e: the first nibbles n and n + 1 must be free of the genesis, sender and
+# coinbase accounts on every fork from Osaka. Prefixes 10, 1f0, 1f8,
+# 201b4 (x2), 201b0, 201c; the sibling 200.
 ADDR_EXT_ABOVE_DEEP_BRANCH: Final = (
-    65728,
-    65920,
-    65938,
-    77596,
-    173020,
-    136186,
-    151190,
+    65613,
+    65872,
+    65822,
+    146752,
+    152928,
+    163618,
+    82263,
 )
-ADDR_EXT_ABOVE_DEEP_BRANCH_SIBLING_DEPTH2: Final = 66163
+ADDR_EXT_ABOVE_DEEP_BRANCH_SIBLING_DEPTH2: Final = 68415
 
-# Smallest address under f0c with a fourth nibble below d: the same new
+# Smallest address under 201 with a fourth nibble below b: the same new
 # first child for ADDR_EXT_ABOVE_DEEP_BRANCH.
-ADDR_EXT_ABOVE_DEEP_BRANCH_SIBLING_DEPTH3: Final = 68451
+ADDR_EXT_ABOVE_DEEP_BRANCH_SIBLING_DEPTH3: Final = 66634
 
 # --- CREATE2 salts ------------------------------------------------------
 

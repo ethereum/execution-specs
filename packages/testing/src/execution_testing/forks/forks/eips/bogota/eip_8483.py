@@ -30,17 +30,18 @@ from ....bytecode import load_contract_bytecode
 from ....requests import FeeSystemContractRequest, SystemContractRequest
 
 # The EIP doesn't set the addresses yet. These are provisional: the addresses
-# at which the EIP-7997 factory deploys the init code of each contract with a
-# zero salt, so they change whenever the init code does.
+# at which the EIP-7997 factory deploys the init code of each contract with
+# the provisional salts in `*_factory_deploy.json`, so they change whenever
+# the init code does.
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0xF9DEEA4E3482CDACF690D97A3E82C555B73BDDCC
+    0x0000CB477FCDAFCE22307A89F990BFF8F87795AA
 )
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "pq_validator_registrations.bin"
 )
 
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x17D2091847C9B8FCD5E91A7CC31AEED4D8E4C8F0
+    0x000018973C6ADDCD2ABDDE521F97BC7BC5F4B9A3
 )
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "pq_builder_registrations.bin"
