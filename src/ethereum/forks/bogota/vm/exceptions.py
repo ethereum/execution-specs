@@ -107,6 +107,15 @@ class SelfDelegateWithoutDelegation(ExceptionalHalt):
     pass
 
 
+class SelfDelegateToInvalidDelegate(ExceptionalHalt):
+    """
+    Raised when `SETSELFDELEGATE` names a delegate that has no code to
+    run or can lose it (EIP-7851).
+    """
+
+    pass
+
+
 class OutOfBoundsRead(ExceptionalHalt):
     """
     Raised when an attempt was made to read data beyond the
