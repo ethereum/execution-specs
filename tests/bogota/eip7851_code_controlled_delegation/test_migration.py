@@ -205,11 +205,12 @@ def test_key_retirement_in_one_transaction(
 
     if atomic and not self_check_passes:
         after = Account(
-            code=DelegationDesignation.ECDSA_ENABLED + wallet, storage={}
+            code=DelegationDesignation.ECDSA_ENABLED.designate(wallet),
+            storage={},
         )
     else:
         after = Account(
-            code=DelegationDesignation.ECDSA_DISABLED + wallet,
+            code=DelegationDesignation.ECDSA_DISABLED.designate(wallet),
             storage={
                 PQ_SLOT: bytes(PQ_KEY),
                 CHECKED_SLOT: int(self_check_passes),
@@ -300,7 +301,9 @@ def test_key_retires_itself_in_a_transaction_it_signs(
         tx=tx,
         post={
             sender: Account(
-                code=DelegationDesignation.ECDSA_DISABLED + next_wallet,
+                code=DelegationDesignation.ECDSA_DISABLED.designate(
+                    next_wallet
+                ),
                 nonce=int(tx.nonce) + 1,
             ),
         },
@@ -367,7 +370,9 @@ def test_retired_key_proof_gets_no_default_code(
         ],
         post={
             recorder: Account(storage={}),
-            account: Account(code=DelegationDesignation.ECDSA_DISABLED + idle),
+            account: Account(
+                code=DelegationDesignation.ECDSA_DISABLED.designate(idle)
+            ),
         },
     )
 
@@ -417,12 +422,12 @@ def test_payment_is_approved_by_the_code_delegated_to_in_between(
     )
     if new_code == "approves_payment":
         after = Account(
-            code=DelegationDesignation.ECDSA_DISABLED + new, nonce=2
+            code=DelegationDesignation.ECDSA_DISABLED.designate(new), nonce=2
         )
     else:
         tx.error = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
         after = Account(
-            code=DelegationDesignation.ECDSA_ENABLED + old, nonce=1
+            code=DelegationDesignation.ECDSA_ENABLED.designate(old), nonce=1
         )
     state_test(pre=pre, tx=tx, post={account: after})
 
@@ -456,7 +461,9 @@ def test_post_quantum_key_controls_the_account(
         )
         post = {
             account: Account(
-                code=DelegationDesignation.ECDSA_DISABLED + next_wallet
+                code=DelegationDesignation.ECDSA_DISABLED.designate(
+                    next_wallet
+                )
             )
         }
     else:
@@ -477,7 +484,9 @@ def test_post_quantum_key_controls_the_account(
         )
         post = {
             account: Account(
-                code=DelegationDesignation.ECDSA_DISABLED + last_wallet
+                code=DelegationDesignation.ECDSA_DISABLED.designate(
+                    last_wallet
+                )
             )
         }
     blockchain_test(
