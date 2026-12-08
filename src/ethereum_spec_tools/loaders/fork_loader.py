@@ -297,16 +297,6 @@ class ForkLoad:
         return self._module("transactions.frame_transaction")
 
     @property
-    def FrameMode(self) -> Any:
-        """Frame mode enum of the fork."""
-        return self._module("transactions.frame_transaction").FrameMode
-
-    @property
-    def FrameFlag(self) -> Any:
-        """Frame flag enum of the fork."""
-        return self._module("transactions.frame_transaction").FrameFlag
-
-    @property
     def Withdrawal(self) -> Any:
         """Withdrawal class of the fork."""
         return self._module("blocks").Withdrawal

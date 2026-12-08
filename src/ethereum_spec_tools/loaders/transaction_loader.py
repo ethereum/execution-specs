@@ -171,9 +171,9 @@ class TransactionLoad:
 
     def json_to_proofs(self) -> Tuple[Bytes, ...]:
         """Get the proofs of a frame transaction's proof frames."""
-        return tuple(
-            hex_to_bytes(proof) for proof in self.raw.get("proofs", [])
-        )
+        if "proofs" not in self.raw:
+            raise UnsupportedTxError(None, "frame transaction without proofs")
+        return tuple(hex_to_bytes(proof) for proof in self.raw["proofs"])
 
     def json_to_frames(self) -> Any:
         """
@@ -216,7 +216,7 @@ class TransactionLoad:
                             msg=hex_to_bytes32(claim.get("msg")),
                         ),
                         proof_length=parse_hex_or_int(
-                            frame_data.get("proofLength", 0), U32
+                            frame_data["proofLength"], U32
                         ),
                     )
                 else:
@@ -239,11 +239,12 @@ class TransactionLoad:
                             value=value,
                             data=data,
                         )
-            except (ValueError, OverflowError) as e:
+            except (KeyError, ValueError, OverflowError) as e:
                 # A field value the transaction types reject as they
                 # are constructed — an undefined mode, a reserved flag
-                # bit, an overflowing gas limit. Such a transaction
-                # never decodes, so reject it instead of crashing.
+                # bit, an overflowing gas limit — or a proof frame
+                # without its proof length. Such a transaction never
+                # decodes, so reject it instead of crashing.
                 raise UnsupportedTxError(
                     None, f"invalid frame field: {e}"
                 ) from e
