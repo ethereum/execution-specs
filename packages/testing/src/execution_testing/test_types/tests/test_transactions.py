@@ -679,21 +679,30 @@ def test_frame_tx_hashes_require_resolution(
     read(tx.resolve_frames(Bogota))
 
 
-def test_frame_copy_keeps_excluded_fields() -> None:
+@pytest.mark.parametrize("expectation", EXPECTATION_FIELDS)
+def test_frame_copy_keeps_expectations(expectation: Dict[str, Any]) -> None:
     """
-    A frame's copy keeps the excluded fields that were set, its
-    expectations included, and leaves the others unset.
+    A frame's copy keeps the expectation that was set and leaves the
+    other expectations unset.
     """
-    frame = Frame.sender(
-        target=Address(0x1234),
-        outcome=FrameOutcome.REVERT,
-        gas_limit_delta=5,
-    )
-    copy = frame.copy(flags=0)
-    assert copy.outcome == FrameOutcome.REVERT
-    assert copy.gas_limit_delta == 5
-    assert "warm" not in copy.model_fields_set
+    [(name, value)] = expectation.items()
+    copy = Frame.sender(target=Address(0x1234), **expectation).copy(flags=0)
+    assert getattr(copy, name) == value
     assert copy.requires_resolution
+    assert copy.model_fields_set & set(Frame.model_fields) == {
+        "mode",
+        "target",
+        "flags",
+        name,
+    }
+
+
+def test_frame_copy_kwargs_override_expectations() -> None:
+    """An expectation passed to the copy replaces the kept one."""
+    frame = Frame.sender(outcome=FrameOutcome.REVERT)
+    assert frame.copy(outcome=FrameOutcome.SUCCESS).outcome == (
+        FrameOutcome.SUCCESS
+    )
 
 
 def test_frame_tx_proofs_none_follows_the_frames() -> None:
