@@ -96,3 +96,46 @@ def test_more_records_than_max_per_block(
         blocks=[Block(header_verify=Header(requests_hash=expected))],
         post={},
     )
+
+
+def test_system_call_order(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    The validator PQ registration predeploy is called before the builder PQ
+    registration predeploy at the end of the block.
+    """
+    counter = pre.deploy_contract(
+        Op.MSTORE(0, Op.ADD(Op.SLOAD(0), 1))
+        + Op.SSTORE(0, Op.MLOAD(0))
+        + Op.RETURN(0, 32)
+    )
+    caller_code = Op.POP(Op.CALL(Op.GAS, counter, 0, 0, 0, 0, 32)) + Op.RETURN(
+        0, 32
+    )
+    for request_class in (
+        PQValidatorRegistrationRequest,
+        PQBuilderRegistrationRequest,
+    ):
+        pre[request_class.system_contract_address] = Account(
+            code=caller_code, nonce=1
+        )
+    expected = Requests(
+        requests_lists=[
+            Bytes(
+                bytes([PQValidatorRegistrationRequest.type])
+                + (1).to_bytes(32, "big")
+            ),
+            Bytes(
+                bytes([PQBuilderRegistrationRequest.type])
+                + (2).to_bytes(32, "big")
+            ),
+        ]
+    )
+
+    blockchain_test(
+        pre=pre,
+        blocks=[Block(header_verify=Header(requests_hash=expected))],
+        post={counter: Account(storage={0: 2})},
+    )
