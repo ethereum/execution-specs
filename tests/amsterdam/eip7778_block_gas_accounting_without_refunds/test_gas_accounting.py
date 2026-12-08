@@ -21,6 +21,7 @@ from execution_testing import (
     Environment,
     Fork,
     GasFee,
+    Header,
     RefundTypes,
     Transaction,
     TransactionException,
@@ -480,9 +481,6 @@ def test_trailing_tx_admission_uses_pre_refund_gas(
         to=stop_address,
         gas_limit=trailing_tx_gas_limit,
         sender=trailing_tx_sender,
-        error=TransactionException.GAS_ALLOWANCE_EXCEEDED
-        if exceeds_block_gas_limit
-        else None,
     )
 
     environment_gas_limit = (
@@ -490,6 +488,19 @@ def test_trailing_tx_admission_uses_pre_refund_gas(
         + trailing_tx_gas_limit
         + trailing_tx_block_gas_limit_delta
     )
+
+    # A rejected block must carry the header a client without the rule
+    # would build, or a header mismatch rejects it for any client. Build
+    # the block with both transactions under a gas limit that admits the
+    # trailing one, then ship it under the real, smaller gas limit.
+    block_gas_used = refund_tx_block_gas_used + trailing_tx_intrinsic_gas_cost
+    rlp_modifier = None
+    if exceeds_block_gas_limit:
+        assert block_gas_used <= environment_gas_limit, (
+            "The header a client without the rule builds must stay within "
+            "the block gas limit, or that client rejects the block too"
+        )
+        rlp_modifier = Header(gas_limit=environment_gas_limit)
 
     blockchain_test(
         pre=pre,
@@ -502,7 +513,10 @@ def test_trailing_tx_admission_uses_pre_refund_gas(
                 ]
                 if exceeds_block_gas_limit
                 else None,
-                gas_limit=environment_gas_limit,
+                gas_limit=environment_gas_limit
+                - min(trailing_tx_block_gas_limit_delta, 0),
+                header_verify=Header(gas_used=block_gas_used),
+                rlp_modifier=rlp_modifier,
             )
         ],
         post=refund_tx.post(pre, exceeds_block_gas_limit),
