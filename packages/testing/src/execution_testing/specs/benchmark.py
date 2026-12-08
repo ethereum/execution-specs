@@ -182,6 +182,7 @@ class BenchmarkTest(BaseTest):
     pre: Alloc = Field(default_factory=Alloc)
     post: Alloc = Field(default_factory=Alloc)
     tx: Transaction | Callable[[], Transaction] | None = None
+    payer: Address | None = None
     setup_blocks: List[Block] = Field(default_factory=list)
     blocks: List[Block] | None = None
     env: Environment = Field(default_factory=Environment)
@@ -398,7 +399,7 @@ class BenchmarkTest(BaseTest):
                         sig.model_copy() for sig in template.signatures
                     ],
                 }
-            ).resolve_frames(fork, pin_total_gas=False)
+            ).resolve_frames(fork, payer=self.payer, pin_total_gas=False)
 
         txs = [copy()]
         count = (

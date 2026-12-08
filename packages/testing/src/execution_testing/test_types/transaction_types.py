@@ -1286,20 +1286,6 @@ class Transaction(
             ),
         )
 
-    def frame_payer(self) -> Address:
-        """
-        Return the account paying for the frame transaction: the target of
-        its first payment-approving frame, the sender when it names none.
-        """
-        assert self.frames is not None, "not a frame transaction"
-        assert self.sender is not None
-        for frame in self.frames:
-            if frame.flags & FrameFlag.APPROVE_PAYMENT:
-                return Address(
-                    frame.target if frame.target is not None else self.sender
-                )
-        return Address(self.sender)
-
     def resolve_frames(
         self,
         fork: Fork,
@@ -1319,9 +1305,9 @@ class Transaction(
         Encoding the transaction, a frame's receipt and the transaction's
         gas settlement all require the frames to be resolved first.
 
-        The receipt names `payer`, by default the one `frame_payer`
-        returns, and pins the gas the payer is charged, after `refund`,
-        by default the frames' execution refund. `pin_total_gas=False`
+        The receipt names `payer`, the sender by default, and pins the gas
+        the payer is charged, after `refund`, by default the frames'
+        execution refund. `pin_total_gas=False`
         leaves that total unpinned for a test that prices neither the
         refund nor the floor; so does any frame whose execution gas is
         unpinned, since the total follows from every receipt. A
@@ -1372,7 +1358,7 @@ class Transaction(
             receipt.gas_used is not None for receipt in receipts
         )
         self.expected_receipt = TransactionReceipt(
-            payer=payer if payer is not None else self.frame_payer(),
+            payer=payer if payer is not None else self.sender,
             cumulative_gas_used=(
                 self.frame_settlement(fork, refund=refund).payer_gas_used()
                 if pinned

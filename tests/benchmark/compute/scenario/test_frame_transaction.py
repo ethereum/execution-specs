@@ -253,6 +253,7 @@ def test_sponsored_frame_transactions(
 
     benchmark_test(
         pre=pre,
+        payer=payer,
         tx=Transaction(
             sender=sender,
             nonce=1,
