@@ -43,8 +43,8 @@ REFERENCE_SPEC_VERSION = ref_spec_7851.version
 
 pytestmark = pytest.mark.valid_from("EIP7851")
 
-WALLET = Op.SSTORE(1, Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))) + Op.STOP
-"""Delegate code that stores the result of the instruction in slot 1."""
+WALLET = Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + Op.SSTORE(1, 1)
+"""Delegate code that sets slot 1 once the instruction has run."""
 
 
 PROBE = Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + Op.STOP
@@ -117,27 +117,26 @@ def test_disables_ecdsa_and_defers_the_write(
     )
 
 
-@pytest.mark.parametrize("high_bits", [b"", b"\xff" * 12])
-def test_zero_address_changes_nothing(
-    state_test: StateTestFiller, pre: Alloc, high_bits: bytes
-) -> None:
+def test_pushes_nothing(state_test: StateTestFiller, pre: Alloc) -> None:
     """
-    Push `0` and leave the delegation alone for the zero address, whatever
-    the bits above it in the stack item.
+    Leave no result on the stack: the value under the argument is still
+    the one `SSTORE` stores after the instruction.
     """
-    wallet = pre.deploy_contract(code=WALLET)
-    start = Storage({1: 5})  # type: ignore[dict-item]
-    account = pre.fund_eoa(delegation=wallet, storage=start)
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=account,
-        data=Hash(high_bits + bytes(20), left_padding=True),
+    wallet = pre.deploy_contract(
+        code=Op.PUSH1(5)
+        + Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
+        + Op.PUSH1(1)
+        + Op.SSTORE
     )
+    new_delegate = pre.deploy_contract(code=Op.STOP)
+    account = pre.fund_eoa(delegation=wallet)
     state_test(
         pre=pre,
-        tx=tx,
+        tx=disable_ecdsa(pre.fund_eoa(), account, new_delegate),
         post={
-            account: Account(code=Spec.ECDSA_ENABLED + wallet, storage={1: 0}),
+            account: Account(
+                code=Spec.ECDSA_DISABLED + new_delegate, storage={1: 5}
+            ),
         },
     )
 
@@ -149,13 +148,14 @@ def call_that_halts(
     call: Op,
     target: Address,
     target_code: Bytecode | bytes,
-    delegate: str,
     target_delegated: bool,
+    argument: Address | None = None,
 ) -> None:
     """
     Fill a test in which `call` to `target` runs the instruction and halts,
     which costs the call all the gas it was given and leaves `target_code`
-    in the account.
+    in the account. The argument is a contract, a valid delegate, unless
+    the test gives one.
     """
     given = 100_000
     measured = call(
@@ -182,12 +182,8 @@ def call_that_halts(
         )
         + Op.SSTORE(storage.store_next(1, "reached"), 1)
     )
-    if delegate == "a_contract":
+    if argument is None:
         argument = pre.deploy_contract(code=Op.STOP)
-    elif delegate == "zero_address":
-        argument = Address(0)
-    else:
-        raise ValueError(delegate)
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=caller,
@@ -207,32 +203,46 @@ def call_that_halts(
 @pytest.mark.with_all_call_opcodes(
     selector=lambda call_opcode: call_opcode != Op.STATICCALL
 )
-@pytest.mark.parametrize("delegate", ["a_contract", "zero_address"])
 def test_halts_without_a_delegation(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     call_opcode: Op,
-    delegate: str,
 ) -> None:
     """
     Halt in regular code, where the account running it holds no
-    delegation, also for the zero address.
+    delegation.
     """
     probe = pre.deploy_contract(code=PROBE)
+    call_that_halts(state_test, pre, fork, call_opcode, probe, PROBE, False)
+
+
+@pytest.mark.with_all_call_opcodes(
+    selector=lambda call_opcode: call_opcode in (Op.DELEGATECALL, Op.CALLCODE)
+)
+def test_halts_in_a_contract_that_runs_delegated_code(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    call_opcode: Op,
+) -> None:
+    """
+    Halt in a contract that runs a delegated account's code in its own
+    context: the contract holds no delegation, though the account whose
+    code it borrows does.
+    """
+    probe = pre.deploy_contract(code=PROBE)
+    account = pre.fund_eoa(delegation=probe)
+    indicator = Spec.ECDSA_ENABLED + probe
     call_that_halts(
-        state_test, pre, fork, call_opcode, probe, PROBE, delegate, False
+        state_test, pre, fork, call_opcode, account, indicator, True
     )
 
 
-@pytest.mark.parametrize("delegate", ["a_contract", "zero_address"])
 def test_halts_in_a_static_call(
-    state_test: StateTestFiller, pre: Alloc, fork: Fork, delegate: str
+    state_test: StateTestFiller, pre: Alloc, fork: Fork
 ) -> None:
-    """
-    Halt in a static call of a delegated account, also for the zero
-    address.
-    """
+    """Halt in a static call of a delegated account."""
     probe = pre.deploy_contract(code=PROBE)
     account = pre.fund_eoa(delegation=probe)
     indicator = Spec.ECDSA_ENABLED + probe
@@ -243,7 +253,6 @@ def test_halts_in_a_static_call(
         Op.STATICCALL,
         account,
         indicator,
-        delegate,
         True,
     )
 
@@ -255,9 +264,7 @@ def test_halts_on_an_empty_stack(
     wallet = pre.deploy_contract(code=Op.SETSELFDELEGATE + Op.STOP)
     account = pre.fund_eoa(delegation=wallet)
     indicator = Spec.ECDSA_ENABLED + wallet
-    call_that_halts(
-        state_test, pre, fork, Op.CALL, account, indicator, "a_contract", True
-    )
+    call_that_halts(state_test, pre, fork, Op.CALL, account, indicator, True)
 
 
 @pytest.mark.parametrize("ending", ["stop", "revert", "halt"])
@@ -271,7 +278,7 @@ def test_failed_frame_drops_the_pending_delegation(
     transaction's own frame. The same frame ending with `STOP` writes it.
     """
     wallet = pre.deploy_contract(
-        code=Op.POP(Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))) + ENDINGS[ending]
+        code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + ENDINGS[ending]
     )
     new_delegate = pre.deploy_contract(code=Op.STOP)
     account = pre.fund_eoa(delegation=wallet)
@@ -316,7 +323,7 @@ def test_each_frame_writes_its_pending_delegation(
     frame reverts or halts.
     """
     wallet = pre.deploy_contract(
-        code=Op.POP(Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))) + ENDINGS[ending]
+        code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + ENDINGS[ending]
     )
     new_delegate = pre.deploy_contract(code=Op.STOP)
     account = pre.fund_eoa(delegation=wallet)
@@ -376,7 +383,7 @@ def test_halts_in_a_verify_frame(
         0, 0, FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT
     )
     if runs_it:
-        verify = Op.POP(Op.SETSELFDELEGATE(new_delegate)) + approve
+        verify = Op.SETSELFDELEGATE(new_delegate) + approve
         error = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
         recorded = 0
     else:
@@ -419,7 +426,8 @@ def test_a_call_back_into_the_account_runs_the_old_code(
         code=Conditional(
             condition=Op.ISZERO(Op.CALLDATASIZE),
             if_true=Op.SSTORE(2, 1),
-            if_false=Op.SSTORE(1, Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)))
+            if_false=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
+            + Op.SSTORE(1, 1)
             + Op.SSTORE(3, Op.CALL(gas=Op.GAS, address=Op.ADDRESS)),
         )
     )
@@ -483,7 +491,7 @@ def batching_wallet(call: Op) -> Bytecode:
     """
     return Conditional(
         condition=Op.EQ(Op.CALLDATASIZE, 32),
-        if_true=Op.SSTORE(1, Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))),
+        if_true=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + Op.SSTORE(1, 1),
         if_false=Op.MSTORE(0, Op.CALLDATALOAD(32))
         + Op.SSTORE(
             2,
@@ -517,7 +525,7 @@ def test_any_code_in_the_account_context_runs_the_instruction(
     Redelegate from any code the account runs through `call`: its
     delegate, itself, other code, or other code one call deeper. The
     instruction acts on the execution-context address, whatever code
-    runs there, and pushes `0` with no change for the zero address.
+    runs there, and halts that code for the zero address.
     """
     wallet = pre.deploy_contract(code=batching_wallet(call))
     new_delegate = pre.deploy_contract(code=Op.STOP)
@@ -560,7 +568,7 @@ def test_any_code_in_the_account_context_runs_the_instruction(
             + Hash(argument, left_padding=True),
         )
     )
-    # Slot 1 holds the instruction's result where the wallet code ran it.
+    # The wallet sets slot 1 where its own code ran the instruction.
     slot_1 = 0
     if ecdsa == "disabled" or reached in ("the_delegate", "the_account"):
         slot_1 = 1
@@ -568,7 +576,8 @@ def test_any_code_in_the_account_context_runs_the_instruction(
         code = Spec.ECDSA_DISABLED + new_delegate
     else:
         code = marker + wallet
-    after = Account(code=code, storage={1: slot_1, 2: 1, 3: 1})
+    # Slot 2 holds the result of the call that ran the instruction.
+    after = Account(code=code, storage={1: slot_1, 2: int(redelegates), 3: 1})
     blockchain_test(pre=pre, blocks=[Block(txs=txs)], post={account: after})
 
 
@@ -605,43 +614,30 @@ def test_other_code_runs_it_in_a_frame_transaction(
     state_test(pre=pre, tx=tx, post={account: after})
 
 
-@pytest.mark.parametrize("already", ["held", "pending"])
-def test_the_same_delegate_again_pushes_one(
-    blockchain_test: BlockchainTestFiller, pre: Alloc, already: str
+def test_the_same_delegate_again_does_not_halt(
+    blockchain_test: BlockchainTestFiller, pre: Alloc
 ) -> None:
     """
-    Push `1` for a delegate the account's ECDSA-disabled indicator
-    already names, held in its code or pending from earlier in the
-    transaction: the instruction records the indicator for any address
-    but zero. Each transaction adds the result plus one to slot 1.
+    Record the indicator again for the delegate the account's
+    ECDSA-disabled indicator already names: twice in the first
+    transaction, where it is pending, and once in the second, where the
+    code holds it. Each transaction adds one to slot 1.
     """
-    again = Op.SSTORE(
-        1,
-        Op.ADD(Op.SLOAD(1), Op.ADD(1, Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)))),
+    wallet = pre.deploy_contract(
+        code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
+        + Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
+        + Op.SSTORE(1, Op.ADD(Op.SLOAD(1), 1))
     )
+    account = pre.fund_eoa(delegation=wallet)
+    delegate = wallet
     relayer = pre.fund_eoa()
-    if already == "held":
-        wallet = pre.deploy_contract(code=again)
-        account = pre.fund_eoa(delegation=wallet)
-        delegate = wallet
-        txs = [disable_ecdsa(relayer, account, delegate)]
-    elif already == "pending":
-        wallet = pre.deploy_contract(
-            code=Op.POP(Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))) + again
-        )
-        account = pre.fund_eoa(delegation=wallet)
-        delegate = pre.deploy_contract(code=Op.STOP)
-        txs = []
-    else:
-        raise ValueError(already)
-    txs.append(disable_ecdsa(relayer, account, delegate))
+    txs = [disable_ecdsa(relayer, account, delegate) for _ in range(2)]
     blockchain_test(
         pre=pre,
         blocks=[Block(txs=txs)],
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + delegate,
-                storage={1: 2 * len(txs)},
+                code=Spec.ECDSA_DISABLED + delegate, storage={1: 2}
             ),
         },
     )
@@ -653,34 +649,195 @@ def test_the_last_pending_delegation_is_written(
 ) -> None:
     """
     Replace a pending indicator when the instruction runs again in the
-    same transaction, and leave it alone when the second address is zero.
+    same transaction, and drop it when the second run halts on the zero
+    address.
     """
     wallet = pre.deploy_contract(
-        code=Op.SSTORE(1, Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)))
-        + Op.SSTORE(2, Op.SETSELFDELEGATE(Op.CALLDATALOAD(32)))
+        code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
+        + Op.SSTORE(1, 1)
+        + Op.SETSELFDELEGATE(Op.CALLDATALOAD(32))
+        + Op.SSTORE(2, 1)
     )
     first = pre.deploy_contract(code=Op.STOP)
     account = pre.fund_eoa(delegation=wallet)
     if second == "another_delegate":
         other = pre.deploy_contract(code=Op.INVALID)
-        data, written, pushed = (
-            Hash(first, left_padding=True) + Hash(other, left_padding=True),
-            other,
-            1,
-        )
+        data = Hash(first, left_padding=True) + Hash(other, left_padding=True)
+        after = Account(code=Spec.ECDSA_DISABLED + other, storage={1: 1, 2: 1})
+    elif second == "zero_address":
+        data = Hash(first, left_padding=True) + Hash(0)
+        after = Account(code=Spec.ECDSA_ENABLED + wallet, storage={})
     else:
-        data, written, pushed = (
-            Hash(first, left_padding=True) + Hash(b"", left_padding=True),
-            first,
-            0,
-        )
+        raise ValueError(second)
     tx = Transaction(sender=pre.fund_eoa(), to=account, data=data)
-    state_test(
+    state_test(pre=pre, tx=tx, post={account: after})
+
+
+@pytest.mark.parametrize("ecdsa", ["enabled", "disabled"])
+@pytest.mark.parametrize(
+    "delegate",
+    [
+        "a_contract",
+        "zero_address",
+        "zero_address_under_high_bits",
+        "no_account",
+        "key_only_account",
+        "delegated_account",
+        "disabled_account",
+        "the_account_itself",
+        "protocol_verifier",
+    ],
+)
+def test_halts_for_a_delegate_with_no_code_to_run(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    delegate: str,
+    ecdsa: str,
+) -> None:
+    """
+    Halt for a delegate that would leave the account with no code to
+    run: the zero address, an address with no account or with a key
+    only, a delegated account, the account itself, or a protocol
+    verifier. The account keeps its indicator, also when its ECDSA key
+    is already disabled and could not repair it. A contract is the
+    control.
+    """
+    wallet = pre.deploy_contract(code=WALLET)
+    account = pre.fund_eoa(delegation=wallet)
+    relayer = pre.fund_eoa()
+    txs = []
+    post: dict[Address, Account | None] = {}
+    if ecdsa == "enabled":
+        marker = Spec.ECDSA_ENABLED
+    elif ecdsa == "disabled":
+        txs.append(disable_ecdsa(relayer, account, wallet))
+        marker = Spec.ECDSA_DISABLED
+    else:
+        raise ValueError(ecdsa)
+    high_bits = b""
+    if delegate == "a_contract":
+        argument = pre.deploy_contract(code=Op.STOP)
+    elif delegate == "zero_address":
+        argument = Address(0)
+    elif delegate == "zero_address_under_high_bits":
+        argument = Address(0)
+        high_bits = b"\xff" * 12
+    elif delegate == "no_account":
+        argument = pre.fund_eoa(amount=0)
+        post[argument] = Account.NONEXISTENT
+    elif delegate == "key_only_account":
+        argument = pre.fund_eoa()
+    elif delegate == "delegated_account":
+        argument = pre.fund_eoa(delegation=wallet)
+    elif delegate == "disabled_account":
+        argument = pre.fund_eoa(delegation=wallet)
+        txs.append(disable_ecdsa(relayer, argument, wallet))
+        post[argument] = Account(code=Spec.ECDSA_DISABLED + wallet)
+    elif delegate == "the_account_itself":
+        argument = account
+    elif delegate == "protocol_verifier":
+        argument = fork.protocol_verifiers()[0]
+    else:
+        raise ValueError(delegate)
+    halts = delegate != "a_contract"
+    data = Hash(high_bits + argument, left_padding=True)
+    storage = Storage()
+    caller = pre.deploy_contract(
+        code=Op.MSTORE(0, Op.CALLDATALOAD(0))
+        + Op.SSTORE(
+            storage.store_next(not halts, "call result"),
+            # Not all the gas: a halt burns what the call was given.
+            Op.CALL(gas=500_000, address=account, args_size=32),
+        )
+        + Op.SSTORE(storage.store_next(1, "reached"), 1)
+    )
+    txs.append(Transaction(sender=relayer, to=caller, data=data))
+    if halts:
+        # A transaction to the account halts the same way and burns
+        # its gas.
+        given = 100_000
+        txs.append(
+            Transaction(
+                sender=relayer,
+                to=account,
+                data=data,
+                gas_limit=given,
+                expected_receipt=TransactionReceipt(gas_used=given),
+            )
+        )
+        code = marker + wallet
+    else:
+        code = Spec.ECDSA_DISABLED + argument
+    post[caller] = Account(storage=storage)
+    # The wallet sets slot 1 after an instruction that did not halt.
+    ran = ecdsa == "disabled" or not halts
+    post[account] = Account(code=code, storage={1: int(ran)})
+    blockchain_test(pre=pre, blocks=[Block(txs=txs)], post=post)
+
+
+@pytest.mark.with_all_precompiles
+def test_halts_for_a_precompile_delegate(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, precompile: int
+) -> None:
+    """Halt for a delegate that is a precompile, which holds no code."""
+    wallet = pre.deploy_contract(code=WALLET)
+    account = pre.fund_eoa(delegation=wallet)
+    call_that_halts(
+        state_test,
+        pre,
+        fork,
+        Op.CALL,
+        account,
+        Spec.ECDSA_ENABLED + wallet,
+        True,
+        argument=Address(precompile),
+    )
+
+
+@pytest.mark.with_all_create_opcodes
+def test_halts_for_a_delegate_created_in_the_transaction(
+    blockchain_test: BlockchainTestFiller, pre: Alloc, create_opcode: Op
+) -> None:
+    """
+    Halt for a delegate created earlier in the same transaction, whose
+    code EIP-6780 still lets `SELFDESTRUCT` delete, and accept the same
+    delegate in the next transaction.
+    """
+    wallet = pre.deploy_contract(code=WALLET)
+    account = pre.fund_eoa(delegation=wallet)
+    relayer = pre.fund_eoa()
+    initcode = Op.RETURN(0, 1)
+    storage = Storage()
+    factory = pre.deploy_contract(
+        code=Op.MSTORE(0, Op.CALLDATALOAD(0))
+        + Op.MSTORE(0, create_opcode(value=0, offset=0, size=len(initcode)))
+        + Op.SSTORE(
+            storage.store_next(0, "call result"),
+            # Not all the gas: a halt burns what the call was given.
+            Op.CALL(gas=500_000, address=account, args_size=32),
+        )
+        + Op.SSTORE(storage.store_next(1, "reached"), 1)
+    )
+    created = compute_create_address(
+        address=factory, nonce=1, initcode=initcode, opcode=create_opcode
+    )
+    txs = [
+        Transaction(
+            sender=relayer,
+            to=factory,
+            data=bytes(initcode).ljust(32, b"\0"),
+        ),
+        disable_ecdsa(relayer, account, created),
+    ]
+    blockchain_test(
         pre=pre,
-        tx=tx,
+        blocks=[Block(txs=txs)],
         post={
+            factory: Account(storage=storage),
+            created: Account(code=Op.STOP),
             account: Account(
-                code=Spec.ECDSA_DISABLED + written, storage={1: 1, 2: pushed}
+                code=Spec.ECDSA_DISABLED + created, storage={1: 1}
             ),
         },
     )
@@ -692,7 +849,6 @@ def test_the_last_pending_delegation_is_written(
         "cold_delegate",
         "warm_delegate",
         "current_delegate",
-        "zero_address",
         "already_disabled",
         "second_in_the_transaction",
     ],
@@ -706,16 +862,20 @@ def test_gas_cost(
     gas: str,
 ) -> None:
     """
-    Charge the instruction's fixed cost, as regular gas only, on every
-    execution of it: the measurement and the receipt hold with and
-    without a state gas reservoir, and the block's gas used is the
-    state gas of the storage writes alone. Slot 2 shows the shape was
-    reached where the final code does not.
+    Charge the instruction's fixed cost and the account access of the
+    delegate, as regular gas only, on every execution of it: the
+    measurement and the receipt hold with and without a state gas
+    reservoir, and the block's gas used is the state gas of the storage
+    writes alone. The account's current delegate is warm, since the
+    transaction loaded its code. Slot 2 shows the shape was reached
+    where the final code does not.
     """
+    delegate_warm = shape in ("warm_delegate", "current_delegate")
     measured: Bytecode = CodeGasMeasure(
-        code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)),
+        code=Op.SETSELFDELEGATE(
+            Op.CALLDATALOAD(0), address_warm=delegate_warm
+        ),
         overhead_cost=Op.CALLDATALOAD(0).gas_cost(fork),
-        extra_stack_items=1,
         sstore_key=1,
     )
     earlier = pre.deploy_contract(code=Op.INVALID)
@@ -723,7 +883,7 @@ def test_gas_cost(
     if shape == "warm_delegate":
         measured = Op.POP(Op.BALANCE(Op.CALLDATALOAD(0))) + measured
     elif shape == "second_in_the_transaction":
-        measured = Op.SSTORE(2, Op.SETSELFDELEGATE(earlier)) + measured
+        measured = Op.SETSELFDELEGATE(earlier) + Op.SSTORE(2, 1) + measured
         reached = 1
     new_delegate = pre.deploy_contract(code=Op.STOP)
     relayer = pre.fund_eoa()
@@ -738,11 +898,9 @@ def test_gas_cost(
     else:
         wallet = pre.deploy_contract(code=measured)
         account = pre.fund_eoa(delegation=wallet)
-    argument = bytes(new_delegate)
-    if shape == "zero_address":
-        argument = b""
-    elif shape == "current_delegate":
-        argument = bytes(wallet)
+    argument = new_delegate
+    if shape == "current_delegate":
+        argument = wallet
     data = Hash(argument, left_padding=True)
     gas_used = (
         fork.transaction_intrinsic_cost_calculator()(
@@ -779,18 +937,19 @@ def test_gas_cost(
     else:
         raise ValueError(gas)
     txs.append(tx)
-    if shape == "zero_address":
-        code = Spec.ECDSA_ENABLED + wallet
+    costs = fork.gas_costs()
+    if delegate_warm:
+        access = costs.WARM_ACCESS
     else:
-        code = Spec.ECDSA_DISABLED + argument
+        access = costs.COLD_ACCOUNT_ACCESS
     blockchain_test(
         pre=pre,
         blocks=[Block(txs=txs, header_verify=Header(gas_used=state_gas))],
         post={
             account: Account(
-                code=code,
+                code=Spec.ECDSA_DISABLED + argument,
                 storage={
-                    1: fork.gas_costs().OPCODE_SETSELFDELEGATE,
+                    1: costs.OPCODE_SETSELFDELEGATE + access,
                     2: reached,
                 },
             ),
@@ -802,19 +961,20 @@ def test_gas_cost_in_a_frame(
     state_test: StateTestFiller, pre: Alloc, fork: Fork
 ) -> None:
     """
-    Charge the instruction's fixed cost as execution gas inside a frame
-    of a frame transaction, which carries a state gas budget of its own.
+    Charge the instruction's fixed cost and the cold access of the
+    delegate as execution gas inside a frame of a frame transaction,
+    which carries a state gas budget of its own.
     """
     measured = CodeGasMeasure(
         code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)),
         overhead_cost=Op.CALLDATALOAD(0).gas_cost(fork),
-        extra_stack_items=1,
         sstore_key=1,
     )
     wallet = pre.deploy_contract(code=measured)
     new_delegate = pre.deploy_contract(code=Op.STOP)
     account = pre.fund_eoa(delegation=wallet)
     relayer = pre.fund_eoa()
+    costs = fork.gas_costs()
     tx = Transaction(
         sender=relayer,
         frames=[
@@ -834,7 +994,9 @@ def test_gas_cost_in_a_frame(
         post={
             account: Account(
                 code=Spec.ECDSA_DISABLED + new_delegate,
-                storage={1: fork.gas_costs().OPCODE_SETSELFDELEGATE},
+                storage={
+                    1: costs.OPCODE_SETSELFDELEGATE + costs.COLD_ACCOUNT_ACCESS
+                },
             ),
         },
     )
@@ -1016,13 +1178,13 @@ def test_halts_in_an_account_under_construction(
     creation does not fail for gas.
     """
     if initcode == "control":
-        creation = sum(Op.POP(Op.EXTCODESIZE(0x1000 + i)) for i in range(4))
+        creation = sum(Op.POP(Op.EXTCODESIZE(0x1000 + i)) for i in range(5))
         creation += Op.STOP
-        assert (
-            creation.gas_cost(fork) > fork.gas_costs().OPCODE_SETSELFDELEGATE
-        )
+        assert len(creation) <= 32
+        assert creation.gas_cost(fork) > Op.SETSELFDELEGATE.gas_cost(fork)
     elif initcode == "runs_the_instruction":
-        creation = Op.SETSELFDELEGATE(Op.ADDRESS) + Op.STOP
+        delegate = pre.deploy_contract(code=Op.STOP)
+        creation = Op.SETSELFDELEGATE(delegate) + Op.STOP
     else:
         raise ValueError(initcode)
     factory = pre.deploy_contract(
@@ -1143,7 +1305,8 @@ def test_the_running_code_stays_loaded(
     indicator, after the instruction runs in that frame.
     """
     code = (
-        Op.SSTORE(1, Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)))
+        Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
+        + Op.SSTORE(1, 1)
         + Op.SSTORE(2, Op.CODESIZE)
         + Op.CODECOPY(0, 0, 32)
         + Op.SSTORE(3, Op.MLOAD(0))
@@ -1327,133 +1490,23 @@ def test_a_transaction_with_value_runs_the_delegate_of_a_disabled_account(
 
 
 @pytest.mark.with_all_call_opcodes
-@pytest.mark.with_all_precompiles
-def test_a_call_to_a_precompile_delegate_runs_no_code(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    call_opcode: Op,
-    precompile: int,
-) -> None:
-    """
-    Run no code for a call to an account whose ECDSA-disabled indicator
-    points at a precompile, as for an EIP-7702 delegation: the call
-    succeeds without the gas the precompile would need.
-    """
-    wallet = pre.deploy_contract(code=WALLET)
-    account = pre.fund_eoa(delegation=wallet)
-    relayer = pre.fund_eoa()
-    storage = Storage()
-    caller = pre.deploy_contract(
-        code=Op.SSTORE(
-            storage.store_next(1, "call succeeds"),
-            call_opcode(gas=0, address=account),
-        )
-    )
-    txs = [
-        disable_ecdsa(relayer, account, Address(precompile)),
-        Transaction(sender=relayer, to=caller),
-    ]
-    blockchain_test(
-        pre=pre,
-        blocks=[Block(txs=txs)],
-        post={
-            caller: Account(storage=storage),
-            account: Account(
-                code=Spec.ECDSA_DISABLED + Address(precompile), storage={1: 1}
-            ),
-        },
-    )
-
-
-@pytest.mark.with_all_precompiles
-def test_a_transaction_to_a_precompile_delegate_runs_no_code(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    precompile: int,
-) -> None:
-    """
-    Run no code for a transaction to an account whose ECDSA-disabled
-    indicator points at a precompile, as for an EIP-7702 delegation: it
-    is charged the precompile's warm access and nothing for running it.
-    """
-    wallet = pre.deploy_contract(code=WALLET)
-    account = pre.fund_eoa(delegation=wallet)
-    relayer = pre.fund_eoa()
-    intrinsic = fork.transaction_intrinsic_cost_calculator()()
-    access = fork.transaction_top_frame_execution_gas(
-        recipient_type=RecipientType.DELEGATION_7702, delegation_warm=True
-    )
-    txs = [
-        disable_ecdsa(relayer, account, Address(precompile)),
-        Transaction(
-            sender=relayer,
-            to=account,
-            expected_receipt=TransactionReceipt(gas_used=intrinsic + access),
-        ),
-    ]
-    blockchain_test(
-        pre=pre,
-        blocks=[Block(txs=txs)],
-        post={
-            account: Account(
-                code=Spec.ECDSA_DISABLED + Address(precompile), storage={1: 1}
-            ),
-        },
-    )
-
-
-@pytest.mark.with_all_call_opcodes
-@pytest.mark.parametrize(
-    "delegate",
-    [
-        "an_ecdsa_enabled_account",
-        "an_ecdsa_disabled_account",
-        "an_ecdsa_disabled_account_of_an_enabled_one",
-        "itself",
-    ],
-)
-def test_a_delegation_is_followed_once(
+def test_a_delegation_to_a_disabled_account_is_not_followed(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
     call_opcode: Op,
-    delegate: str,
 ) -> None:
     """
-    Halt a call to an account whose indicator points at a delegated
-    account, or at the account itself: the code that runs is the
-    indicator found there, which is not followed again, whichever of the
-    two is ECDSA-disabled.
+    Halt a call to an account whose EIP-7702 delegation points at an
+    account with an ECDSA-disabled indicator: the code that runs is the
+    indicator found there, which is not followed again.
     """
     probe = pre.deploy_contract(code=PROBE)
     last = pre.deploy_contract(code=Op.STOP)
     relayer = pre.fund_eoa()
-    txs = []
-    post: dict[Address, Account] = {}
-    if delegate == "an_ecdsa_enabled_account":
-        target = pre.fund_eoa(delegation=last)
-        account = pre.fund_eoa(delegation=probe)
-        post[target] = Account(code=Spec.ECDSA_ENABLED + last)
-    elif delegate == "an_ecdsa_disabled_account":
-        target = pre.fund_eoa(delegation=probe)
-        account = pre.fund_eoa(delegation=probe)
-        txs.append(disable_ecdsa(relayer, target, last))
-        post[target] = Account(code=Spec.ECDSA_DISABLED + last)
-    elif delegate == "an_ecdsa_disabled_account_of_an_enabled_one":
-        target = pre.fund_eoa(delegation=probe)
-        account = pre.fund_eoa(delegation=target)
-        txs.append(disable_ecdsa(relayer, target, last))
-        post[target] = Account(code=Spec.ECDSA_DISABLED + last)
-    elif delegate == "itself":
-        target = account = pre.fund_eoa(delegation=probe)
-    else:
-        raise ValueError(delegate)
-    if delegate == "an_ecdsa_disabled_account_of_an_enabled_one":
-        post[account] = Account(code=Spec.ECDSA_ENABLED + target, storage={})
-    else:
-        txs.append(disable_ecdsa(relayer, account, target))
-        post[account] = Account(code=Spec.ECDSA_DISABLED + target, storage={})
+    target = pre.fund_eoa(delegation=probe)
+    account = pre.fund_eoa(delegation=target)
+    txs = [disable_ecdsa(relayer, target, last)]
     # Not all the gas: a halt burns what the call was given.
     given = 100_000
     measured = call_opcode(
@@ -1461,7 +1514,7 @@ def test_a_delegation_is_followed_once(
         address=account,
         address_warm=False,
         delegated_address=True,
-        delegated_address_warm=delegate == "itself",
+        delegated_address_warm=False,
     )
     storage = Storage()
     caller = pre.deploy_contract(
@@ -1478,7 +1531,6 @@ def test_a_delegation_is_followed_once(
         )
         + Op.SSTORE(storage.store_next(1, "reached"), 1)
     )
-    post[caller] = Account(storage=storage)
     txs.append(Transaction(sender=relayer, to=caller))
     # A transaction to the account halts the same way and burns its gas.
     txs.append(
@@ -1489,84 +1541,70 @@ def test_a_delegation_is_followed_once(
             expected_receipt=TransactionReceipt(gas_used=given),
         )
     )
-    blockchain_test(pre=pre, blocks=[Block(txs=txs)], post=post)
-
-
-@pytest.mark.with_all_call_opcodes
-def test_delegates_to_an_address_without_an_account(
-    blockchain_test: BlockchainTestFiller, pre: Alloc, call_opcode: Op
-) -> None:
-    """
-    Disable ECDSA with a delegate that is not in the state: the
-    instruction reads no account but its own. A call to the account then
-    runs no code.
-    """
-    wallet = pre.deploy_contract(code=WALLET)
-    account = pre.fund_eoa(delegation=wallet)
-    relayer = pre.fund_eoa()
-    nowhere = pre.fund_eoa(amount=0)
-    storage = Storage()
-    caller = pre.deploy_contract(
-        code=Op.SSTORE(
-            storage.store_next(1, "call succeeds"),
-            call_opcode(address=account),
-        )
-    )
-    txs = [
-        disable_ecdsa(relayer, account, nowhere),
-        Transaction(sender=relayer, to=caller),
-    ]
     blockchain_test(
         pre=pre,
         blocks=[Block(txs=txs)],
         post={
             caller: Account(storage=storage),
-            account: Account(
-                code=Spec.ECDSA_DISABLED + nowhere, storage={1: 1}
-            ),
-            nowhere: Account.NONEXISTENT,
+            target: Account(code=Spec.ECDSA_DISABLED + last),
+            account: Account(code=Spec.ECDSA_ENABLED + target, storage={}),
         },
     )
 
 
-def test_the_new_delegate_stays_cold(
-    state_test: StateTestFiller, pre: Alloc, fork: Fork
+@pytest.mark.parametrize("delegate", ["a_contract", "key_only_account"])
+def test_warms_the_delegate_unless_it_halts(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, delegate: str
 ) -> None:
     """
-    Leave the new delegate out of the accessed addresses: reading its
-    balance after the instruction costs a cold access.
+    Add the delegate to the accessed addresses: reading its balance
+    after the instruction costs a warm access. A halt on a delegate
+    without code undoes that with the rest of its frame.
     """
-    wallet = pre.deploy_contract(
-        code=Op.SSTORE(1, Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)))
+    wallet = pre.deploy_contract(code=PROBE)
+    account = pre.fund_eoa(delegation=wallet)
+    if delegate == "a_contract":
+        argument = pre.deploy_contract(code=Op.STOP)
+        code = Spec.ECDSA_DISABLED + argument
+    elif delegate == "key_only_account":
+        argument = pre.fund_eoa()
+        code = Spec.ECDSA_ENABLED + wallet
+    else:
+        raise ValueError(delegate)
+    halts = delegate == "key_only_account"
+    read = Op.BALANCE.with_metadata(address_warm=not halts)
+    storage = Storage()
+    caller = pre.deploy_contract(
+        code=Op.MSTORE(0, Op.CALLDATALOAD(0))
+        + Op.SSTORE(
+            storage.store_next(not halts, "call result"),
+            # Not all the gas: a halt burns what the call was given.
+            Op.CALL(gas=100_000, address=account, args_size=32),
+        )
         + CodeGasMeasure(
             code=Op.BALANCE(Op.CALLDATALOAD(0)),
             overhead_cost=Op.CALLDATALOAD(0).gas_cost(fork),
             extra_stack_items=1,
-            sstore_key=2,
+            sstore_key=storage.store_next(read.gas_cost(fork), "balance"),
         )
     )
-    new_delegate = pre.deploy_contract(code=Op.STOP)
-    account = pre.fund_eoa(delegation=wallet)
-    cold = Op.BALANCE.with_metadata(address_warm=False).gas_cost(fork)
     state_test(
         pre=pre,
-        tx=disable_ecdsa(pre.fund_eoa(), account, new_delegate),
+        tx=disable_ecdsa(pre.fund_eoa(), caller, argument),
         post={
-            account: Account(
-                code=Spec.ECDSA_DISABLED + new_delegate,
-                storage={1: 1, 2: cold},
-            ),
+            caller: Account(storage=storage),
+            account: Account(code=code),
         },
     )
 
 
-def test_the_write_leaves_the_new_delegate_cold(
+def test_the_delegate_stays_warm_in_the_next_frame(
     state_test: StateTestFiller, pre: Alloc, fork: Fork
 ) -> None:
     """
-    Leave the new delegate out of the accessed addresses when a frame's
-    pending indicator is written: reading its balance in the next frame
-    costs a cold access.
+    Keep the delegate in the accessed addresses after the frame that ran
+    the instruction: reading its balance in the next frame costs a warm
+    access.
     """
     wallet = pre.deploy_contract(code=PROBE)
     new_delegate = pre.deploy_contract(code=Op.STOP)
@@ -1591,13 +1629,13 @@ def test_the_write_leaves_the_new_delegate_cold(
             Frame.sender(target=meter, data=data, **budget),
         ],
     )
-    cold = Op.BALANCE.with_metadata(address_warm=False).gas_cost(fork)
+    warm = Op.BALANCE.with_metadata(address_warm=True).gas_cost(fork)
     state_test(
         pre=pre,
         tx=tx,
         post={
             account: Account(code=Spec.ECDSA_DISABLED + new_delegate),
-            meter: Account(storage={1: cold}),
+            meter: Account(storage={1: warm}),
         },
     )
 
@@ -1608,7 +1646,7 @@ def test_the_write_leaves_the_new_delegate_cold(
         "first_disable",
         "new_delegate",
         "same_delegate",
-        "zero_address",
+        "halted",
         "reverted",
         "two_frames",
     ],
@@ -1620,10 +1658,11 @@ def test_block_access_list_holds_the_write(
     Record the write in the block access list as one code change of the
     account, at the index of its transaction, and none for an instruction
     that leaves the code as it was. The first disable changes the code
-    even for the delegate the account already has. The old delegate is
-    read, and the instruction's argument is not an access.
+    even for the delegate the account already has. The old delegate
+    and the instruction's argument are read, also by an instruction
+    that halts or whose frame reverts.
     """
-    code = Op.POP(Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))) + Conditional(
+    code = Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + Conditional(
         condition=Op.CALLDATALOAD(32),
         if_true=Op.REVERT(0, 0),
         if_false=Op.STOP,
@@ -1640,6 +1679,7 @@ def test_block_access_list_holds_the_write(
     )
 
     written = wallet
+    read = [wallet]
     blocks = [Block(txs=[earlier])]
     if shape == "first_disable":
         tx = earlier
@@ -1647,11 +1687,14 @@ def test_block_access_list_holds_the_write(
     elif shape == "new_delegate":
         tx = disable_ecdsa(relayer, account, new_delegate)
         written = new_delegate
+        read.append(new_delegate)
     elif shape == "same_delegate":
         tx = disable_ecdsa(relayer, account, wallet)
-    elif shape == "zero_address":
+    elif shape == "halted":
         tx = disable_ecdsa(relayer, account, Address(0))
+        read.append(Address(0))
     elif shape == "reverted":
+        read.append(new_delegate)
         tx = Transaction(
             sender=relayer,
             to=account,
@@ -1676,6 +1719,7 @@ def test_block_access_list_holds_the_write(
             ],
         )
         written = new_delegate
+        read += [next_wallet, new_delegate]
     else:
         raise ValueError(shape)
 
@@ -1693,8 +1737,18 @@ def test_block_access_list_holds_the_write(
             expected_block_access_list=BlockAccessListExpectation(
                 account_expectations={
                     account: BalAccountExpectation(code_changes=code_changes),
-                    wallet: BalAccountExpectation.empty(),
-                    new_delegate: None,
+                    **{
+                        address: (
+                            BalAccountExpectation.empty()
+                            if address in read
+                            else None
+                        )
+                        for address in (wallet, next_wallet, new_delegate)
+                    },
+                    **{
+                        address: BalAccountExpectation.empty()
+                        for address in read
+                    },
                 }
             ),
         )
@@ -1743,6 +1797,9 @@ def test_the_write_costs_no_gas(
         to: Address = account
     elif transaction == "two_accounts":
         fixed = Op.SETSELFDELEGATE(new_delegate) + Op.STOP
+        fixed_warm = (
+            Op.SETSELFDELEGATE(new_delegate, address_warm=True) + Op.STOP
+        )
         other_wallet = pre.deploy_contract(code=fixed)
         other = pre.fund_eoa(delegation=other_wallet)
         account = pre.fund_eoa(delegation=pre.deploy_contract(code=fixed))
@@ -1761,7 +1818,8 @@ def test_the_write_costs_no_gas(
         gas_used = (
             intrinsic(calldata=data, return_cost_deducted_prior_execution=True)
             + both.gas_cost(fork)
-            + 2 * fixed.gas_cost(fork)
+            + fixed.gas_cost(fork)
+            + fixed_warm.gas_cost(fork)
         )
         to = pre.deploy_contract(code=both)
         post = {
@@ -1914,7 +1972,7 @@ def test_disabled_account_signs_no_later_transaction_of_the_block(
     valid when the frame that ran the instruction reverted.
     """
     wallet = pre.deploy_contract(
-        code=Op.POP(Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))) + ENDINGS[ending]
+        code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + ENDINGS[ending]
     )
     account = pre.fund_eoa(delegation=wallet)
     recorder = pre.deploy_contract(code=Op.SSTORE(0, Op.CALLER))
@@ -1951,8 +2009,7 @@ def test_selfdestruct_keeps_the_pending_delegation(
     """
     heir = pre.fund_eoa(amount=0)
     wallet = pre.deploy_contract(
-        code=Op.POP(Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)))
-        + Op.SELFDESTRUCT(heir)
+        code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + Op.SELFDESTRUCT(heir)
     )
     new_delegate = pre.deploy_contract(code=Op.STOP)
     account = pre.fund_eoa(amount=7, delegation=wallet)
@@ -2005,9 +2062,9 @@ def test_failed_inner_frame_keeps_the_outer_pending_delegation(
     wallet = pre.deploy_contract(
         code=Conditional(
             condition=Op.EQ(Op.CALLDATASIZE, 32),
-            if_true=Op.POP(Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)))
-            + ENDINGS[ending],
-            if_false=Op.SSTORE(1, Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)))
+            if_true=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + ENDINGS[ending],
+            if_false=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
+            + Op.SSTORE(1, 1)
             + Op.MSTORE(0, Op.CALLDATALOAD(32))
             # Not all the gas: a halt burns what the call was given.
             + Op.SSTORE(

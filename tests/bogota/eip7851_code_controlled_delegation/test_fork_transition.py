@@ -34,8 +34,7 @@ def test_instruction_runs_from_the_fork_block(
     of the fork.
     """
     wallet = pre.deploy_contract(
-        code=Op.SSTORE(1, Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)))
-        + Op.SSTORE(2, 1)
+        code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + Op.SSTORE(1, 1)
     )
     new_delegate = pre.deploy_contract(code=Op.STOP)
     before = pre.fund_eoa(delegation=wallet)
@@ -65,7 +64,7 @@ def test_instruction_runs_from_the_fork_block(
         post={
             before: Account(code=Spec.ECDSA_ENABLED + wallet, storage={}),
             after: Account(
-                code=Spec.ECDSA_DISABLED + new_delegate, storage={1: 1, 2: 1}
+                code=Spec.ECDSA_DISABLED + new_delegate, storage={1: 1}
             ),
         },
     )
