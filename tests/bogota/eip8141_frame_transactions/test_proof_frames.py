@@ -284,33 +284,12 @@ STATIC_CONSTRAINT_CASES = [
     pytest.param("data_64_bytes", id="data_64_bytes"),
     pytest.param("zero_key", id="zero_key", marks=pytest.mark.exception_test),
     pytest.param(
-        "commit_over_sig_hash",
-        id="commit_over_sig_hash",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param("commit_explicit_msg", id="commit_explicit_msg"),
-    pytest.param(
-        "commit_flag_on_verify",
-        id="commit_flag_on_verify",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        "commit_flag_on_default",
-        id="commit_flag_on_default",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
         "reserved_flag", id="reserved_flag", marks=pytest.mark.exception_test
-    ),
-    pytest.param(
-        "commit_and_reserved_flag",
-        id="commit_and_reserved_flag",
-        marks=pytest.mark.exception_test,
     ),
 ]
 """
-Cases of the static constraints on proof frames and on the proof flags of
-other frames, each invalid one marked as an exception test.
+Cases of the static constraints on proof frames, each invalid one marked
+as an exception test.
 """
 
 
@@ -365,28 +344,8 @@ def static_constraint_tx(
         case "zero_key":
             proof = contract_proof(verifier)
             proof.data = Bytes(bytes(32) + proof.data[32:])
-        case "commit_over_sig_hash":
-            proof = contract_proof(verifier, msg=None, commit=True)
-        case "commit_explicit_msg":
-            proof = contract_proof(verifier, proof=b"\x01", commit=True)
-            error = None
-        case "commit_flag_on_verify":
-            verify = Frame.verify(
-                flags=Spec.APPROVE_EXECUTION_AND_PAYMENT
-                | Spec.PROOF_COMMIT_FLAG
-            )
-        case "commit_flag_on_default":
-            body_frame = Frame.default(
-                target=target, flags=Spec.PROOF_COMMIT_FLAG
-            )
         case "reserved_flag":
             proof.flags = HexNumber(Spec.RESERVED_FLAG)
-        case "commit_and_reserved_flag":
-            # Valid as `commit_explicit_msg` without the reserved flag.
-            proof = contract_proof(verifier, proof=b"\x01", commit=True)
-            proof.flags = HexNumber(
-                Spec.PROOF_COMMIT_FLAG | Spec.RESERVED_FLAG
-            )
         case _:
             raise ValueError(case)
 
@@ -409,8 +368,8 @@ def test_proof_frame_static_constraints(
     case: str,
 ) -> None:
     """
-    Check each static constraint on proof frames, and on the proof flags
-    of other frames, with a valid counterpart where one exists.
+    Check each static constraint on proof frames, with a valid
+    counterpart where one exists.
     """
     sender, target, tx = static_constraint_tx(pre, case)
     if tx.error is None:
@@ -864,43 +823,6 @@ def test_protocol_verifier_charged_in_each_proof_frame(
         error=None if valid else INVALID_EXECUTION,
     )
     expect_outcome(state_test, pre, fork, sender, target, tx, valid)
-
-
-@pytest.mark.with_all_protocol_verifiers
-@pytest.mark.parametrize(
-    "with_uncommitted",
-    [
-        pytest.param(False, id="committed"),
-        pytest.param(True, id="committed_and_uncommitted"),
-    ],
-)
-def test_committed_protocol_verifier_claim(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    protocol_verifier: Address,
-    with_uncommitted: bool,
-) -> None:
-    """
-    Prove a claim over an explicit digest in a `PROOF_COMMIT` frame of a
-    protocol verifier, alone or next to its uncommitted twin: the flag
-    is no part of the claim, which `HASCLAIM` finds either way.
-    """
-    sender = pre.fund_eoa()
-    uncommitted = digest_proof(pre, protocol_verifier)
-    committed = uncommitted.copy(flags=Spec.PROOF_COMMIT_FLAG)
-    target, body_frame = claim_body(pre, committed)
-    tx = Transaction(
-        sender=sender,
-        frames=[
-            Frame.proof(sender),
-            committed,
-            *([uncommitted] if with_uncommitted else []),
-            Frame.verify(),
-            body_frame,
-        ],
-    )
-    expect_outcome(state_test, pre, fork, sender, target, tx, True)
 
 
 def test_secp256k1_claim_proved_by_two_signatures(
@@ -1727,9 +1649,6 @@ def test_pure_context_call_to_precompile(
 
 
 @pytest.mark.parametrize(
-    "commit", [pytest.param(False, id="uncommitted"), True]
-)
-@pytest.mark.parametrize(
     "proof_bytes",
     [
         pytest.param(b"\x00" * 33, id="zero_proof"),
@@ -1740,17 +1659,14 @@ def test_sig_hash_elides_proofs(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    commit: bool,
     proof_bytes: bytes,
 ) -> None:
     """
     Read the canonical signature hash, which elides each proof to its
-    length — and, with `PROOF_COMMIT`, its keccak256 digest — and price
-    the proof by its length alone.
+    length, and price the proof by its length alone.
 
-    The uncommitted variants share one hash, so a relayer can swap an
-    uncommitted proof of the same length without changing it; the
-    committed variants do not.
+    The variants share one hash, so a relayer can swap a proof for
+    another of the same length without changing it.
     """
     sender = pre.fund_eoa()
     verifier = accepting_verifier(pre)
@@ -1763,7 +1679,7 @@ def test_sig_hash_elides_proofs(
             nonce=0,
             frames=[
                 Frame.proof(sender),
-                contract_proof(verifier, proof=proof, commit=commit),
+                contract_proof(verifier, proof=proof),
                 Frame.verify(),
                 Frame.sender(target=recorder, code=recorder_code),
             ],
@@ -1773,7 +1689,7 @@ def test_sig_hash_elides_proofs(
     other = build(bytes(b ^ 0x5A for b in proof_bytes))
     sig_hash = tx.rlp_signing_bytes().keccak256()
     other_sig_hash = other.rlp_signing_bytes().keccak256()
-    assert (sig_hash == other_sig_hash) is not commit
+    assert sig_hash == other_sig_hash
 
     state_test(
         pre=pre,
@@ -2162,14 +2078,14 @@ def test_frameparam_of_proof_frames(
     """
     sender = pre.fund_eoa()
     verifier = accepting_verifier(pre)
-    proof = contract_proof(
-        verifier, proof=b"\x01" * 10, gas_limit=50_000, commit=True
-    )
+    proof = contract_proof(verifier, proof=b"\x01" * 10, gas_limit=50_000)
     params = {
         Spec.FRAMEPARAM_RESOLVED_TARGET: verifier,
         Spec.FRAMEPARAM_EXECUTION_GAS_LIMIT: 50_000,
         Spec.FRAMEPARAM_MODE: int(Spec.MODE_PROOF),
-        Spec.FRAMEPARAM_FLAGS: int(Spec.PROOF_COMMIT_FLAG),
+        # A proof frame sets no flags, so the slot is pre-set to a
+        # sentinel that only the read clears.
+        Spec.FRAMEPARAM_FLAGS: 0,
         Spec.FRAMEPARAM_DATA_LENGTH: 74,
         Spec.FRAMEPARAM_STATUS: int(Spec.STATUS_SUCCESS),
         Spec.FRAMEPARAM_STATE_GAS_LIMIT: 0,
@@ -2194,7 +2110,9 @@ def test_frameparam_of_proof_frames(
         code += Op.SSTORE(param, Op.FRAMEPARAM(1, param))
     for param in sender_proof_params:
         code += Op.SSTORE(sender_proof_slots + param, Op.FRAMEPARAM(0, param))
-    recorder = pre.deploy_contract(code=code + Op.STOP)
+    recorder = pre.deploy_contract(
+        code=code + Op.STOP, storage={Spec.FRAMEPARAM_FLAGS: 0xFF}
+    )
     tx = Transaction(
         sender=sender,
         frames=[
@@ -2372,25 +2290,16 @@ def test_verify_frame_cannot_read_proof_in_nested_call(
         pytest.param("copy_empty", id="framedatacopy_zero_length"),
     ],
 )
-@pytest.mark.parametrize(
-    "commit",
-    [
-        pytest.param(False, id="uncommitted"),
-        pytest.param(True, id="committed"),
-    ],
-)
 def test_non_verify_frame_cannot_read_proof(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     mode: str,
     opcode: str,
-    commit: bool,
 ) -> None:
     """
-    Halt a non-`VERIFY` frame reading a proof frame's data, committed or
-    not, even with a zero-length copy; the frame fails alone, forfeiting
-    its budget.
+    Halt a non-`VERIFY` frame reading a proof frame's data, even with a
+    zero-length copy; the frame fails alone, forfeiting its budget.
     """
     sender = pre.fund_eoa()
     match opcode:
@@ -2412,7 +2321,7 @@ def test_non_verify_frame_cannot_read_proof(
         sender=sender,
         frames=[
             Frame.proof(sender),
-            contract_proof(accepting_verifier(pre), commit=commit),
+            contract_proof(accepting_verifier(pre)),
             Frame.verify(),
             body,
         ],

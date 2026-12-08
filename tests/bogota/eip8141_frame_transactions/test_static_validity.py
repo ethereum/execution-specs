@@ -68,6 +68,27 @@ TX_FIELD_CASES = [
         marks=[pytest.mark.exception_test, pytest.mark.pre_alloc_mutable],
     ),
     pytest.param(
+        # The list is reserved for keyed nonces (EIP-8250) and must be
+        # empty: even the zero key is rejected.
+        dict(nonce_keys=[0]),
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="nonce_keys_zero_key",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        dict(nonce_keys=[1, 2]),
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="nonce_keys_two_keys",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        # A key wider than 256 bits never decodes.
+        dict(nonce_keys=[2**256]),
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="nonce_keys_key_out_of_range",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
         dict(max_fee=2**256),
         TransactionException.GASPRICE_OVERFLOW,
         id="max_fee_overflow",
@@ -488,18 +509,18 @@ FRAME_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # Only the reserved bits, so the approval, atomic batch and
-        # proof commit bits break no other rule.
-        [Frame.verify(), Frame.default(flags=0xF0)],
+        # Only the reserved bits, so the approval and atomic batch bits
+        # break no other rule.
+        [Frame.verify(), Frame.default(flags=0xF8)],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
         id="reserved_frame_flags_only",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # Only the lowest reserved bit, next to the proof commit bit.
+        # Only the lowest reserved bit, next to the atomic batch bit.
         [Frame.verify(), Frame.default(flags=Spec.RESERVED_FLAG)],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="reserved_frame_flag_bit_4",
+        id="reserved_frame_flag_bit_3",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
@@ -509,13 +530,13 @@ FRAME_CASES = [
             )
         ],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="reserved_frame_flag_bit_4_on_verify_frame",
+        id="reserved_frame_flag_bit_3_on_verify_frame",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
         [Frame.verify(), Frame.sender(flags=Spec.RESERVED_FLAG)],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="reserved_frame_flag_bit_4_on_sender_frame",
+        id="reserved_frame_flag_bit_3_on_sender_frame",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
@@ -525,7 +546,7 @@ FRAME_CASES = [
             Frame.default(),
         ],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="reserved_frame_flag_bit_4_on_atomic_batch_frame",
+        id="reserved_frame_flag_bit_3_on_atomic_batch_frame",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(

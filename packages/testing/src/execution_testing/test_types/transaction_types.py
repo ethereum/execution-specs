@@ -106,7 +106,6 @@ class FrameFlag(IntFlag):
     APPROVE_PAYMENT = 1
     APPROVE_EXECUTION = 2
     ATOMIC_BATCH = 4
-    PROOF_COMMIT = 8
 
 
 class FrameStatus(IntEnum):
@@ -501,7 +500,6 @@ class Frame(FrameGeneric[HexNumber]):
         key: Optional[BytesConvertible] = None,
         msg: Optional[BytesConvertible] = None,
         proof: Optional[BytesConvertible] = None,
-        commit: bool = False,
         **overrides: Any,
     ) -> Self:
         """
@@ -514,8 +512,8 @@ class Frame(FrameGeneric[HexNumber]):
         when the transaction is signed; until then the proof is a
         placeholder of the signature's length, which prices the same.
         An explicit `msg`, which must not be zero, is signed right away.
-        `commit` sets `PROOF_COMMIT`. The execution budget defaults to
-        exactly what a protocol verifier needs.
+        The execution budget defaults to exactly what a protocol verifier
+        needs.
         """
         mode = overrides.setdefault("mode", FrameMode.PROOF)
         assert mode == FrameMode.PROOF, f"not a PROOF frame: mode {mode}"
@@ -542,10 +540,7 @@ class Frame(FrameGeneric[HexNumber]):
                 )
                 proof = signer.sign_message(claim_msg)
 
-        flags = FrameFlag(int(overrides.get("flags", 0)))
-        if commit:
-            flags |= FrameFlag.PROOF_COMMIT
-        overrides["flags"] = flags
+        overrides["flags"] = FrameFlag(int(overrides.get("flags", 0)))
         overrides.setdefault("state_gas_limit", 0)
         target = overrides.get("target")
         if (
@@ -576,14 +571,11 @@ class Frame(FrameGeneric[HexNumber]):
         """
         Return the frame as the canonical signature hash includes it: a
         proof frame's `data` is replaced by its claim and its proof's
-        length, and, with `PROOF_COMMIT`, the proof's keccak256 digest.
+        length.
         """
         if int(self.mode) != FrameMode.PROOF:
             return self
-        proof = self.proof_bytes
-        elided: List[Any] = [self.proof_claim, len(proof)]
-        if int(self.flags) & FrameFlag.PROOF_COMMIT:
-            elided.append(bytes(keccak256(proof)))
+        elided: List[Any] = [self.proof_claim, len(self.proof_bytes)]
         return [
             int(self.mode),
             int(self.flags),
@@ -720,6 +712,7 @@ class TransactionGeneric(BaseModel, Generic[NumberBoundTypeVar]):
         default_factory=lambda: ChainConfigDefaults.chain_id,
         validate_default=True,
     )
+    nonce_keys: List[NumberBoundTypeVar] | None = None
     nonce: NumberBoundTypeVar = Field(0)  # type: ignore
     gas_price: NumberBoundTypeVar | None = None
     max_priority_fee_per_gas: NumberBoundTypeVar | None = None
@@ -1085,6 +1078,8 @@ class Transaction(
             assert self.sender is not None, (
                 "frame transactions require an explicit sender"
             )
+            if self.nonce_keys is None:
+                self.nonce_keys = []
             self._prove_sender()
         elif "v" not in self.model_fields_set and self.secret_key is None:
             if self.sender is not None:
@@ -1148,6 +1143,7 @@ class Transaction(
                 self.blob_versioned_hashes = []
         else:
             assert self.max_fee is None, "max_fee must be None"
+            assert self.nonce_keys is None, "nonce_keys must be None"
         if self.frames is None and self.ty != 3:
             assert self.blob_versioned_hashes is None, (
                 "blob_versioned_hashes must be None"
@@ -1714,6 +1710,7 @@ class Transaction(
             # EIP-8141: https://eips.ethereum.org/EIPS/eip-8141
             field_list = [
                 "chain_id",
+                "nonce_keys",
                 "nonce",
                 "sender",
                 "signing_frames",

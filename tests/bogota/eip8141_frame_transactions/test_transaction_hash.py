@@ -5,13 +5,11 @@ Transaction hash tests for
 A frame transaction is identified by
 `keccak256(0x06 || rlp([sig_hash, witness_hash]))`, where `witness_hash`
 is the keccak256 digest of the concatenated keccak256 digests of its
-proofs, in frame order. The canonical signature hash elides an
-uncommitted proof to its length, so the identifying hash alone tells
-apart two transactions that differ in such a proof.
+proofs, in frame order. The canonical signature hash elides every
+proof to its length, so the identifying hash alone tells apart two
+transactions that differ only in a proof.
 """
 
-import json
-from pathlib import Path
 from typing import Dict, List
 
 import pytest
@@ -26,6 +24,7 @@ from execution_testing import (
     TransactionTestFiller,
 )
 
+from .helpers import load_transaction_hash_vectors
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -33,16 +32,8 @@ REFERENCE_SPEC_VERSION = ref_spec_8141.version
 
 pytestmark = pytest.mark.valid_from("Bogota")
 
-HASH_VECTORS = {
-    vector["name"]: vector
-    for vector in json.loads(
-        (Path(__file__).parent / "transaction_hash_vectors.json").read_text()
-    )
-}
-"""
-The EIP's transaction hash vectors, by name: a copy of its
-`assets/eip-8141/transaction-hash-vectors.json`.
-"""
+HASH_VECTORS = load_transaction_hash_vectors()
+"""The EIP's transaction hash vectors, by name."""
 
 VECTOR_VERIFIER = Address(0x2222222222222222222222222222222222222222)
 """Verifier the proof frames of the vectors name."""
@@ -53,9 +44,7 @@ VECTOR_BLOB_HASH = Hash(
 """Blob versioned hash the vectors with two proof frames carry."""
 
 
-def vector_proof(
-    key: int, msg: int, proof: bytes, commit: bool = False
-) -> Frame:
+def vector_proof(*, key: int, msg: int, proof: bytes) -> Frame:
     """Return a proof frame as the vectors budget it."""
     return Frame.proof(
         key=Hash(key),
@@ -63,24 +52,23 @@ def vector_proof(
         proof=proof,
         target=VECTOR_VERIFIER,
         gas_limit=8_000,
-        commit=commit,
     )
 
 
 VECTOR_PROOF_FRAMES: Dict[str, List[Frame]] = {
     "no-proofs": [],
-    "empty-proof": [vector_proof(1, 0, b"")],
+    "empty-proof": [vector_proof(key=1, msg=0, proof=b"")],
     "mixed": [
-        vector_proof(1, 0, b"\x00\x01"),
-        vector_proof(2, 3, b"\x00\x02", commit=True),
+        vector_proof(key=1, msg=0, proof=b"\x00\x01"),
+        vector_proof(key=2, msg=3, proof=b"\x00\x02"),
     ],
-    "replace-uncommitted": [
-        vector_proof(1, 0, b"\x00\x02"),
-        vector_proof(2, 3, b"\x00\x02", commit=True),
+    "replace-sighash-proof": [
+        vector_proof(key=1, msg=0, proof=b"\x00\x02"),
+        vector_proof(key=2, msg=3, proof=b"\x00\x02"),
     ],
-    "replace-committed": [
-        vector_proof(1, 0, b"\x00\x01"),
-        vector_proof(2, 3, b"\x00\x01", commit=True),
+    "replace-explicit-proof": [
+        vector_proof(key=1, msg=0, proof=b"\x00\x01"),
+        vector_proof(key=2, msg=3, proof=b"\x00\x01"),
     ],
 }
 """The proof frames of each vector, which is all the vectors differ in."""
@@ -128,20 +116,12 @@ def test_transaction_hash_vectors(
     tx = vector_transaction(name)
 
     # The transaction built from the vector's fields is the vector's.
-    assert tx.with_signature_and_sender().rlp() == Bytes(
-        vector["rawTransaction"]
-    )
-    assert tx.rlp_signing_bytes().keccak256() == Hash(vector["sigHash"])
-    assert tx.hash == Hash(vector["txHash"])
+    assert tx.with_signature_and_sender().rlp() == vector.raw_transaction
+    assert tx.rlp_signing_bytes().keccak256() == vector.sig_hash
+    assert tx.hash == vector.tx_hash
 
     transaction_test(tx=tx)
 
-
-COMMITTED_KEY = 1
-"""Claim key of the committed proof frame."""
-
-UNCOMMITTED_KEY = 2
-"""Claim key of the uncommitted proof frames."""
 
 PROOFS = [bytes([byte]) * 4 for byte in (1, 2, 3)]
 """Three proofs of one length."""
@@ -150,19 +130,8 @@ PROOFS = [bytes([byte]) * 4 for byte in (1, 2, 3)]
 @pytest.mark.parametrize(
     "variant,same_signature_hash",
     [
-        pytest.param(
-            "uncommitted_proof_replaced",
-            True,
-            id="uncommitted_proof_replaced",
-        ),
-        pytest.param(
-            "uncommitted_proofs_swapped",
-            True,
-            id="uncommitted_proofs_swapped",
-        ),
-        pytest.param(
-            "committed_proof_replaced", False, id="committed_proof_replaced"
-        ),
+        pytest.param("proof_replaced", True, id="proof_replaced"),
+        pytest.param("proofs_swapped", True, id="proofs_swapped"),
         pytest.param("proof_frame_repeated", False, id="proof_frame_repeated"),
     ],
 )
@@ -177,21 +146,17 @@ def test_transaction_hash_covers_proofs(
     order: it differs from that of the same transaction with one proof
     replaced, two proofs swapped, or a proof frame repeated.
 
-    The canonical signature hash elides an uncommitted proof to its
-    length, so replacing such a proof, or swapping two of them under one
-    claim, leaves that hash as it was: there only the witness tells the
-    two transactions apart.
+    The canonical signature hash elides every proof to its length, so
+    replacing a proof, or swapping two of them under one claim, leaves
+    that hash as it was: there only the witness tells the two
+    transactions apart.
     """
     sender = pre.fund_eoa()
     verifier = pre.fund_eoa(amount=0)
 
-    def proof_frame(key: int, proof: bytes) -> Frame:
+    def proof_frame(proof: bytes) -> Frame:
         return Frame.proof(
-            key=Hash(key),
-            msg=Hash(1),
-            proof=proof,
-            target=verifier,
-            commit=key == COMMITTED_KEY,
+            key=Hash(1), msg=Hash(1), proof=proof, target=verifier
         )
 
     def build(proof_frames: List[Frame]) -> Transaction:
@@ -205,27 +170,17 @@ def test_transaction_hash_covers_proofs(
             ],
         )
 
-    committed = proof_frame(COMMITTED_KEY, PROOFS[0])
-    uncommitted = [
-        proof_frame(UNCOMMITTED_KEY, PROOFS[0]),
-        proof_frame(UNCOMMITTED_KEY, PROOFS[1]),
-    ]
-    if variant == "uncommitted_proof_replaced":
-        proof_frames = [
-            committed,
-            uncommitted[0],
-            proof_frame(UNCOMMITTED_KEY, PROOFS[2]),
-        ]
-    elif variant == "uncommitted_proofs_swapped":
-        proof_frames = [committed, uncommitted[1], uncommitted[0]]
-    elif variant == "committed_proof_replaced":
-        proof_frames = [proof_frame(COMMITTED_KEY, PROOFS[1]), *uncommitted]
+    original_frames = [proof_frame(PROOFS[0]), proof_frame(PROOFS[1])]
+    if variant == "proof_replaced":
+        proof_frames = [original_frames[0], proof_frame(PROOFS[2])]
+    elif variant == "proofs_swapped":
+        proof_frames = [original_frames[1], original_frames[0]]
     elif variant == "proof_frame_repeated":
-        proof_frames = [committed, *uncommitted, uncommitted[1]]
+        proof_frames = [*original_frames, original_frames[1]]
     else:
         raise ValueError(f"unknown variant: {variant}")
 
-    original = build([committed, *uncommitted])
+    original = build(original_frames)
     tx = build(proof_frames)
     signature_hash = tx.rlp_signing_bytes().keccak256()
     original_signature_hash = original.rlp_signing_bytes().keccak256()
