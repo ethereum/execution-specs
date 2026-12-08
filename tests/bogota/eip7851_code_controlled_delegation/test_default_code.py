@@ -110,9 +110,7 @@ def skipped_frame() -> Frame:
     return next_frame(outcome=FrameOutcome.SKIPPED)
 
 
-def halting_frames(
-    fork: Fork, delegate: Address, delegate_warm: bool = False
-) -> List[Frame]:
+def halting_frames(fork: Fork, delegate: Address) -> List[Frame]:
     """
     Return the operation's frame for a `delegate` it halts on, which
     costs the frame its execution budget, and the skipped next frame.
@@ -121,7 +119,6 @@ def halting_frames(
         set_delegate_frame(
             fork,
             set_delegate(delegate),
-            delegate_warm=delegate_warm,
             outcome=FrameOutcome.HALT,
             state_gas_used=0,
         ),
@@ -413,7 +410,7 @@ def test_halts_for_a_precompile_delegate(
 ) -> None:
     """Halt for a delegate that is a precompile, which holds no code."""
     account = pre.fund_eoa()
-    frames = halting_frames(fork, Address(precompile), delegate_warm=True)
+    frames = halting_frames(fork, Address(precompile))
     state_test(
         pre=pre,
         tx=transaction(account, fork, frames),
@@ -591,14 +588,15 @@ def test_pays_for_an_account_that_does_not_exist_yet(
     )
 
 
-@pytest.mark.parametrize("value", ["one_wei", "above_the_balance"])
+@pytest.mark.parametrize("value", ["one_wei", "the_whole_balance"])
 def test_value_is_checked_before_the_operation(
     state_test: StateTestFiller, pre: Alloc, fork: Fork, value: str
 ) -> None:
     """
     Revert, for the frame's entry cost alone, a frame that carries more
-    value than the sender holds, as a call would, and run the operation
-    in a frame whose value the sender can cover.
+    value than the sender has left once the transaction's maximum cost
+    is collected, as a call would, and run the operation in a frame
+    whose value the sender can cover.
     """
     wallet = pre.deploy_contract(code=WALLET)
     balance = 10**18
@@ -609,12 +607,12 @@ def test_value_is_checked_before_the_operation(
             wallet_frame(fork),
         ]
         after = Account(code=Spec.ECDSA_DISABLED + wallet, storage={1: 1})
-    elif value == "above_the_balance":
+    elif value == "the_whole_balance":
         frames = [
             set_delegate_frame(
                 fork,
                 set_delegate(wallet),
-                value=balance + 1,
+                value=balance,
                 outcome=FrameOutcome.REVERT,
                 execution_gas=0,
                 state_gas_used=0,
@@ -661,9 +659,9 @@ def test_block_access_list_holds_the_delegate_once_it_is_charged(
         follower = wallet_frame(fork)
         written = True
     elif shape == "undone_by_the_next_frame":
-        delegate = pre.deploy_contract(code=Op.INVALID)
         fields = {"outcome": FrameOutcome.UNROLLED, "state_gas_used": 0}
-        follower = next_frame(outcome=FrameOutcome.HALT)
+        # Too little gas to enter, so this frame never loads the delegate.
+        follower = next_frame(outcome=FrameOutcome.HALT, gas_limit=1)
     elif shape == "refused_delegate":
         delegate = pre.fund_eoa()
         fields = {"outcome": FrameOutcome.HALT, "state_gas_used": 0}
