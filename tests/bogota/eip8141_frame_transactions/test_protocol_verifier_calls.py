@@ -85,12 +85,14 @@ VERIFIER_GAS = {
 
 def accepted_input(pre: Alloc, protocol_verifier: Address) -> Bytes:
     """
-    Return `key || msg || proof` data which `protocol_verifier` accepts
-    as the data of a proof frame.
+    Return the input `key || msg || proof` which `protocol_verifier`
+    accepts as that of a proof frame.
     """
-    return protocol_verifier_proof(
+    frame = protocol_verifier_proof(
         protocol_verifier, pre.fund_eoa(amount=0), msg=DIGEST
-    ).data
+    )
+    assert frame.proof_bytes is not None
+    return Bytes(frame.proof_claim + frame.proof_bytes)
 
 
 @pytest.mark.with_all_protocol_verifiers

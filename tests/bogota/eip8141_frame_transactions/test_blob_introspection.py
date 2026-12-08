@@ -249,8 +249,8 @@ def test_blob_transaction_with_contract_verifier(
         )
 
     tx = build(hashes)
-    sig_hash = tx.rlp_signing_bytes().keccak256()
-    assert sig_hash != build(hashes[:1]).rlp_signing_bytes().keccak256()
+    sig_hash = tx.signature_hash
+    assert sig_hash != build(hashes[:1]).signature_hash
 
     state_test(
         pre=pre,

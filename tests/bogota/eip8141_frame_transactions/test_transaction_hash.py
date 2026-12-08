@@ -2,11 +2,10 @@
 Transaction hash tests for
 [EIP-8141: Frame Transaction](https://eips.ethereum.org/EIPS/eip-8141).
 
-A frame transaction is identified by
-`keccak256(0x06 || rlp([sig_hash, witness_hash]))`, where `witness_hash`
-is the keccak256 digest of the concatenated keccak256 digests of its
-proofs, in frame order. The canonical signature hash elides every
-proof to its length, so the identifying hash alone tells apart two
+A frame transaction is identified by `keccak256(0x06 || root)`, with
+`root` the hash tree root of the transaction, which covers its proofs.
+The canonical signature hash covers only the payload, which holds each
+proof's length, so the identifying hash alone tells apart two
 transactions that differ only in a proof.
 """
 
@@ -117,7 +116,14 @@ def test_transaction_hash_vectors(
 
     # The transaction built from the vector's fields is the vector's.
     assert tx.with_signature_and_sender().rlp() == vector.raw_transaction
-    assert tx.rlp_signing_bytes().keccak256() == vector.sig_hash
+    ssz = tx.to_ssz()
+    assert ssz.payload.hash_tree_root() == vector.payload_root
+    assert ssz.proofs.hash_tree_root() == vector.proofs_root
+    assert [proof.hash_tree_root() for proof in ssz.proofs] == (
+        vector.proof_roots
+    )
+    assert ssz.hash_tree_root() == vector.tx_root
+    assert tx.signature_hash == vector.sig_hash
     assert tx.hash == vector.tx_hash
 
     transaction_test(tx=tx)
@@ -146,9 +152,9 @@ def test_transaction_hash_covers_proofs(
     order: it differs from that of the same transaction with one proof
     replaced, two proofs swapped, or a proof frame repeated.
 
-    The canonical signature hash elides every proof to its length, so
+    The canonical signature hash covers only each proof's length, so
     replacing a proof, or swapping two of them under one claim, leaves
-    that hash as it was: there only the witness tells the two
+    that hash as it was: there only the transaction's root tells the two
     transactions apart.
     """
     sender = pre.fund_eoa()
@@ -182,8 +188,8 @@ def test_transaction_hash_covers_proofs(
 
     original = build(original_frames)
     tx = build(proof_frames)
-    signature_hash = tx.rlp_signing_bytes().keccak256()
-    original_signature_hash = original.rlp_signing_bytes().keccak256()
+    signature_hash = tx.signature_hash
+    original_signature_hash = original.signature_hash
     assert (signature_hash == original_signature_hash) is same_signature_hash
     assert tx.hash != original.hash
     # The hash is not that of the transaction's encoding.

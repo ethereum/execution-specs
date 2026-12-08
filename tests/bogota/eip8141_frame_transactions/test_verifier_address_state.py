@@ -208,7 +208,10 @@ def test_proof_frame_ignores_code_at_verifier(
     sender = pre.fund_eoa()
     proof = digest_proof(pre, protocol_verifier)
     if not valid:
-        proof.data = Bytes(proof.data[:-1] + bytes([proof.data[-1] ^ 1]))
+        assert proof.proof_bytes is not None
+        proof.proof_bytes = Bytes(
+            proof.proof_bytes[:-1] + bytes([proof.proof_bytes[-1] ^ 1])
+        )
 
     tx = Transaction(
         sender=sender,

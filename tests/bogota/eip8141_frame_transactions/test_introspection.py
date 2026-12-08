@@ -126,7 +126,7 @@ def test_txparam_sender_and_sig_hash(
         + Op.STOP
     )
     tx = probe_transaction(sender, probe)
-    sig_hash = tx.rlp_signing_bytes().keccak256()
+    sig_hash = tx.signature_hash
     assert sig_hash != tx.hash
 
     state_test(

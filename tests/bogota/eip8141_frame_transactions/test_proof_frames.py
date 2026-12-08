@@ -272,16 +272,33 @@ STATIC_CONSTRAINT_CASES = [
     pytest.param(
         "state_gas", id="state_gas", marks=pytest.mark.exception_test
     ),
-    pytest.param("value", id="value", marks=pytest.mark.exception_test),
     pytest.param(
-        "empty_data", id="empty_data", marks=pytest.mark.exception_test
-    ),
-    pytest.param(
-        "data_63_bytes",
-        id="data_63_bytes",
+        "basic_frame_in_proof_mode",
+        id="basic_frame_in_proof_mode",
         marks=pytest.mark.exception_test,
     ),
-    pytest.param("data_64_bytes", id="data_64_bytes"),
+    pytest.param(
+        "proof_frame_in_sender_mode",
+        id="proof_frame_in_sender_mode",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "proof_shorter_than_length",
+        id="proof_shorter_than_length",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "proof_longer_than_length",
+        id="proof_longer_than_length",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "proof_missing", id="proof_missing", marks=pytest.mark.exception_test
+    ),
+    pytest.param(
+        "extra_proof", id="extra_proof", marks=pytest.mark.exception_test
+    ),
+    pytest.param("empty_proof", id="empty_proof"),
     pytest.param("zero_key", id="zero_key", marks=pytest.mark.exception_test),
     pytest.param(
         "reserved_flag", id="reserved_flag", marks=pytest.mark.exception_test
@@ -303,22 +320,30 @@ def static_constraint_tx(
     sender = pre.fund_eoa()
     target = body_target(pre)
     verifier = accepting_verifier(pre)
-    proof: Frame = contract_proof(verifier)
+    proof_bytes = b"\x5a"
+    proof: Frame = contract_proof(verifier, proof=proof_bytes)
     error: TransactionException | None = INVALID_FORMAT
     verify = Frame.verify()
     body_frame = body(target)
     frames: List[Frame]
+    sender_proof = Frame.proof(sender)
+    # The sender's proof is signed with the transaction, so a case that
+    # sets the proofs itself carries its placeholder: the case is
+    # invalid before any proof is verified.
+    signed_later = sender_proof.proof_bytes
+    assert signed_later is not None
+    proofs: List[bytes] | None = None
 
     match case:
         case "valid":
             error = None
         case "after_verify_frame":
-            frames = [Frame.proof(sender), verify, proof, body_frame]
+            frames = [sender_proof, verify, proof, body_frame]
         case "after_sender_frame":
-            frames = [Frame.proof(sender), verify, body_frame, proof]
+            frames = [sender_proof, verify, body_frame, proof]
         case "between_proofs_and_default":
             frames = [
-                Frame.proof(sender),
+                sender_proof,
                 Frame.default(target=target),
                 proof,
                 verify,
@@ -332,18 +357,36 @@ def static_constraint_tx(
             proof.flags = HexNumber(FrameFlag.ATOMIC_BATCH)
         case "state_gas":
             proof.state_gas_limit = HexNumber(1)
-        case "value":
-            proof.value = HexNumber(1)
-        case "empty_data":
-            proof.data = Bytes(b"")
-        case "data_63_bytes":
-            proof.data = Bytes(proof.data[:63])
-        case "data_64_bytes":
-            # The proof is empty; the claim still reaches the verifier.
+        case "basic_frame_in_proof_mode":
+            # Without a claim the frame is a `BasicFrame`, whose proof the
+            # transaction still carries, so only its option is wrong.
+            proof = Frame(
+                mode=Spec.MODE_PROOF,
+                target=verifier,
+                gas_limit=proof.gas_limit,
+                state_gas_limit=0,
+            )
+            proofs = [signed_later, proof_bytes]
+        case "proof_frame_in_sender_mode":
+            # The frame keeps its claim, so it is a `ProofFrame`, and the
+            # transaction carries a proof for the `PROOF` frames alone.
+            proof.mode = HexNumber(Spec.MODE_SENDER)
+            proofs = [signed_later]
+        case "proof_shorter_than_length":
+            proofs = [signed_later, proof_bytes[:-1]]
+        case "proof_longer_than_length":
+            proofs = [signed_later, proof_bytes + b"\x00"]
+        case "proof_missing":
+            proofs = [signed_later]
+        case "extra_proof":
+            proofs = [signed_later, proof_bytes, b""]
+        case "empty_proof":
+            # The claim still reaches the verifier.
+            proof = contract_proof(verifier)
             error = None
         case "zero_key":
-            proof = contract_proof(verifier)
-            proof.data = Bytes(bytes(32) + proof.data[32:])
+            assert proof.claim is not None
+            proof.claim = proof.claim.model_copy(update={"key": Hash(0)})
         case "reserved_flag":
             proof.flags = HexNumber(Spec.RESERVED_FLAG)
         case _:
@@ -354,9 +397,14 @@ def static_constraint_tx(
         "after_sender_frame",
         "between_proofs_and_default",
     ):
-        frames = [Frame.proof(sender), proof, verify, body_frame]
+        frames = [sender_proof, proof, verify, body_frame]
 
-    tx = Transaction(sender=sender, frames=frames, error=error)
+    tx = Transaction(
+        sender=sender,
+        frames=frames,
+        error=error,
+        **({} if proofs is None else {"proofs": proofs}),
+    )
     return sender, target, tx
 
 
@@ -426,9 +474,20 @@ def test_leading_proof_frames(
 # --- Protocol verifiers ----------------------------------------------------
 
 
+def with_claim_and_proof(frame: Frame, claim: bytes, proof: bytes) -> Frame:
+    """Return the proof frame `frame` proving `claim` with `proof`."""
+    assert frame.claim is not None
+    frame.claim = frame.claim.model_copy(
+        update={"key": Hash(claim[:32]), "msg": Hash(claim[32:])}
+    )
+    frame.proof_bytes = Bytes(proof)
+    return frame
+
+
 def secp256k1_invalid_proof(signer: EOA, variant: str) -> Frame:
     """Return a secp256k1 proof of `DIGEST` varied as `variant` says."""
     frame = Frame.proof(signer, msg=DIGEST)
+    assert frame.proof_bytes is not None
     proof = bytes(frame.proof_bytes)
     claim = bytes(frame.proof_claim)
     match variant:
@@ -469,8 +528,7 @@ def secp256k1_invalid_proof(signer: EOA, variant: str) -> Frame:
             claim = claim[:32] + bytes(Hash(2))
         case _:
             raise ValueError(variant)
-    frame.data = Bytes(claim + proof)
-    return frame
+    return with_claim_and_proof(frame, claim, proof)
 
 
 P256_KEY_VARIANTS = (
@@ -530,8 +588,7 @@ def p256_invalid_proof(variant: str) -> Frame:
             raise ValueError(variant)
     if variant in P256_KEY_VARIANTS:
         claim = bytes(p256_key(proof)) + claim[32:]
-    frame.data = Bytes(claim + proof)
-    return frame
+    return with_claim_and_proof(frame, claim, proof)
 
 
 def leansphincs_invalid_proof(variant: str) -> Frame:
@@ -1043,8 +1100,8 @@ def test_sender_as_verifier(
     gas_delta: int,
 ) -> None:
     """
-    Resolve a proof frame with an empty target to the sender, whose code
-    is then the verifier: it runs in the pure context, its entry access
+    Name the sender as a proof frame's verifier: its code runs in the
+    pure context, its entry access
     is charged as cold although the sender is warm in every other frame,
     and `HASCLAIM` finds the claim under the sender as its verifier.
     """
@@ -1071,6 +1128,7 @@ def test_sender_as_verifier(
                 key=Hash(1),
                 msg=DIGEST,
                 proof=b"",
+                target=sender,
                 code=verifier_path,
                 gas_limit_delta=gas_delta,
             ),
@@ -1100,7 +1158,6 @@ def test_sender_as_verifier(
     [
         pytest.param("empty_account", id="empty_account"),
         pytest.param("nonexistent", id="nonexistent"),
-        pytest.param("sender_default", id="sender_resolved"),
         pytest.param("delegated", id="delegated_to_accepting"),
         pytest.param("delegated_to_identity", id="delegated_to_identity"),
     ],
@@ -1126,10 +1183,6 @@ def test_contract_verifier_without_code(
             proof = contract_proof(pre.fund_eoa(amount=1))
         case "nonexistent":
             proof = contract_proof(Address(0xDEAD0001))
-        case "sender_default":
-            # An empty target resolves to the sender, an EOA.
-            proof = contract_proof(sender)
-            proof.target = None
         case "delegated":
             proof = contract_proof(
                 pre.fund_eoa(delegation=accepting_verifier(pre))
@@ -1691,8 +1744,8 @@ def test_sig_hash_elides_proofs(
 
     tx = build(proof_bytes).resolve_frames(fork)
     other = build(bytes(b ^ 0x5A for b in proof_bytes))
-    sig_hash = tx.rlp_signing_bytes().keccak256()
-    other_sig_hash = other.rlp_signing_bytes().keccak256()
+    sig_hash = tx.signature_hash
+    other_sig_hash = other.signature_hash
     assert sig_hash == other_sig_hash
 
     state_test(
@@ -1742,9 +1795,7 @@ def test_sig_hash_covers_proof_claims(
     state_test(
         pre=pre,
         tx=tx,
-        post={
-            recorder: Account(storage={0: tx.rlp_signing_bytes().keccak256()})
-        },
+        post={recorder: Account(storage={0: tx.signature_hash})},
     )
 
 
@@ -1832,8 +1883,9 @@ def test_default_code_claim(
                 accepting_verifier(pre),
                 msg=None,
             )
-            proof.data = Bytes(
-                bytes(sender).rjust(32, b"\x00") + proof.data[32:]
+            assert proof.claim is not None
+            proof.claim = proof.claim.model_copy(
+                update={"key": Hash(bytes(sender), left_padding=True)}
             )
             proofs = [proof]
         case _:
