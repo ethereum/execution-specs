@@ -69,29 +69,88 @@ def proof_frame(tx: Dict[str, Any]) -> Dict[str, Any]:
 
 Edit = Callable[[Dict[str, Any]], None]
 
-MALFORMED: Dict[str, Edit] = {
-    "proofs_missing": lambda tx: tx.pop("proofs"),
-    "proofs_null": lambda tx: tx.update(proofs=None),
-    "proof_not_string": lambda tx: tx.update(proofs=[1]),
-    "proof_not_hex": lambda tx: tx.update(proofs=["0xzz"]),
-    "proof_length_missing": lambda tx: proof_frame(tx).pop("proofLength"),
-    "proof_length_null": lambda tx: proof_frame(tx).update(proofLength=None),
-    "target_missing": lambda tx: proof_frame(tx).pop("target"),
-    "target_empty": lambda tx: proof_frame(tx).update(target=""),
-    "target_0x": lambda tx: proof_frame(tx).update(target="0x"),
-    "claim_null": lambda tx: proof_frame(tx).update(claim=None),
-    "claim_key_missing": lambda tx: proof_frame(tx)["claim"].pop("key"),
-    "claim_msg_missing": lambda tx: proof_frame(tx)["claim"].pop("msg"),
-}
-"""JSON no encoding of a frame transaction can produce."""
-
-INVALID: Dict[str, Edit] = {
-    "undefined_mode": lambda tx: proof_frame(tx).update(mode="0x4"),
-    "reserved_flag": lambda tx: proof_frame(tx).update(flags="0x8"),
-    "gas_limit_overflow": lambda tx: proof_frame(tx).update(
-        gasLimit=hex(2**64)
+MALFORMED = [
+    pytest.param(
+        lambda tx: tx.pop("proofs"), "without proofs", id="proofs_missing"
     ),
-}
+    pytest.param(
+        lambda tx: tx.update(proofs=None),
+        "proofs: 'NoneType'",
+        id="proofs_null",
+    ),
+    pytest.param(
+        lambda tx: tx.update(proofs=[1]),
+        "proofs: 'int'",
+        id="proof_not_string",
+    ),
+    pytest.param(
+        lambda tx: tx.update(proofs=["0xzz"]),
+        "proofs: non-hexadecimal",
+        id="proof_not_hex",
+    ),
+    pytest.param(
+        lambda tx: proof_frame(tx).pop("proofLength"),
+        "KeyError('proofLength')",
+        id="proof_length_missing",
+    ),
+    pytest.param(
+        lambda tx: proof_frame(tx).update(proofLength=None),
+        "int() argument",
+        id="proof_length_null",
+    ),
+    pytest.param(
+        lambda tx: proof_frame(tx).pop("target"),
+        "KeyError('target')",
+        id="target_missing",
+    ),
+    pytest.param(
+        lambda tx: proof_frame(tx).update(target=""),
+        "KeyError('target')",
+        id="target_empty",
+    ),
+    pytest.param(
+        lambda tx: proof_frame(tx).update(target="0x"),
+        "KeyError('target')",
+        id="target_0x",
+    ),
+    pytest.param(
+        lambda tx: proof_frame(tx).update(claim=None),
+        "not subscriptable",
+        id="claim_null",
+    ),
+    pytest.param(
+        lambda tx: proof_frame(tx)["claim"].pop("key"),
+        "KeyError('key')",
+        id="claim_key_missing",
+    ),
+    pytest.param(
+        lambda tx: proof_frame(tx)["claim"].pop("msg"),
+        "KeyError('msg')",
+        id="claim_msg_missing",
+    ),
+]
+"""
+JSON no encoding of a frame transaction can produce, each with the part
+of its error that shows the edited field is the one that failed.
+"""
+
+INVALID = [
+    pytest.param(
+        lambda tx: proof_frame(tx).update(mode="0x4"),
+        "valid FrameMode",
+        id="undefined_mode",
+    ),
+    pytest.param(
+        lambda tx: proof_frame(tx).update(flags="0x8"),
+        "FrameFlag",
+        id="reserved_flag",
+    ),
+    pytest.param(
+        lambda tx: proof_frame(tx).update(gasLimit=hex(2**64)),
+        "OverflowError",
+        id="gas_limit_overflow",
+    ),
+]
 """Field values a frame transaction's decoding rejects."""
 
 
@@ -101,15 +160,13 @@ def load(tx: Dict[str, Any]) -> Any:
     return TransactionLoad(tx, fork).read()
 
 
-def mapped(edit: Edit) -> Any:
-    """Return what EELS's exception mapper makes of the edit's error."""
+def rejection(edit: Edit) -> str:
+    """Return the error the t8n records for the edited transaction."""
     tx = deepcopy(FRAME_TX)
     edit(tx)
     with pytest.raises(UnsupportedTxError) as e:
         load(tx)
-    return ExecutionSpecsExceptionMapper().message_to_exception(
-        str(e.value.args[-1])
-    )
+    return f"Failed transaction: {e.value!r}"
 
 
 def test_frame_tx_loads() -> None:
@@ -117,16 +174,27 @@ def test_frame_tx_loads() -> None:
     load(deepcopy(FRAME_TX))
 
 
-@pytest.mark.parametrize("edit", MALFORMED.values(), ids=MALFORMED.keys())
-def test_malformed_frame_json_maps_to_no_exception(edit: Edit) -> None:
+@pytest.mark.parametrize("edit,cause", MALFORMED)
+def test_malformed_frame_json_maps_to_no_exception(
+    edit: Edit, cause: str
+) -> None:
     """
     Malformed JSON is a fault of whatever wrote it, so it must not pass
     an exception test expecting a format error.
     """
-    assert not isinstance(mapped(edit), list)
+    message = rejection(edit)
+    assert cause in message
+    mapped = ExecutionSpecsExceptionMapper().message_to_exception(message)
+    assert not isinstance(mapped, list)
 
 
-@pytest.mark.parametrize("edit", INVALID.values(), ids=INVALID.keys())
-def test_invalid_frame_field_maps_to_format_error(edit: Edit) -> None:
+@pytest.mark.parametrize("edit,cause", INVALID)
+def test_invalid_frame_field_maps_to_format_error(
+    edit: Edit, cause: str
+) -> None:
     """An invalid field value maps to the frame format error."""
-    assert mapped(edit) == [TransactionException.TYPE_6_INVALID_FRAME_FORMAT]
+    message = rejection(edit)
+    assert cause in message
+    assert ExecutionSpecsExceptionMapper().message_to_exception(message) == [
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT
+    ]
