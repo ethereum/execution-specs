@@ -34,7 +34,6 @@ from .exceptions import (
 )
 from .fixtures import BaseFixture, FixtureCollector
 from .forks import (
-    PROOFS_OF_POSSESSION,
     BuilderDepositRequest,
     BuilderExitRequest,
     ConsolidationRequest,
@@ -44,7 +43,6 @@ from .forks import (
     GasCosts,
     PQBuilderRegistrationRequest,
     PQValidatorRegistrationRequest,
-    ProofOfPossession,
     RefundTypes,
     Requests,
     SystemCallPhase,
@@ -175,7 +173,6 @@ from .vm import (
 __all__ = (
     "LEANSPHINCS_VERIFIER",
     "P256_VERIFIER",
-    "PROOFS_OF_POSSESSION",
     "SECP256K1_VERIFIER",
     "DETERMINISTIC_FACTORY_ADDRESS",
     "AccessList",
@@ -268,7 +265,6 @@ __all__ = (
     "PQBuilderRegistrationRequest",
     "PQValidatorRegistrationRequest",
     "ParameterSet",
-    "ProofOfPossession",
     "RecipientType",
     "ReferenceSpec",
     "ReferenceSpecTypes",

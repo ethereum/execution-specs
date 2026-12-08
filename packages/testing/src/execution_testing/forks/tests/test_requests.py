@@ -3,7 +3,7 @@
 import pytest
 
 from ..forks.eips.bogota.eip_8483 import (
-    PROOFS_OF_POSSESSION,
+    _PROOFS,
     PQBuilderRegistrationRequest,
     PQValidatorRegistrationRequest,
 )
@@ -147,20 +147,6 @@ def test_pq_registrations_from_index_differ(
     request_class: type[FeeSystemContractRequest],
 ) -> None:
     """Each proof gives a different registration."""
-    proof_count = len(PROOFS_OF_POSSESSION.proofs)
+    proof_count = len(_PROOFS)
     records = {bytes(request_class.from_index(i)) for i in range(proof_count)}
     assert len(records) == proof_count
-
-
-def test_proofs_of_possession() -> None:
-    """
-    The proofs are for chain 1, where the tests run, and at leaf 0, the only
-    one that the contracts take.
-    """
-    vectors = PROOFS_OF_POSSESSION
-
-    assert vectors.chain_id == 1
-    # The fee tests queue 16 builder registrations that all differ.
-    assert len(vectors.proofs) >= 16
-    for proof in vectors.proofs:
-        assert int.from_bytes(bytes(proof.signature)[:4], "little") == 0

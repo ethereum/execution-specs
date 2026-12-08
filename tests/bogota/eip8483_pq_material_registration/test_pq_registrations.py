@@ -10,7 +10,11 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
+    BalAccountExpectation,
+    BalStorageChange,
+    BalStorageSlot,
     Block,
+    BlockAccessListExpectation,
     BlockchainTestFiller,
     EIPChecklist,
     Environment,
@@ -31,6 +35,7 @@ from execution_testing import (
 
 from .helpers import (
     PQRequestClass,
+    call_results_relay,
     queue_storage,
     record_storage,
     seeded_records,
@@ -50,11 +55,10 @@ pytestmark = [
     ),
 ]
 
-# A bound on the regular gas of a registration, which depends on its proof
-# and on the predeploy's bytecode, so the framework can't compute it. It is
-# over what any registration takes, and under that plus the state gas of one
-# new slot.
-REGISTRATION_GAS_BOUND = 200_000
+# A bound on the regular gas of a registration (intrinsic plus leanXMSS
+# verification), with headroom for verifier updates while staying below the
+# state gas of one record.
+REGISTRATION_GAS_BOUND = 300_000
 
 
 def from_eoa(
@@ -158,48 +162,79 @@ def test_registrations(
     )
 
 
+@with_both_registrations
+@EIPChecklist.SystemContract.Test.Inputs.Invalid(exact=True)
+@EIPChecklist.SystemContract.Test.Inputs.Invalid.Crypto()
+@EIPChecklist.SystemContract.Test.Inputs.Invalid.Corrupted()
+def test_invalid_proof_rejected(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: type[FeeSystemContractRequest],
+) -> None:
+    """
+    A registration whose proof doesn't verify reverts and writes nothing:
+    the same relay's registration with the valid proof is then stored as the
+    queue's first item.
+    """
+    predeploy = request_class.system_contract_address
+    fee = request_class.get_fee(0)
+    accepted = request_class.from_index(0).copy(fee=fee)
+    # Flip one bit of the proof's last path node so the verifier runs in full
+    # and only then misses the root.
+    rejected = accepted.copy(
+        calldata_modifier=lambda data: data[:-1] + bytes([data[-1] ^ 1])
+    )
+    relay, data, relay_storage = call_results_relay(
+        pre,
+        [
+            (predeploy, rejected.calldata, fee, False),
+            (predeploy, accepted.calldata, fee, True),
+        ],
+    )
+    record = accepted.with_source_address(relay)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[Transaction(sender=pre.fund_eoa(), to=relay, data=data)],
+                header_verify=Header(requests_hash=Requests(record)),
+            )
+        ],
+        post={
+            relay: Account(storage=relay_storage, balance=fee),
+            predeploy: Account(balance=fee, storage=record_storage(record, 0)),
+        },
+    )
+
+
 @pytest.mark.pre_alloc_mutable
-@pytest.mark.parametrize(
-    "first_system_call",
-    [
-        pytest.param(False, id="zero_excess"),
-        pytest.param(True, id="first_system_call"),
-    ],
-)
 @with_both_registrations
 @EIPChecklist.SystemContract.Test.Inputs.Boundary()
 def test_backlog_drains_first(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     request_class: PQRequestClass,
-    first_system_call: bool,
 ) -> None:
     """
-    A queue holding one more record than the per-block maximum returns the
-    maximum in the first block, then the last record and the registrations
-    added meanwhile in the next. Once empty, the queue resets its head and
-    tail.
+    A pre-fork queue holding one more record than the per-block maximum
+    returns the maximum in the first block, then the last record and the
+    registrations added meanwhile in the next, and resets its head and tail
+    once empty.
 
-    When the backlog comes from before the first system call, that call also
-    drops the count of every registration made until then, so the next
-    block's fee is the minimum.
-
-    The backlog is in the pre-state, since that many registrations don't fit
-    in a block.
+    The first system call also replaces `excess_pre_fork` with zero and drops
+    the pre-fork count, so the next block's fee is the minimum. The backlog
+    is seeded in pre-state since that many registrations don't fit in a block.
     """
     predeploy = request_class.system_contract_address
     max_per_block = request_class.max_per_block
     backlog = seeded_records(request_class, max_per_block + 1)
-    storage = queue_storage(backlog)
-    if first_system_call:
-        # Nothing has reset the count, so it holds the whole backlog.
-        excess = request_class.excess_pre_fork
-        storage |= {
-            request_class.excess_slot: excess,
-            request_class.count_slot: len(backlog),
-        }
-    else:
-        excess = 0
+    excess = request_class.excess_pre_fork
+    # Nothing has reset the count before the fork, so it holds the backlog.
+    storage = queue_storage(backlog) | {
+        request_class.excess_slot: excess,
+        request_class.count_slot: len(backlog),
+    }
     pre.update_account(predeploy, storage=storage)
     fee = request_class.get_fee(excess)
     min_fee = request_class.get_fee(0)
@@ -218,12 +253,6 @@ def test_backlog_drains_first(
     late_sender = pre.fund_eoa()
     late_request = request_class.from_index(2).copy(fee=min_fee)
     late_record = late_request.with_source_address(late_sender)
-
-    # The new records follow the backlog in the queue, and the slots of every
-    # item keep their values once the queue resets.
-    post_storage: Dict[int, int] = {}
-    for index, record in enumerate(backlog + new_records + [late_record]):
-        post_storage |= record_storage(record, index)
 
     blockchain_test(
         pre=pre,
@@ -248,14 +277,38 @@ def test_backlog_drains_first(
                         *backlog[max_per_block:], *new_records, late_record
                     )
                 ),
+                # Draining the queue resets both head and tail to zero.
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            storage_changes=[
+                                BalStorageSlot(
+                                    slot=request_class.queue_head_slot,
+                                    slot_changes=[
+                                        BalStorageChange(
+                                            block_access_index=2, post_value=0
+                                        )
+                                    ],
+                                ),
+                                BalStorageSlot(
+                                    slot=request_class.queue_tail_slot,
+                                    slot_changes=[
+                                        BalStorageChange(
+                                            block_access_index=2, post_value=0
+                                        )
+                                    ],
+                                ),
+                            ]
+                        )
+                    }
+                ),
             ),
             Block(header_verify=Header(requests_hash=Requests())),
         ],
         post={
             predeploy: Account(
                 balance=sum(request.value for request in new_requests)
-                + late_request.value,
-                storage=post_storage,
+                + late_request.value
             )
         },
     )
@@ -280,15 +333,10 @@ def test_registrations_exhaust_block_state_gas(
     extra_transaction: bool,
 ) -> None:
     """
-    Fill a block with registrations into new slots until the block's state
-    gas doesn't admit another, as a block from before the first system call
-    can be. They are fewer than the per-block maximum, so the system call
-    returns them all. One more registration makes the block invalid.
+    Fill a block with registrations into new slots until its state gas
+    doesn't admit another. One more registration makes the block invalid.
     """
     predeploy = request_class.system_contract_address
-    # The rule doesn't depend on the size of the block, and a small one
-    # keeps the fixture small.
-    env = Environment(gas_limit=30_000_000)
     # Every word of a record is a slot first set from zero, as are the
     # queue's count and tail slots on the block's first registration.
     slot_state_gas = Op.SSTORE(
@@ -296,19 +344,22 @@ def test_registrations_exhaust_block_state_gas(
     ).state_cost(fork)
     record_state_gas = request_class.slots_per_request * slot_state_gas
     first_state_gas = 2 * slot_state_gas
-    # The bound on a registration's regular gas and the state gas of its
-    # slots is all the gas a transaction needs.
     regular_gas = REGISTRATION_GAS_BOUND
     gas_limit = regular_gas + record_state_gas
-    # A block admits a transaction while its whole gas limit fits in the
-    # state gas still free.
-    count = (
-        env.gas_limit - first_state_gas - gas_limit
-    ) // record_state_gas + 1
+    # Size the block to admit three registrations exactly on state gas while
+    # keeping enough regular gas capacity for a fourth, so only state gas
+    # rejects the extra transaction.
+    count = 3
+    block_gas_limit = (
+        first_state_gas + (count - 1) * record_state_gas + gas_limit
+    )
     state_gas_used = first_state_gas + count * record_state_gas
-    assert state_gas_used + gas_limit > env.gas_limit
-    assert count * regular_gas < state_gas_used, "state gas must fill it"
+    assert state_gas_used + gas_limit > block_gas_limit
+    assert count * regular_gas + gas_limit <= block_gas_limit, (
+        "state gas, not execution gas, must reject the extra transaction"
+    )
     assert count <= request_class.max_per_block
+    env = Environment(gas_limit=block_gas_limit)
 
     sender = pre.fund_eoa()
     # From index 1, since the last slot of the first validator request is

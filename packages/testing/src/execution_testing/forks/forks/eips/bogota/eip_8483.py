@@ -16,7 +16,6 @@ https://eips.ethereum.org/EIPS/eip-8483
 
 import json
 import pkgutil
-from dataclasses import dataclass
 from typing import ClassVar, List, Literal, Mapping, Self, Tuple, Type
 
 from execution_testing.base_types import (
@@ -69,62 +68,27 @@ class LeanXmssSignature(FixedSizeBytes[1556]):  # type: ignore
     pass
 
 
-@dataclass(frozen=True)
-class ProofOfPossession:
-    """
-    A leanXMSS signature by `xmss_pubkey`, at leaf 0, that binds it to
-    `bls_pubkey` on one chain.
-    """
-
-    bls_pubkey: BLSPublicKey
-    xmss_pubkey: Hash
-    signature: LeanXmssSignature
+_Proof = Tuple[BLSPublicKey, Hash, LeanXmssSignature]
 
 
-@dataclass(frozen=True)
-class ProofOfPossessionVectors:
-    """
-    Proofs of possession for one chain, written by the generator of
-    leanxmss-evm-verifier. See `contracts/README.md` for where the file
-    comes from.
-
-    The file also has the requests that the contracts reject, which the
-    contracts' own tests in sys-asm use.
-    """
-
-    chain_id: int
-    proofs: Tuple[ProofOfPossession, ...]
-    """Valid proofs, each with its own XMSS and BLS key."""
-
-    @classmethod
-    def load(cls, filename: str) -> Self:
-        """Load the vectors from a file next to the contracts."""
-        data = pkgutil.get_data(__name__, f"contracts/{filename}")
-        if data is None:
-            raise FileNotFoundError(f"Unable to read `contracts/{filename}`")
-        vectors = json.loads(data)
-
-        def proof(fields: dict) -> ProofOfPossession:
-            assert fields["registers"] is True, "the contracts reject it"
-            return ProofOfPossession(
-                bls_pubkey=BLSPublicKey(fields["blsPubkey"]),
-                xmss_pubkey=Hash(fields["xmssPubkey"]),
-                signature=LeanXmssSignature(fields["signature"]),
-            )
-
-        return cls(
-            chain_id=int(vectors["chainId"], 16),
-            proofs=tuple(
-                proof(p)
-                for p in (*vectors["proofs"], vectors["zeroLastSibling"])
-            ),
+def _load_proofs(filename: str) -> Tuple[_Proof, ...]:
+    """Load chain-1 proofs of possession from a file next to the contracts."""
+    data = pkgutil.get_data(__name__, f"contracts/{filename}")
+    if data is None:
+        raise FileNotFoundError(f"Unable to read `contracts/{filename}`")
+    vectors = json.loads(data)
+    assert int(vectors["chainId"], 16) == 1, "proofs must be for chain 1"
+    return tuple(
+        (
+            BLSPublicKey(entry["blsPubkey"]),
+            Hash(entry["xmssPubkey"]),
+            LeanXmssSignature(entry["signature"]),
         )
+        for entry in vectors["proofs"]
+    )
 
 
-PROOFS_OF_POSSESSION = ProofOfPossessionVectors.load(
-    "leanxmss_pop_chain_1.json"
-)
-"""Proofs for chain 1, the chain the tests run on."""
+_PROOFS = _load_proofs("leanxmss_pop_chain_1.json")
 
 
 class PQValidatorRegistrationRequest(FeeSystemContractRequest):
@@ -188,18 +152,6 @@ class PQValidatorRegistrationRequest(FeeSystemContractRequest):
         return self.copy(source_address=source_address)
 
     @classmethod
-    def from_proof(cls, proof: ProofOfPossession, unsigned: int = 0) -> Self:
-        """
-        Build a registration from a proof of possession, with `unsigned` as
-        the last 32 bytes of `pq_data`.
-        """
-        return cls(
-            validator_pubkey=proof.bls_pubkey,
-            pq_data=bytes(proof.xmss_pubkey) + unsigned.to_bytes(32, "big"),
-            signature=proof.signature,
-        )
-
-    @classmethod
     def from_index(cls, index: int) -> Self:
         """
         Build a registration from a sequential index. The proofs repeat, and
@@ -207,8 +159,12 @@ class PQValidatorRegistrationRequest(FeeSystemContractRequest):
         isn't zero, which the tests that need a value in every storage slot
         of a record rely on.
         """
-        proofs = PROOFS_OF_POSSESSION.proofs
-        return cls.from_proof(proofs[index % len(proofs)], unsigned=index)
+        bls_pubkey, xmss_pubkey, signature = _PROOFS[index % len(_PROOFS)]
+        return cls(
+            validator_pubkey=bls_pubkey,
+            pq_data=bytes(xmss_pubkey) + index.to_bytes(32, "big"),
+            signature=signature,
+        )
 
 
 class PQBuilderRegistrationRequest(FeeSystemContractRequest):
@@ -270,22 +226,17 @@ class PQBuilderRegistrationRequest(FeeSystemContractRequest):
         return self.copy(source_address=source_address)
 
     @classmethod
-    def from_proof(cls, proof: ProofOfPossession) -> Self:
-        """Build a registration from a proof of possession."""
-        return cls(
-            builder_pubkey=proof.bls_pubkey,
-            pq_data=proof.xmss_pubkey,
-            signature=proof.signature,
-        )
-
-    @classmethod
     def from_index(cls, index: int) -> Self:
         """
         Build a registration from a sequential index. All of `pq_data` is
         signed, so indices that share a proof give the same request.
         """
-        proofs = PROOFS_OF_POSSESSION.proofs
-        return cls.from_proof(proofs[index % len(proofs)])
+        bls_pubkey, xmss_pubkey, signature = _PROOFS[index % len(_PROOFS)]
+        return cls(
+            builder_pubkey=bls_pubkey,
+            pq_data=xmss_pubkey,
+            signature=signature,
+        )
 
 
 class EIP8483(BaseFork):

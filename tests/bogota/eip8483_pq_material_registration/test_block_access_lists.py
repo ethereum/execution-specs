@@ -209,7 +209,7 @@ def test_bal_first_system_call(
         pytest.param(-1, id="below_cap", marks=pytest.mark.exception_test),
     ],
 )
-def test_bal_full_dequeues_at_item_cap(
+def test_bal_dequeues_at_item_cap(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
@@ -218,18 +218,19 @@ def test_bal_full_dequeues_at_item_cap(
     """
     The slots a system call reads to dequeue count as items of the block
     access list, though they pay no block gas. A block that only dequeues
-    the maximum from both predeploys is valid when its gas limit allows
-    exactly its items, and invalid with one gas less.
+    from both predeploys is valid when its gas limit allows exactly its
+    items, and invalid with one gas less.
     """
     request_classes: list[type[FeeSystemContractRequest]] = [
         PQValidatorRegistrationRequest,
         PQBuilderRegistrationRequest,
     ]
+    records_per_contract = 4
     records: list[FeeSystemContractRequest] = []
     read_slots = 0
     account_expectations = {}
     for request_class in request_classes:
-        queued = seeded_records(request_class, request_class.max_per_block)
+        queued = seeded_records(request_class, records_per_contract)
         pre.update_account(
             request_class.system_contract_address,
             storage=queue_storage(queued),

@@ -10,10 +10,7 @@ them, live on the framework's `PQValidatorRegistrationRequest` and
 
 from dataclasses import dataclass
 
-from execution_testing import PROOFS_OF_POSSESSION
-
 __all__ = [
-    "PROOFS_OF_POSSESSION",
     "ref_spec_8483",
 ]
 

@@ -54,6 +54,7 @@ def registration_block(
 
 
 @EIPChecklist.SystemContract.Test.Deployment.Address()
+@EIPChecklist.SystemContract.Test.Deployment.Missing()
 @generate_system_contract_deploy_test(
     fork=Bogota,
     factory_json_path=factory_deployment_path(PQValidatorRegistrationRequest),
@@ -71,6 +72,7 @@ def test_pq_validator_registration_contract_deployment(
 
 
 @EIPChecklist.SystemContract.Test.Deployment.Address()
+@EIPChecklist.SystemContract.Test.Deployment.Missing()
 @generate_system_contract_deploy_test(
     fork=Bogota,
     factory_json_path=factory_deployment_path(PQBuilderRegistrationRequest),

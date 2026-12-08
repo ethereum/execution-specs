@@ -6,10 +6,8 @@ from .forks.eips.amsterdam.eip_8282 import (
     BuilderExitRequest,
 )
 from .forks.eips.bogota.eip_8483 import (
-    PROOFS_OF_POSSESSION,
     PQBuilderRegistrationRequest,
     PQValidatorRegistrationRequest,
-    ProofOfPossession,
 )
 from .forks.eips.prague.eip_6110 import (
     DepositRequest,
@@ -104,7 +102,6 @@ from .requests import (
 
 __all__ = [
     "BPO_SCENARIOS",
-    "PROOFS_OF_POSSESSION",
     "BuilderDepositRequest",
     "BuilderExitRequest",
     "ConsolidationRequest",
@@ -112,7 +109,6 @@ __all__ = [
     "FeeSystemContractRequest",
     "PQBuilderRegistrationRequest",
     "PQValidatorRegistrationRequest",
-    "ProofOfPossession",
     "RequestBase",
     "Requests",
     "SystemCallPhase",

@@ -46,22 +46,15 @@ proofs for chain 1, the chain `fill` uses. They come from
 which has the generator that signs them with leanVM's implementation of
 leanXMSS.
 
-`leanxmss_pop_chain_1.json` is the file that the generator writes at
-`d5b0ac0`, byte for byte, run from its `xmss/` directory:
+`leanxmss_pop_chain_1.json` holds five valid proofs for chain 1, taken from
+the generator's `proofs` list at `d5b0ac0` (run from its `xmss/` directory)
+and stripped to `chainId` and each proof's `blsPubkey`, `xmssPubkey`, and
+`signature`:
 
 ```sh
-cargo run --release -- pop --chain-id 1 --proofs 17 \
-    --out <this directory>/leanxmss_pop_chain_1.json
+cargo run --release -- pop --chain-id 1 --proofs 5 \
+    --out /tmp/leanxmss_pop_chain_1.json
 ```
 
-Its SHA-256 is
-`b016c5063d3e0b34ddb3990de080deaf941ba3eaeb0d964ad32c138a9e3767a1`.
-
-The file has 75 requests, each with keys of its own. 18 register: the 17
-`proofs` and `zeroLastSibling`, whose signature ends in 16 zero bytes. The
-other 57 are requests that a contract has to reject. `vectors/README.md` of
-leanxmss-evm-verifier says what every field is.
-
-`eip_8483.py` only loads the 18 that register. The tests here don't check
-what the contracts reject: sys-asm sends every request of its own copy of this
-file, for chain 31337, to both contracts.
+The rejected vectors that the generator also writes are left out: sys-asm
+tests every contract rejection path against its own copy of the vectors.

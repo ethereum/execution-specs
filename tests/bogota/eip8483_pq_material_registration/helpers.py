@@ -7,7 +7,6 @@ import pytest
 from execution_testing import (
     Address,
     Alloc,
-    BlockAccessListExpectation,
     Bytecode,
     FactoryDeployment,
     FeeSystemContractRequest,
@@ -80,18 +79,6 @@ def stale_count(request_class: Type[FeeSystemContractRequest]) -> int:
         request_class.target_per_block
         + request_class.get_n_fee_increments(1)[0]
         + 2
-    )
-
-
-def without_code_access_list(predeploy: Address) -> BlockAccessListExpectation:
-    """
-    Return the block access list of a block whose system call finds no code
-    at `predeploy`. The transition tool reads that code outside the tracked
-    state, so it leaves the predeploy out of the list. Listing it keeps the
-    list from being a second defect of the block.
-    """
-    return BlockAccessListExpectation().modify(
-        lambda bal: bal.with_accounts([predeploy])
     )
 
 
