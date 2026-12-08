@@ -12,6 +12,11 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
+    BalAccountExpectation,
+    BalCodeChange,
+    Block,
+    BlockAccessListExpectation,
+    BlockchainTestFiller,
     Bytecode,
     Conditional,
     Fork,
@@ -85,12 +90,13 @@ def next_frame(**overrides: Any) -> Frame:
     return Frame.sender(**fields)
 
 
-def wallet_frame(fork: Fork) -> Frame:
+def wallet_frame(fork: Fork, **overrides: Any) -> Frame:
     """
     Return the following frame in which `WALLET` runs: the account is
     delegated by then, and the operation left the delegate warm.
     """
     return next_frame(
+        **overrides,
         code=WALLET,
         delegated=True,
         delegation_warm=True,
@@ -140,21 +146,32 @@ def transaction(account: EOA, fork: Fork, frames: List[Frame]) -> Transaction:
 
 
 @pytest.mark.parametrize("delegate_warm", [False, True])
+@pytest.mark.parametrize("sender_named", ["in_neither", "in_both"])
 def test_sets_the_first_delegation(
-    state_test: StateTestFiller, pre: Alloc, fork: Fork, delegate_warm: bool
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    delegate_warm: bool,
+    sender_named: str,
 ) -> None:
     """
     Give an account without code an ECDSA-disabled delegation, for the
     delegate's cold or warm access and the state gas of the indicator,
-    and run the delegate's code, already warm, in the next frame.
+    and run the delegate's code, already warm, in the next frame. The
+    two frames reach the sender through an empty target or its address.
     """
     wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa()
+    target: Dict[str, Any] = {}
+    if sender_named == "in_both":
+        target["target"] = account
+    elif sender_named != "in_neither":
+        raise ValueError(sender_named)
     frames = [
         set_delegate_frame(
-            fork, set_delegate(wallet), delegate_warm=delegate_warm
+            fork, set_delegate(wallet), delegate_warm=delegate_warm, **target
         ),
-        wallet_frame(fork),
+        wallet_frame(fork, **target),
     ]
     if delegate_warm:
         # An earlier frame at the delegate leaves it warm.
@@ -450,7 +467,8 @@ def test_halts_below_its_cost(
         fields["gas_limit_delta"] = -1
         halts = True
     elif budget == "one_state_gas_less":
-        fields["state_gas_limit"] = indicator - 1
+        # Execution gas to spare, which only a halt consumes.
+        fields = {"state_gas_limit": indicator - 1}
         halts = True
     else:
         raise ValueError(budget)
@@ -511,18 +529,36 @@ def test_failed_next_frame_undoes_the_delegation(
     )
 
 
+@pytest.mark.parametrize(
+    "sender",
+    [
+        "does_not_exist",
+        pytest.param("has_a_nonce", marks=pytest.mark.pre_alloc_mutable),
+        "has_a_balance",
+    ],
+)
 def test_pays_for_an_account_that_does_not_exist_yet(
-    state_test: StateTestFiller, pre: Alloc, fork: Fork
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, sender: str
 ) -> None:
     """
     Charge the account's creation with the indicator when the sender
     does not exist because payment is approved in a later frame, and
-    charge that later approval no creation.
+    charge that later approval no creation. A sender with only a nonce
+    or only a balance exists, and pays for the indicator alone.
     """
     wallet = pre.deploy_contract(code=Op.STOP)
-    account = pre.fund_eoa(amount=0)
-    payer = pre.fund_eoa()
     costs = fork.gas_costs()
+    state_gas = costs.AUTH_BASE
+    if sender == "does_not_exist":
+        account = pre.fund_eoa(amount=0)
+        state_gas += costs.NEW_ACCOUNT
+    elif sender == "has_a_nonce":
+        account = pre.fund_eoa(amount=0, nonce=5)
+    elif sender == "has_a_balance":
+        account = pre.fund_eoa(amount=1)
+    else:
+        raise ValueError(sender)
+    payer = pre.fund_eoa()
     tx = Transaction(
         sender=account,
         frames=[
@@ -532,8 +568,8 @@ def test_pays_for_an_account_that_does_not_exist_yet(
             set_delegate_frame(
                 fork,
                 set_delegate(wallet),
-                state_gas_limit=costs.AUTH_BASE + costs.NEW_ACCOUNT,
-                state_gas_used=costs.AUTH_BASE + costs.NEW_ACCOUNT,
+                state_gas_limit=state_gas,
+                state_gas_used=state_gas,
             ),
             next_frame(),
             Frame.verify(
@@ -547,5 +583,140 @@ def test_pays_for_an_account_that_does_not_exist_yet(
     state_test(
         pre=pre,
         tx=tx,
-        post={account: Account(code=Spec.ECDSA_DISABLED + wallet, nonce=1)},
+        post={
+            account: Account(
+                code=Spec.ECDSA_DISABLED + wallet, nonce=int(tx.nonce) + 1
+            ),
+        },
+    )
+
+
+@pytest.mark.parametrize("value", ["one_wei", "above_the_balance"])
+def test_value_is_checked_before_the_operation(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, value: str
+) -> None:
+    """
+    Revert, for the frame's entry cost alone, a frame that carries more
+    value than the sender holds, as a call would, and run the operation
+    in a frame whose value the sender can cover.
+    """
+    wallet = pre.deploy_contract(code=WALLET)
+    balance = 10**18
+    account = pre.fund_eoa(amount=balance)
+    if value == "one_wei":
+        frames = [
+            set_delegate_frame(fork, set_delegate(wallet), value=1),
+            wallet_frame(fork),
+        ]
+        after = Account(code=Spec.ECDSA_DISABLED + wallet, storage={1: 1})
+    elif value == "above_the_balance":
+        frames = [
+            set_delegate_frame(
+                fork,
+                set_delegate(wallet),
+                value=balance + 1,
+                outcome=FrameOutcome.REVERT,
+                execution_gas=0,
+                state_gas_used=0,
+            ),
+            skipped_frame(),
+        ]
+        after = unchanged()
+    else:
+        raise ValueError(value)
+    state_test(
+        pre=pre, tx=transaction(account, fork, frames), post={account: after}
+    )
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "set",
+        "undone_by_the_next_frame",
+        "refused_delegate",
+        "out_of_state_gas",
+        "out_of_gas_on_the_access",
+        "reverted",
+    ],
+)
+def test_block_access_list_holds_the_delegate_once_it_is_charged(
+    blockchain_test: BlockchainTestFiller, pre: Alloc, fork: Fork, shape: str
+) -> None:
+    """
+    Record the delegate in the block access list once its access is
+    charged, also when the frame then halts or its batch is undone, and
+    the indicator as a code change of the sender only when it is
+    written. A frame that reverts, or cannot pay for the access, records
+    neither.
+    """
+    wallet = pre.deploy_contract(code=WALLET)
+    account = pre.fund_eoa()
+    delegate: Address = wallet
+    fields: Dict[str, Any] = {}
+    follower = skipped_frame()
+    charged = True
+    written = False
+    if shape == "set":
+        follower = wallet_frame(fork)
+        written = True
+    elif shape == "undone_by_the_next_frame":
+        delegate = pre.deploy_contract(code=Op.INVALID)
+        fields = {"outcome": FrameOutcome.UNROLLED, "state_gas_used": 0}
+        follower = next_frame(outcome=FrameOutcome.HALT)
+    elif shape == "refused_delegate":
+        delegate = pre.fund_eoa()
+        fields = {"outcome": FrameOutcome.HALT, "state_gas_used": 0}
+    elif shape == "out_of_state_gas":
+        fields = {
+            "outcome": FrameOutcome.HALT,
+            "state_gas_limit": fork.gas_costs().AUTH_BASE - 1,
+            "state_gas_used": 0,
+        }
+    elif shape == "out_of_gas_on_the_access":
+        fields = {
+            "outcome": FrameOutcome.HALT,
+            "gas_limit_delta": -1,
+            "state_gas_used": 0,
+        }
+        charged = False
+    elif shape == "reverted":
+        fields = {
+            "data": set_delegate(delegate) + b"\0",
+            "outcome": FrameOutcome.REVERT,
+            "execution_gas": 0,
+            "state_gas_used": 0,
+        }
+        charged = False
+    else:
+        raise ValueError(shape)
+    fields.setdefault("data", set_delegate(delegate))
+    data = fields.pop("data")
+    tx = transaction(
+        account, fork, [set_delegate_frame(fork, data, **fields), follower]
+    )
+    code_changes = []
+    if written:
+        code_changes.append(
+            BalCodeChange(
+                block_access_index=1, new_code=Spec.ECDSA_DISABLED + delegate
+            )
+        )
+    expectations: Dict[Address, BalAccountExpectation | None] = {
+        account: BalAccountExpectation(code_changes=code_changes),
+        delegate: None,
+    }
+    if charged:
+        expectations[delegate] = BalAccountExpectation.empty()
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[tx],
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations=expectations
+                ),
+            )
+        ],
+        post={},
     )
