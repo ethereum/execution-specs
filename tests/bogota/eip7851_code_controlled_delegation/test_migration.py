@@ -16,6 +16,7 @@ from execution_testing import (
     Bytecode,
     Bytes,
     Conditional,
+    DelegationDesignation,
     Frame,
     FrameFlag,
     Hash,
@@ -28,7 +29,7 @@ from execution_testing import (
 )
 
 from ..eip8141_frame_transactions.spec import Spec as FrameSpec
-from .spec import Spec, ref_spec_7851
+from .spec import ref_spec_7851
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_7851.git_path
 REFERENCE_SPEC_VERSION = ref_spec_7851.version
@@ -79,7 +80,10 @@ SELF_CHECK = (
     require(Op.HASCLAIM(LEANSPHINCS_VERIFIER, Op.SLOAD(PQ_SLOT), SIG_HASH))
     + Op.EXTCODECOPY(Op.ADDRESS, 0, 0, 3)
     + require(
-        Op.EQ(Op.SHR(232, Op.MLOAD(0)), int.from_bytes(Spec.ECDSA_DISABLED))
+        Op.EQ(
+            Op.SHR(232, Op.MLOAD(0)),
+            int.from_bytes(DelegationDesignation.ECDSA_DISABLED),
+        )
     )
     + Op.SSTORE(CHECKED_SLOT, 1)
     + Op.STOP
@@ -200,10 +204,12 @@ def test_key_retirement_in_one_transaction(
     tx = retirement(account, wallet, atomic=atomic, checked=self_check_passes)
 
     if atomic and not self_check_passes:
-        after = Account(code=Spec.ECDSA_ENABLED + wallet, storage={})
+        after = Account(
+            code=DelegationDesignation.ECDSA_ENABLED + wallet, storage={}
+        )
     else:
         after = Account(
-            code=Spec.ECDSA_DISABLED + wallet,
+            code=DelegationDesignation.ECDSA_DISABLED + wallet,
             storage={
                 PQ_SLOT: bytes(PQ_KEY),
                 CHECKED_SLOT: int(self_check_passes),
@@ -294,7 +300,7 @@ def test_key_retires_itself_in_a_transaction_it_signs(
         tx=tx,
         post={
             sender: Account(
-                code=Spec.ECDSA_DISABLED + next_wallet,
+                code=DelegationDesignation.ECDSA_DISABLED + next_wallet,
                 nonce=int(tx.nonce) + 1,
             ),
         },
@@ -361,7 +367,7 @@ def test_retired_key_proof_gets_no_default_code(
         ],
         post={
             recorder: Account(storage={}),
-            account: Account(code=Spec.ECDSA_DISABLED + idle),
+            account: Account(code=DelegationDesignation.ECDSA_DISABLED + idle),
         },
     )
 
@@ -410,10 +416,14 @@ def test_payment_is_approved_by_the_code_delegated_to_in_between(
         ],
     )
     if new_code == "approves_payment":
-        after = Account(code=Spec.ECDSA_DISABLED + new, nonce=2)
+        after = Account(
+            code=DelegationDesignation.ECDSA_DISABLED + new, nonce=2
+        )
     else:
         tx.error = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
-        after = Account(code=Spec.ECDSA_ENABLED + old, nonce=1)
+        after = Account(
+            code=DelegationDesignation.ECDSA_ENABLED + old, nonce=1
+        )
     state_test(pre=pre, tx=tx, post={account: after})
 
 
@@ -444,7 +454,11 @@ def test_post_quantum_key_controls_the_account(
             Frame.proof(PQ_KEY),
             data=Hash(next_wallet, left_padding=True),
         )
-        post = {account: Account(code=Spec.ECDSA_DISABLED + next_wallet)}
+        post = {
+            account: Account(
+                code=DelegationDesignation.ECDSA_DISABLED + next_wallet
+            )
+        }
     else:
         last_wallet = pre.deploy_contract(code=WALLET + Op.INVALID)
         tx = call_as(
@@ -461,7 +475,11 @@ def test_post_quantum_key_controls_the_account(
                 state_gas_limit=200_000,
             )
         )
-        post = {account: Account(code=Spec.ECDSA_DISABLED + last_wallet)}
+        post = {
+            account: Account(
+                code=DelegationDesignation.ECDSA_DISABLED + last_wallet
+            )
+        }
     blockchain_test(
         pre=pre,
         blocks=[Block(txs=[retirement(account, wallet)]), Block(txs=[tx])],

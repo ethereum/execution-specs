@@ -32,7 +32,7 @@ from execution_testing import (
 )
 
 from ..eip8141_frame_transactions.spec import Spec as FrameSpec
-from .spec import Spec, ref_spec_7851
+from .spec import ref_spec_7851
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_7851.git_path
 REFERENCE_SPEC_VERSION = ref_spec_7851.version
@@ -179,7 +179,8 @@ def test_sets_the_first_delegation(
         tx=transaction(account, fork, frames),
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + wallet, storage={1: 1}
+                code=DelegationDesignation.ECDSA_DISABLED + wallet,
+                storage={1: 1},
             ),
         },
     )
@@ -339,7 +340,10 @@ def test_an_account_with_code_runs_its_code(
         pre=pre,
         tx=tx,
         post={
-            account: Account(code=Spec.ECDSA_ENABLED + wallet, storage={1: 1}),
+            account: Account(
+                code=DelegationDesignation.ECDSA_ENABLED + wallet,
+                storage={1: 1},
+            ),
         },
     )
 
@@ -477,7 +481,11 @@ def test_halts_below_its_cost(
     else:
         raise ValueError(budget)
     follower = wallet_frame(fork)
-    after = Account(code=Spec.ECDSA_DISABLED + wallet, storage={1: 1}, nonce=1)
+    after = Account(
+        code=DelegationDesignation.ECDSA_DISABLED + wallet,
+        storage={1: 1},
+        nonce=1,
+    )
     if halts:
         fields["outcome"] = FrameOutcome.HALT
         fields["state_gas_used"] = 0
@@ -589,7 +597,8 @@ def test_pays_for_an_account_that_does_not_exist_yet(
         tx=tx,
         post={
             account: Account(
-                code=Spec.ECDSA_DISABLED + wallet, nonce=int(tx.nonce) + 1
+                code=DelegationDesignation.ECDSA_DISABLED + wallet,
+                nonce=int(tx.nonce) + 1,
             ),
         },
     )
@@ -613,7 +622,9 @@ def test_value_is_checked_before_the_operation(
             set_delegate_frame(fork, set_delegate(wallet), value=1),
             wallet_frame(fork),
         ]
-        after = Account(code=Spec.ECDSA_DISABLED + wallet, storage={1: 1})
+        after = Account(
+            code=DelegationDesignation.ECDSA_DISABLED + wallet, storage={1: 1}
+        )
     elif value == "the_whole_balance":
         frames = [
             set_delegate_frame(
@@ -704,7 +715,8 @@ def test_block_access_list_holds_the_delegate_once_it_is_charged(
     if written:
         code_changes.append(
             BalCodeChange(
-                block_access_index=1, new_code=Spec.ECDSA_DISABLED + delegate
+                block_access_index=1,
+                new_code=DelegationDesignation.ECDSA_DISABLED + delegate,
             )
         )
     expectations: Dict[Address, BalAccountExpectation | None] = {
