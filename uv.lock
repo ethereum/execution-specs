@@ -743,6 +743,7 @@ name = "ethereum-execution"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
+    { name = "eth-remerkleable" },
     { name = "ethereum-rlp" },
     { name = "ethereum-types" },
     { name = "libcst" },
@@ -769,6 +770,7 @@ actionlint = [
 dev = [
     { name = "actionlint-py" },
     { name = "codespell" },
+    { name = "eth-remerkleable" },
     { name = "ethereum-execution-testing" },
     { name = "filelock" },
     { name = "gitpython" },
@@ -818,6 +820,7 @@ optimized = [
     { name = "ethereum-execution", extra = ["optimized"] },
 ]
 test = [
+    { name = "eth-remerkleable" },
     { name = "ethereum-execution-testing" },
     { name = "filelock" },
     { name = "gitpython" },
@@ -833,6 +836,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = ">=45.0.1,<46" },
+    { name = "eth-remerkleable", specifier = ">=0.1.31,<0.2" },
     { name = "ethash", marker = "extra == 'optimized'", specifier = ">=1.1.0,<2" },
     { name = "ethereum-rlp", specifier = ">=0.1.6,<0.2" },
     { name = "ethereum-types", specifier = ">=0.4.1,<0.5" },
@@ -856,6 +860,7 @@ actionlint = [
 dev = [
     { name = "actionlint-py", specifier = ">=1.7.11,<2" },
     { name = "codespell", specifier = "==2.4.1" },
+    { name = "eth-remerkleable", specifier = ">=0.1.31,<0.2" },
     { name = "ethereum-execution-testing", editable = "packages/testing" },
     { name = "filelock", specifier = ">=3.15.1,<4" },
     { name = "gitpython", specifier = ">=3.1.0,<3.2" },
@@ -903,6 +908,7 @@ lint = [
 ]
 optimized = [{ name = "ethereum-execution", extras = ["optimized"] }]
 test = [
+    { name = "eth-remerkleable", specifier = ">=0.1.31,<0.2" },
     { name = "ethereum-execution-testing", editable = "packages/testing" },
     { name = "filelock", specifier = ">=3.15.1,<4" },
     { name = "gitpython", specifier = ">=3.1.0,<3.2" },
