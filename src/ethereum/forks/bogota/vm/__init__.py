@@ -27,7 +27,7 @@ from ethereum.utils.byte import left_pad_zero_bytes
 
 from ..block_access_lists import BlockAccessList, BlockAccessListBuilder
 from ..blocks import (
-    FrameReceipt,
+    BasicFrameReceipt,
     FrameTransactionReceipt,
     Log,
     Receipt,
@@ -235,7 +235,7 @@ class FrameContext:
     loop.
     """
 
-    frame_receipts: List[FrameReceipt]
+    frame_receipts: List[BasicFrameReceipt]
     """
     Receipts of the completed frames, growing as frames complete.
 

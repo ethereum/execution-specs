@@ -455,16 +455,14 @@ class GasUsed(ProgressiveSszContainer):
 @final
 @slotted_freezable
 @dataclass
-class FrameReceipt(ProgressiveSszContainer):
+class BasicFrameReceipt(ProgressiveSszContainer):
     """
     Result of a single frame's execution, included in the frame
     transaction's receipt.
 
-    It is the `BasicFrameReceipt` of [EIP-8141], the only option of the
-    receipt's [`FrameReceiptOptions`][fro].
+    It is the only option of a [`FrameReceipt`][fr].
 
-    [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
-    [fro]: ref:ethereum.forks.bogota.blocks.FrameReceiptOptions
+    [fr]: ref:ethereum.forks.bogota.blocks.FrameReceipt
     """
 
     ACTIVE_FIELDS = (1, 1, 1)
@@ -486,13 +484,11 @@ class FrameReceipt(ProgressiveSszContainer):
     """
 
 
-FrameReceiptOptions = Annotated[
-    FrameReceipt, compatible_union({0x01: FrameReceipt})
+FrameReceipt = Annotated[
+    BasicFrameReceipt, compatible_union({0x01: BasicFrameReceipt})
 ]
 """
-The options of a frame's receipt, `FrameReceipt` in [EIP-8141].
-
-[EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
+Receipt of a single frame: one of the frame receipt options.
 """
 
 
@@ -524,9 +520,7 @@ class FrameTransactionReceipt(ProgressiveSszContainer):
     The account that paid for the transaction's gas.
     """
 
-    frame_receipts: Annotated[
-        Tuple[FrameReceiptOptions, ...], progressive_list()
-    ]
+    frame_receipts: Annotated[Tuple[FrameReceipt, ...], progressive_list()]
     """
     A tuple of per-frame receipts, in frame order.
     """

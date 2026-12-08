@@ -19,7 +19,7 @@ from ethereum_types.numeric import U256, Uint
 
 from ethereum.state import EMPTY_CODE_HASH, Address
 
-from ..blocks import FrameReceipt, GasUsed, Log
+from ..blocks import BasicFrameReceipt, GasUsed, Log
 from ..exceptions import FrameTransactionExecutionError
 from ..fork_types import ExecutionGas, StateGas
 from ..state_tracker import (
@@ -169,7 +169,7 @@ class FrameOutcome:
     budget less its receipt's usage.
     """
 
-    receipt: FrameReceipt
+    receipt: BasicFrameReceipt
     """
     The frame's receipt entry.
     """
@@ -565,7 +565,7 @@ def execute_frame(
         # Nothing else has been charged, so there is nothing to
         # restore.
         return FrameOutcome(
-            receipt=FrameReceipt(
+            receipt=BasicFrameReceipt(
                 status=FrameStatus.FAILURE,
                 gas_used=GasUsed(execution=execution_budget, state=Uint(0)),
                 logs=(),
@@ -589,7 +589,7 @@ def execute_frame(
             # effects, consuming its execution budget.
             restore_frame_context(tx_env, entry_snapshot)
             return FrameOutcome(
-                receipt=FrameReceipt(
+                receipt=BasicFrameReceipt(
                     status=FrameStatus.FAILURE,
                     gas_used=GasUsed(
                         execution=execution_budget,
@@ -603,7 +603,7 @@ def execute_frame(
         if status == FrameStatus.SUCCESS:
             journal.warm_addresses.update(accessed_addresses)
         return FrameOutcome(
-            receipt=FrameReceipt(
+            receipt=BasicFrameReceipt(
                 status=status,
                 gas_used=GasUsed(
                     execution=execution_budget - Uint(gas_meter.gas_left),
@@ -619,7 +619,7 @@ def execute_frame(
         caller_balance = get_account(tx_state, tx_env.origin).balance
         if caller_balance < frame.value:
             return FrameOutcome(
-                receipt=FrameReceipt(
+                receipt=BasicFrameReceipt(
                     status=FrameStatus.FAILURE,
                     gas_used=GasUsed(
                         execution=execution_budget - Uint(gas_meter.gas_left),
@@ -646,7 +646,7 @@ def execute_frame(
         # frame halts exceptionally, consuming its execution budget.
         restore_frame_context(tx_env, entry_snapshot)
         return FrameOutcome(
-            receipt=FrameReceipt(
+            receipt=BasicFrameReceipt(
                 status=FrameStatus.FAILURE,
                 gas_used=GasUsed(
                     execution=execution_budget,
@@ -673,12 +673,12 @@ def execute_frame(
     if evm.error is None:
         journal.warm_addresses.update(evm.accessed_addresses)
         journal.warm_storage_keys.update(evm.accessed_storage_keys)
-        receipt = FrameReceipt(
+        receipt = BasicFrameReceipt(
             status=FrameStatus.SUCCESS, gas_used=gas_used, logs=evm.logs
         )
         accounts_to_delete = set(evm.accounts_to_delete)
     else:
-        receipt = FrameReceipt(
+        receipt = BasicFrameReceipt(
             status=FrameStatus.FAILURE, gas_used=gas_used, logs=()
         )
         accounts_to_delete = set()
@@ -757,7 +757,7 @@ def process_frames(
             # zero-usage receipt makes its allotted gas — in both
             # dimensions — count as unused.
             frame_context.frame_receipts.append(
-                FrameReceipt(
+                BasicFrameReceipt(
                     status=FrameStatus.SKIPPED,
                     gas_used=GasUsed(execution=Uint(0), state=Uint(0)),
                     logs=(),
@@ -797,7 +797,7 @@ def process_frames(
             # A proof frame is charged its full execution budget, so its
             # usage does not depend on the proof.
             frame_context.frame_receipts.append(
-                FrameReceipt(
+                BasicFrameReceipt(
                     status=FrameStatus.SUCCESS,
                     gas_used=GasUsed(
                         execution=Uint(frame.limits.execution),

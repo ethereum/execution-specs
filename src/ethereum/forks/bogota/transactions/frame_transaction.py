@@ -4,8 +4,9 @@ Frame transactions, the transaction type introduced in [EIP-8141].
 A frame transaction expresses validity conditions, gas payment, and
 execution as an explicit list of [`Frame`]s, each a unit of execution
 with its own mode, target, and gas limit. Signatures and other proofs
-are carried by leading [`PROOF`][p] frames, each proving a claim with a
-verifier before any other frame executes.
+are claims that leading [`PROOF`][p] frames prove with a verifier
+before any other frame executes, while the proofs themselves lie beside
+the frames.
 
 [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
 [`Frame`]: ref:ethereum.forks.bogota.transactions.frame_transaction.Frame
@@ -133,9 +134,10 @@ class FrameMode(UintEnum, boundary=STRICT):
     Prove a claim with the verifier at the frame's target.
 
     The frame is a [`ProofFrame`][pf], which holds the claim, while the
-    proof lies in the transaction's proofs. A protocol verifier is evaluated natively and a contract verifier is
-    called in the pure context; the transaction is invalid unless the
-    claim holds. Proof frames lead the frame list.
+    proof lies in the transaction's proofs. A protocol verifier is
+    evaluated natively and a contract verifier is called in the pure
+    context; the transaction is invalid unless the claim holds. Proof
+    frames lead the frame list.
 
     [pf]: ref:ethereum.forks.bogota.transactions.frame_transaction.ProofFrame
     """  # noqa: E501

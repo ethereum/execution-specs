@@ -21,7 +21,7 @@ from ethereum.state import Address
 
 from . import vm
 from .blocks import (
-    FrameReceipt,
+    BasicFrameReceipt,
     FrameTransactionReceipt,
     frame_receipt_trie_value,
 )
@@ -251,7 +251,7 @@ def disburse_frame_gas_fees(
 def make_frame_receipt(
     payer: Address,
     cumulative_gas_used: Uint,
-    frame_receipts: Tuple[FrameReceipt, ...],
+    frame_receipts: Tuple[BasicFrameReceipt, ...],
 ) -> FrameTransactionReceipt:
     """
     Make the receipt for a frame transaction that was executed.
