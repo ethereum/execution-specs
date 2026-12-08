@@ -439,8 +439,9 @@ Any other instruction halts exceptionally there: those that read the
 call's context, other accounts, the chain, the block, storage, or the
 transaction, calls to code other than a precompile, and any instruction a
 later EIP introduces without admitting it. `STATICCALL` is admitted only
-to an active precompile, and the restrictions of a static call apply on
-top.
+to an active precompile outside the [state-reading ones][s], and the
+restrictions of a static call apply on top.
 
 [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+[s]: ref:ethereum.forks.bogota.vm.precompiled_contracts.mapping.STATE_READING_PRE_COMPILED_CONTRACTS
 """  # noqa: E501
