@@ -19,14 +19,17 @@ from execution_testing import (
     DelegationDesignation,
     Fork,
     Frame,
+    FrameOutcome,
     Op,
     StateTestFiller,
     Storage,
     Transaction,
     TransactionException,
+    TransactionReceipt,
     TransactionType,
 )
 
+from ..eip8141_frame_transactions.spec import Spec as FrameSpec
 from .spec import ref_spec_7851
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_7851.git_path
@@ -154,21 +157,98 @@ def test_authorizes_no_delegation(
 
 @pytest.mark.exception_test
 @pytest.mark.parametrize("delegate", DELEGATING)
+@pytest.mark.parametrize("account", ["sender", "payer"])
+@pytest.mark.parametrize("proof", ["proven_signature", "no_proof"])
 def test_approves_no_frame_transaction(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    sender: EOA,
+    account: str,
+    proof: str,
+) -> None:
+    """
+    Reject a frame transaction the account is to approve as its sender
+    or its payer, also when a proof frame proves its signature: its
+    `VERIFY` frame follows the delegation, not the default code, and
+    approves nothing. The EIP-8141 tests of target resolution cover the
+    delegates without code.
+    """
+    locked = sender
+    if proof == "proven_signature":
+        proofs = [Frame.proof(locked)]
+    elif proof == "no_proof":
+        proofs = []
+    else:
+        raise ValueError(proof)
+    if account == "sender":
+        signer = locked
+        frames = [*proofs, Frame.verify()]
+    elif account == "payer":
+        signer = pre.fund_eoa()
+        frames = [
+            Frame.proof(signer),
+            *proofs,
+            Frame.verify(flags=FrameSpec.APPROVE_EXECUTION),
+            Frame.verify(flags=FrameSpec.APPROVE_PAYMENT, target=locked),
+        ]
+    else:
+        raise ValueError(account)
+    tx = Transaction(
+        sender=signer,
+        frames=frames,
+        error=TransactionException.TYPE_6_INVALID_FRAME_EXECUTION,
+    )
+    state_test(pre=pre, tx=tx, post={locked: unchanged(pre, locked)})
+
+
+@pytest.mark.parametrize("delegate", DELEGATING)
+def test_a_transaction_halts_on_a_delegate_that_delegates(
     state_test: StateTestFiller, pre: Alloc, sender: EOA
 ) -> None:
     """
-    Reject a frame transaction of the account although a proof frame
-    proves its signature: its `VERIFY` frame follows the delegation,
-    not the default code, and approves nothing. The EIP-8141 tests of
-    target resolution cover the delegates without code.
+    Halt in a transaction to an account whose delegate holds a
+    delegation of its own, which burns the transaction's gas.
     """
+    given = 100_000
     tx = Transaction(
-        sender=sender,
-        frames=[Frame.proof(sender), Frame.verify()],
-        error=TransactionException.TYPE_6_INVALID_FRAME_EXECUTION,
+        sender=pre.fund_eoa(),
+        to=sender,
+        gas_limit=given,
+        expected_receipt=TransactionReceipt(gas_used=given),
     )
     state_test(pre=pre, tx=tx, post={sender: unchanged(pre, sender)})
+
+
+@pytest.mark.parametrize("delegate", DELEGATING)
+def test_a_frame_halts_on_a_delegate_that_delegates(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, sender: EOA
+) -> None:
+    """
+    Halt in another account's `SENDER` frame at an account whose
+    delegate holds a delegation of its own.
+    """
+    other = pre.fund_eoa()
+    tx = Transaction(
+        sender=other,
+        frames=[
+            Frame.proof(other),
+            Frame.verify(),
+            Frame.sender(
+                target=sender,
+                gas_limit=100_000,
+                outcome=FrameOutcome.HALT,
+                delegated=True,
+            ),
+        ],
+    ).resolve_frames(fork, pin_total_gas=False)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: unchanged(pre, sender),
+            other: Account(nonce=1),
+        },
+    )
 
 
 def call_runs_no_code(
