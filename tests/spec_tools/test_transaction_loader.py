@@ -3,13 +3,19 @@ Tests for loading frame transactions from t8n JSON.
 """
 
 from copy import deepcopy
-from typing import Any, Callable, Dict
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, cast
 
 import pytest
 from execution_testing.client_clis.clis.execution_specs import (
     ExecutionSpecsExceptionMapper,
 )
-from execution_testing.exceptions import TransactionException
+from execution_testing.evm_tools.t8n.result import record_rejected_tx
+from execution_testing.exceptions import (
+    ExceptionWithMessage,
+    TransactionException,
+    UndefinedException,
+)
 
 from ethereum_spec_tools.forks import Hardfork
 from ethereum_spec_tools.loaders.fork_loader import ForkLoad
@@ -131,7 +137,7 @@ MALFORMED = [
 ]
 """
 JSON no encoding of a frame transaction can produce, each with the part
-of its error that shows the edited field is the one that failed.
+of its error that says why it failed.
 """
 
 INVALID = [
@@ -150,6 +156,11 @@ INVALID = [
         "OverflowError",
         id="gas_limit_overflow",
     ),
+    pytest.param(
+        lambda tx: tx.update(nonce=hex(2**64)),
+        "OverflowError",
+        id="nonce_overflow",
+    ),
 ]
 """Field values a frame transaction's decoding rejects."""
 
@@ -160,13 +171,19 @@ def load(tx: Dict[str, Any]) -> Any:
     return TransactionLoad(tx, fork).read()
 
 
-def rejection(edit: Edit) -> str:
+def rejection(edit: Edit) -> Any:
     """Return the error the t8n records for the edited transaction."""
     tx = deepcopy(FRAME_TX)
     edit(tx)
     with pytest.raises(UnsupportedTxError) as e:
         load(tx)
-    return f"Failed transaction: {e.value!r}"
+    t8n = SimpleNamespace(
+        exception_mapper=ExecutionSpecsExceptionMapper(),
+        rejected_transactions=[],
+    )
+    record_rejected_tx(cast(Any, t8n), 0, e.value)
+    [rejected] = t8n.rejected_transactions
+    return rejected.error
 
 
 def test_frame_tx_loads() -> None:
@@ -182,10 +199,9 @@ def test_malformed_frame_json_maps_to_no_exception(
     Malformed JSON is a fault of whatever wrote it, so it must not pass
     an exception test expecting a format error.
     """
-    message = rejection(edit)
-    assert cause in message
-    mapped = ExecutionSpecsExceptionMapper().message_to_exception(message)
-    assert not isinstance(mapped, list)
+    error = rejection(edit)
+    assert isinstance(error, UndefinedException)
+    assert cause in error
 
 
 @pytest.mark.parametrize("edit,cause", INVALID)
@@ -193,8 +209,9 @@ def test_invalid_frame_field_maps_to_format_error(
     edit: Edit, cause: str
 ) -> None:
     """An invalid field value maps to the frame format error."""
-    message = rejection(edit)
-    assert cause in message
-    assert ExecutionSpecsExceptionMapper().message_to_exception(message) == [
+    error = rejection(edit)
+    assert isinstance(error, ExceptionWithMessage)
+    assert cause in error.message
+    assert error.exceptions == [
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT
     ]
