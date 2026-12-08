@@ -716,8 +716,9 @@ def test_gas_cost(
 ) -> None:
     """
     Charge the instruction's fixed cost, as regular gas only, on every
-    execution of it. Slot 2 shows the shape was reached where the final
-    code does not.
+    execution of it: the measurement and the receipt hold with and
+    without a state gas reservoir. Slot 2 shows the shape was reached
+    where the final code does not.
     """
     measured: Bytecode = CodeGasMeasure(
         code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)),
@@ -732,38 +733,55 @@ def test_gas_cost(
     elif shape == "second_in_the_transaction":
         measured = Op.SSTORE(2, Op.SETSELFDELEGATE(earlier)) + measured
         reached = 1
-    wallet = pre.deploy_contract(code=measured)
-    account = pre.fund_eoa(delegation=wallet)
     new_delegate = pre.deploy_contract(code=Op.STOP)
     relayer = pre.fund_eoa()
     txs = []
     if shape == "already_disabled":
-        # Only the wallet the account is disabled to writes slot 2.
+        # Only the wallet the account is disabled to writes storage.
         measured = Op.SSTORE(2, 1) + measured
-        disabled_to = pre.deploy_contract(code=measured)
+        wallet = pre.deploy_contract(code=measured)
+        account = pre.fund_eoa(delegation=pre.deploy_contract(code=PROBE))
         reached = 1
-        txs.append(disable_ecdsa(relayer, account, disabled_to))
+        txs.append(disable_ecdsa(relayer, account, wallet))
+    else:
+        wallet = pre.deploy_contract(code=measured)
+        account = pre.fund_eoa(delegation=wallet)
     argument = bytes(new_delegate)
     if shape == "zero_address":
         argument = b""
     elif shape == "current_delegate":
         argument = bytes(wallet)
     data = Hash(argument, left_padding=True)
+    gas_used = (
+        fork.transaction_intrinsic_cost_calculator()(
+            calldata=data, return_cost_deducted_prior_execution=True
+        )
+        + fork.transaction_top_frame_execution_gas(
+            recipient_type=RecipientType.DELEGATION_7702
+        )
+        + measured.gas_cost(fork)
+    )
+    expected_receipt = TransactionReceipt(gas_used=gas_used)
     if gas == "no_reservoir":
         # Any state gas spills into the gas the measurement reads.
-        tx = Transaction(
-            sender=relayer, to=account, data=data, gas_limit=500_000
-        )
-    elif gas == "state_gas_reservoir":
-        # A reservoir that outlasts the storage writes: a cost charged
-        # as state gas, by either instruction, is drawn from it and not
-        # measured.
         tx = Transaction(
             sender=relayer,
             to=account,
             data=data,
-            state_gas_reservoir=measured.state_cost(fork)
-            + 2 * fork.gas_costs().OPCODE_SETSELFDELEGATE,
+            gas_limit=500_000,
+            expected_receipt=expected_receipt,
+        )
+    elif gas == "state_gas_reservoir":
+        # A reservoir that outlasts the storage writes: a cost charged
+        # as state gas is drawn from it and not measured.
+        reservoir = measured.state_cost(fork)
+        assert reservoir > 0
+        tx = Transaction(
+            sender=relayer,
+            to=account,
+            data=data,
+            state_gas_reservoir=reservoir,
+            expected_receipt=expected_receipt,
         )
     else:
         raise ValueError(gas)
