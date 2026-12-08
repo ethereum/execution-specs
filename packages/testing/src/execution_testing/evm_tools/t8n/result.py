@@ -34,19 +34,26 @@ def get_receipts_from_output(t8n: "T8N", block_output: Any) -> List[Any]:
         TransactionReceipt,
     )
 
+    # EIP-8141: the tries hold a frame transaction's and its receipt's
+    # roots, so the receipt objects are kept beside them.
+    frame_receipts = getattr(block_output, "frame_receipts", {})
     receipts: List[Any] = []
-    for key in block_output.receipt_keys:
-        tx = trie_get(block_output.transactions_trie, key)
-        receipt = trie_get(block_output.receipts_trie, key)
-        assert tx is not None
-        assert receipt is not None
+    for key, tx in zip(
+        block_output.receipt_keys, t8n.included_txs, strict=True
+    ):
+        tx_hash = t8n.fork.get_transaction_hash(
+            t8n.fork.encode_transaction(tx)
+        )
 
-        tx_hash = t8n.fork.get_transaction_hash(tx)
-
-        if hasattr(t8n.fork, "decode_receipt"):
-            decoded_receipt = t8n.fork.decode_receipt(receipt)
+        if key in frame_receipts:
+            decoded_receipt = frame_receipts[key]
         else:
-            decoded_receipt = receipt
+            receipt = trie_get(block_output.receipts_trie, key)
+            assert receipt is not None
+            if hasattr(t8n.fork, "decode_receipt"):
+                decoded_receipt = t8n.fork.decode_receipt(receipt)
+            else:
+                decoded_receipt = receipt
 
         if hasattr(decoded_receipt, "frame_receipts"):
             # EIP-8141 frame transaction receipt: no transaction-level

@@ -210,10 +210,18 @@ class FrameGasInfo(Protocol):
         ...
 
     @property
-    def mode(self) -> int:
+    def proof_claim(self) -> BytesConvertible:
         """
-        Return the frame's mode: the proof in a `PROOF` frame's data is
-        priced by its length alone.
+        Return a proof frame's claim, `key || msg`, priced as calldata,
+        or nothing for any other frame.
+        """
+        ...
+
+    @property
+    def proof_length(self) -> int | None:
+        """
+        Return the length of a proof frame's proof, priced as that many
+        non-zero bytes, or `None` for any other frame.
         """
         ...
 

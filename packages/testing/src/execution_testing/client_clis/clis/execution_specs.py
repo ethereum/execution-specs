@@ -272,9 +272,6 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         TransactionException.PRIORITY_GREATER_THAN_MAX_FEE_PER_GAS: (
             "PriorityFeeGreaterThanMaxFeeError"
         ),
-        TransactionException.PRIORITY_OVERFLOW: (
-            "FeeOverflowError('Max priority fee per gas too high')"
-        ),
         TransactionException.GASLIMIT_PRICE_PRODUCT_OVERFLOW: (
             "MaxCostOverflowError"
         ),
@@ -323,11 +320,6 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         # its own error, next to the per-gas one in mapping_substring.
         TransactionException.INSUFFICIENT_MAX_FEE_PER_GAS: (
             r"InsufficientMaxFeeError"
-        ),
-        # The per-gas fee cap of the regular types and the `max_fee`
-        # budget of frame transactions overflow alike.
-        TransactionException.GASPRICE_OVERFLOW: (
-            r"FeeOverflowError\('Max fee (per gas )?too high'\)"
         ),
         TransactionException.TYPE_1_TX_PRE_FORK: (
             r"module '.*transactions' has no attribute "

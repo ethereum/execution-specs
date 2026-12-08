@@ -13,7 +13,6 @@ from typing import Callable, Dict, List, Mapping, Sequence
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
     P256_VERIFIER,
-    PROOF_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     Address,
     Bytes,
@@ -35,8 +34,6 @@ EXPIRY_VERIFIER_BYTECODE = bytes.fromhex(
     "60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd"
 )
 
-PROOF_FRAME_MODE = 3
-
 
 class _DatalessFrame:
     """Stand-in for a frame carrying no data, no value, no frame gas."""
@@ -46,7 +43,8 @@ class _DatalessFrame:
     state_gas_limit = 0
     value = 0
     target = None
-    mode = 0
+    proof_claim = b""
+    proof_length = None
 
 
 _DATALESS_FRAME = _DatalessFrame()
@@ -140,21 +138,23 @@ class EIP8141(BaseFork):
         frames: Sequence[FrameGasInfo],
     ) -> List[Bytes]:
         """
-        Return the `data` of each frame, as priced as calldata.
+        Return the bytes of each frame priced as calldata: its `data`, or
+        a proof frame's claim and proof.
 
-        The canonical signature hash commits only to the length of the
-        proof in a `PROOF` frame's data, so it stands in as that many
-        non-zero bytes, and the frame need not be signed yet.
+        The canonical signature hash commits only to the length of a
+        proof, so it stands in as that many non-zero bytes, and the frame
+        need not be signed yet.
         """
         charged_bytes = []
         for frame in frames:
-            data = Bytes(frame.data)
-            if int(frame.mode) == PROOF_FRAME_MODE:
-                proof_length = len(data) - PROOF_CLAIM_LENGTH
-                data = Bytes(
-                    data[:PROOF_CLAIM_LENGTH] + b"\xff" * proof_length
+            if frame.proof_length is None:
+                charged_bytes.append(Bytes(frame.data))
+            else:
+                charged_bytes.append(
+                    Bytes(
+                        Bytes(frame.proof_claim) + b"\xff" * frame.proof_length
+                    )
                 )
-            charged_bytes.append(data)
         return charged_bytes
 
     @classmethod

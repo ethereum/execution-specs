@@ -11,6 +11,8 @@ from ethereum.forks.bogota.transactions import (
 )
 from ethereum.forks.bogota.transactions.frame_transaction import (
     FrameTransaction,
+    ImplicitTargetFrame,
+    ProofFrame,
     compute_frame_signature_hash,
 )
 from pydantic import ValidationError
@@ -36,7 +38,7 @@ from execution_testing.forks import (
 )
 from execution_testing.vm import Op
 
-from .. import transaction_types
+from .. import frame_ssz, transaction_types
 from ..account_types import EOA, P256Signer
 from ..receipt_types import FrameReceipt, TransactionReceipt
 from ..transaction_types import (
@@ -426,8 +428,7 @@ def test_gas_limit_none_alias_is_unset(alias: str) -> None:
 def test_frame_tx_max_fee_default(blob_versioned_hashes: List[Hash]) -> None:
     """
     A frame transaction defaults its `max_fee` budget, which the
-    execution environment's per-gas fees leave alone, and encodes its
-    fees as `[max_fee, max_priority_fee_per_gas]`.
+    execution environment's per-gas fees leave alone.
     """
     tx = Transaction(
         sender=EOA(key=SIGNING_KEY),
@@ -445,7 +446,7 @@ def test_frame_tx_max_fee_default(blob_versioned_hashes: List[Hash]) -> None:
         max_fee_per_blob_gas=5,
     )
     assert tx.max_fee == transaction_types.TransactionDefaults.max_fee
-    assert tx.fees == [tx.max_fee, 1]
+    assert tx.max_priority_fee_per_gas == 1
 
 
 def test_frame_tx_rejects_per_gas_fee_caps() -> None:
@@ -678,7 +679,7 @@ def test_frame_tx_resolved_budget_is_signed() -> None:
     assert resolved.frames[2].gas_limit != Frame().gas_limit
     assert resolved.rlp() != placeholder.rlp()
     assert placeholder.frames is not None
-    assert resolved.frames[0].data != placeholder.frames[0].data
+    assert resolved.frames[0].proof_bytes != placeholder.frames[0].proof_bytes
 
 
 def test_frame_receipt_requires_resolution() -> None:
@@ -760,9 +761,11 @@ def test_proof_frame_defaults_to_signer_verifier(signer: Any) -> None:
     frame = Frame.proof(signer)
     assert frame.mode == FrameMode.PROOF
     assert frame.target == signer.proof_verifier
-    assert frame.data[:32] == bytes(signer).rjust(32, b"\x00")
-    assert frame.data[32:64] == bytes(32)
+    assert frame.claim is not None and frame.proof_bytes is not None
+    assert frame.claim.key == bytes(signer).rjust(32, b"\x00")
+    assert frame.claim.msg == bytes(32)
     assert len(frame.proof_bytes) == signer.signature_length
+    assert frame.proof_length == signer.signature_length
     assert int(frame.state_gas_limit) == 0
     assert int(frame.gas_limit) == (
         transaction_types.PROTOCOL_VERIFIER_ENTRY_GAS
@@ -796,7 +799,7 @@ def test_proof_frame_explicit_msg_signed_at_once(signer: Any) -> None:
     msg = Hash(b"\x5a" * 32)
     frame = Frame.proof(signer, msg=msg)
     assert frame.signed_by is None
-    assert frame.data[32:64] == msg
+    assert frame.claim is not None and frame.claim.msg == msg
     assert frame.proof_bytes == signer.sign_message(msg)
 
 
@@ -812,18 +815,24 @@ def test_proof_frame_rejects_zero_msg_to_sign(signer: Any) -> None:
     assert Frame.proof(signer, proof=proof).proof_bytes == proof
 
 
-def test_proof_frame_signing_form() -> None:
+def test_proof_frame_encoding() -> None:
     """
-    The canonical signature hash includes a proof frame with its proof
-    elided to its claim and its length.
+    A proof frame encodes as the `ProofFrame` option, with its claim and
+    its proof's length, and its transaction carries the proof; a frame
+    without a target encodes as the `ImplicitTargetFrame` option.
     """
-    frame = Frame.proof(EOA(key=SIGNING_KEY), msg=Hash(b"\x01" * 32))
-    assert int(frame.flags) == 0
-    form = frame.signing_form()
-    assert isinstance(form, list)
-    assert form[-1] == [frame.proof_claim, len(frame.proof_bytes)]
-    other = Frame.default()
-    assert other.signing_form() is other
+    sender = EOA(key=SIGNING_KEY)
+    proof = Frame.proof(sender, msg=Hash(b"\x01" * 32))
+    assert int(proof.flags) == 0
+    tx = Transaction(sender=sender, frames=[proof, Frame.verify()])
+    decoded = decode_transaction(bytes(tx.rlp()))
+    assert isinstance(decoded, FrameTransaction)
+    assert isinstance(decoded.frames[0], ProofFrame)
+    assert decoded.frames[0].claim.msg == Hash(b"\x01" * 32)
+    assert decoded.frames[0].proof_length == len(proof.proof_bytes or b"")
+    assert decoded.proofs == (proof.proof_bytes,)
+    assert isinstance(decoded.frames[1], ImplicitTargetFrame)
+    assert tx.proofs == [proof.proof_bytes]
 
 
 def test_proof_frame_budgets_every_protocol_verifier() -> None:
@@ -1083,14 +1092,14 @@ def test_frame_tx_proof_frames_signed() -> None:
         ],
     )
     assert tx.frames is not None
-    sig_hash = tx.rlp_signing_bytes().keccak256()
+    sig_hash = tx.signature_hash
     tx.rlp()
     signers: List[Signer] = [sender, payer, P256Signer(1)]
     for frame, signer in zip(tx.frames[:3], signers, strict=True):
         assert frame.signed_by is None
         assert frame.proof_bytes == signer.sign_message(sig_hash)
-    # Signing fills in the proofs, which the hash elides.
-    assert tx.rlp_signing_bytes().keccak256() == sig_hash
+    # Signing fills in the proofs, which the hash leaves out.
+    assert frame_ssz.signature_hash(tx.to_ssz()) == sig_hash
 
 
 def test_frame_tx_proof_frames_copied() -> None:
@@ -1110,7 +1119,7 @@ def test_frame_tx_proof_frames_copied() -> None:
     assert first.frames[0] is not proof
     assert proof.signed_by is sender
     assert proof.proof_bytes == bytes(65)
-    assert first.frames[0].data != second.frames[0].data
+    assert first.frames[0].proof_bytes != second.frames[0].proof_bytes
 
 
 @pytest.mark.parametrize(
@@ -1125,8 +1134,7 @@ def test_frame_tx_proof_frames_copied() -> None:
 def test_frame_tx_hash_matches_spec(proofs: List[Dict[str, Any]]) -> None:
     """
     A frame transaction is identified as the spec identifies it: by its
-    canonical signature hash and the digests of its proofs, and not by
-    the hash of its encoding.
+    hash tree root, and not by the hash of its encoding.
     """
     sender = EOA(key=SIGNING_KEY)
     tx = Transaction(
@@ -1220,13 +1228,10 @@ def test_frame_tx_hash_covers_every_proof(
     """
     Frame transactions that differ in a proof, or in the order of their
     proofs, are different transactions, also when the canonical signature
-    hash elides the difference.
+    hash leaves the difference out.
     """
     one, other = proof_frame_tx(*first), proof_frame_tx(*second)
-    signature_hashes_match = (
-        one.rlp_signing_bytes().keccak256()
-        == other.rlp_signing_bytes().keccak256()
-    )
+    signature_hashes_match = one.signature_hash == other.signature_hash
     assert signature_hashes_match is same_signature_hash
     assert one.hash != other.hash
 
