@@ -453,6 +453,23 @@ def test_protocol_verifier_addresses() -> None:
     }
 
 
+def test_setselfdelegate_starts_at_the_transition() -> None:
+    """
+    `SETSELFDELEGATE` is valid and costs the EIP-7851 9,500 gas only once
+    EIP-7851 is enabled.
+    """
+    fork = AmsterdamToBogotaAtTime15k
+    before = fork.fork_at(timestamp=14_999)
+    after = fork.fork_at(timestamp=15_000)
+    assert not before.is_eip_enabled(7851)
+    assert after.is_eip_enabled(7851)
+    assert Opcodes.SETSELFDELEGATE not in before.valid_opcodes()
+    assert Opcodes.SETSELFDELEGATE in after.valid_opcodes()
+    assert before.gas_costs().OPCODE_SETSELFDELEGATE == 0
+    assert after.gas_costs().OPCODE_SETSELFDELEGATE == 9_500
+    assert Opcodes.SETSELFDELEGATE.gas_cost(after) == 9_500
+
+
 @pytest.mark.parametrize("fork", sorted(ALL_FORKS, key=str), ids=str)
 def test_system_contract_request_types(fork: Fork) -> None:
     """
