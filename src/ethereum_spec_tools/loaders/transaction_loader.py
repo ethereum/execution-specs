@@ -167,7 +167,9 @@ class TransactionLoad:
         except (ValueError, OverflowError) as e:
             # A value wider than its SSZ type has no encoding, so reject
             # the transaction instead of crashing.
-            raise UnsupportedTxError(None, f"invalid frame field: {e}") from e
+            raise UnsupportedTxError(
+                None, f"invalid frame field: {e!r}"
+            ) from e
 
     def json_to_proofs(self) -> Tuple[Bytes, ...]:
         """Get the proofs of a frame transaction's proof frames."""
