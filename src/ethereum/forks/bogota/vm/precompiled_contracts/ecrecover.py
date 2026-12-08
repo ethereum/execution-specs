@@ -21,7 +21,11 @@ from ethereum.utils.byte import left_pad_zero_bytes
 
 from ...state_tracker import get_account, get_code
 from ...vm import Evm
-from ...vm.eoa_delegation import is_valid_delegation
+from ...vm.eoa_delegation import (
+    EOA_DELEGATED_CODE_LENGTH,
+    EOA_DELEGATION_MARKER,
+    EOA_DELEGATION_MARKER_LENGTH,
+)
 from ...vm.gas import GasCosts, charge_gas
 from ...vm.memory import buffer_read
 
@@ -33,9 +37,9 @@ def ecrecover(evm: Evm) -> None:
 
     A successful recovery pays for accessing the recovered account and for
     reading its code, and warms the account. Leave the output empty if
-    recovery fails or if the account holds code other than a delegation
-    designation; protocol rules already bar such an account from sending
-    transactions with its original key.
+    recovery fails or if the account holds code other than an EIP-7702
+    delegation designation, `0xef0100 || address`; protocol rules already
+    bar such an account from sending transactions with its original key.
     """
     data = evm.call_data
 
@@ -83,7 +87,11 @@ def ecrecover(evm: Evm) -> None:
     code = get_code(tx_state, get_account(tx_state, address).code_hash)
 
     # OPERATION
-    if code and not is_valid_delegation(code):
+    # Only empty code and the exact EIP-7702 designation keep the address.
+    if code and not (
+        len(code) == EOA_DELEGATED_CODE_LENGTH
+        and code[:EOA_DELEGATION_MARKER_LENGTH] == EOA_DELEGATION_MARKER
+    ):
         return
 
     evm.output = left_pad_zero_bytes(address, 32)
