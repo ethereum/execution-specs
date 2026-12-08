@@ -456,6 +456,13 @@ class Bytecode:
                 self._state_refund_ += opcode_state_refund_calculator(opcode)
         return self._state_refund_
 
+    def execution_refund(self, fork: Type[ForkOpcodeInterface]) -> int:
+        """
+        Use a fork object to calculate the execution refund from this
+        bytecode, excluding the state refund.
+        """
+        return self.refund(fork) - self.state_refund(fork)
+
     @classmethod
     def __get_pydantic_core_schema__(
         cls, source_type: Any, handler: GetCoreSchemaHandler

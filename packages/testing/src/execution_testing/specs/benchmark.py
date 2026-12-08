@@ -403,7 +403,7 @@ class BenchmarkTest(BaseTest):
         txs = [copy()]
         count = (
             self.gas_benchmark_value
-            // txs[0].frame_settlement(fork).block_gas_used()
+            // txs[0].frame_settlement(fork).block_header_gas_used()
         )
         if count == 0:
             pytest.skip("a frame transaction exceeds the benchmark gas value")

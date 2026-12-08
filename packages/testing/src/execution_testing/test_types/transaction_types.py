@@ -625,11 +625,14 @@ class Frame(FrameGeneric[HexNumber]):
             return 0
         return self.code.state_cost(fork)
 
-    def refund(self, fork: Fork) -> int:
-        """Return the refund the frame's code earns, kept only on success."""
+    def execution_refund(self, fork: Fork) -> int:
+        """
+        Return the execution refund the frame's code earns, kept only on
+        success.
+        """
         if self.code is None or self.outcome != FrameOutcome.SUCCESS:
             return 0
-        return self.code.refund(fork)
+        return self.code.execution_refund(fork)
 
     def resolve_budgets(self, fork: Fork) -> None:
         """
@@ -1241,7 +1244,7 @@ class Transaction(
         """
         Return how the frame transaction's gas settles under `fork`, from
         its frames' expected receipts and the `refund` its execution
-        earns before the cap, by default what the frames' code earns.
+        earns before the cap, by default the frames' execution refund.
 
         The frames must already be resolved by `resolve_frames`, which
         deduces their warmth and resolves their budgets, and every frame's
@@ -1252,7 +1255,7 @@ class Transaction(
             "call `resolve_frames` before settling the transaction's gas"
         )
         if refund is None:
-            refund = sum(frame.refund(fork) for frame in self.frames)
+            refund = sum(frame.execution_refund(fork) for frame in self.frames)
         receipts = [frame.receipt(fork) for frame in self.frames]
         assert all(receipt.gas_used is not None for receipt in receipts), (
             "a frame's execution gas is unpinned, so the transaction's gas "
@@ -1318,7 +1321,7 @@ class Transaction(
 
         The receipt names `payer`, by default the one `frame_payer`
         returns, and pins the gas the payer is charged, after `refund`,
-        by default what the frames' code earns. `pin_total_gas=False`
+        by default the frames' execution refund. `pin_total_gas=False`
         leaves that total unpinned for a test that prices neither the
         refund nor the floor; so does any frame whose execution gas is
         unpinned, since the total follows from every receipt. A

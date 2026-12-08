@@ -284,6 +284,7 @@ def test_oversized_payload(
                 [
                     FrameSignature(
                         scheme=Spec.SCHEME_ARBITRARY,
+                        msg=Bytes(DIGEST),
                         signature=Bytes(payload),
                     )
                 ]
@@ -639,8 +640,14 @@ def test_rolled_back_state_growth(
         0, 1, key_warm=False, original_value=0, current_value=0, new_value=1
     )
     writing_frames = frames_used - 1
-    # The frames together declare the block's whole state budget.
-    slots = gas_benchmark_value // write.state_cost(fork) // writing_frames
+    # Each transaction stays under the cap with both dimensions counted.
+    tx_gas = even_transaction_gas(
+        gas_benchmark_value,
+        fork.transaction_gas_limit_cap() or gas_benchmark_value,
+    )
+    slots = tx_gas // write.gas_cost(fork) // writing_frames
+    if slots == 0:
+        pytest.skip("the gas value cannot fit a slot in every frame")
     # Frame data offsets the keys, so every frame creates its own slots.
     writer_code = sum(
         (
@@ -718,6 +725,7 @@ def test_signature_hash_reads(
         signatures.append(
             FrameSignature(
                 scheme=Spec.SCHEME_ARBITRARY,
+                msg=Bytes(DIGEST),
                 signature=Bytes(b"\xff" * envelope_bytes),
             )
         )
@@ -745,7 +753,7 @@ def test_signature_hash_reads(
         frames=frames(probe_gas),
         signatures=signatures,
     ).resolve_frames(fork, pin_total_gas=False)
-    overhead = probe.frame_settlement(fork).block_gas_used() - probe_gas
+    overhead = probe.frame_settlement(fork).execution_gas - probe_gas
     frame_gas = payload_gas - overhead
     if frame_gas <= 0:
         pytest.skip("the envelope alone exceeds the benchmark gas value")
