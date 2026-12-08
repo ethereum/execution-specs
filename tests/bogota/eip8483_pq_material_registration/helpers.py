@@ -60,15 +60,21 @@ def record_storage(
     record: FeeSystemContractRequest, queue_index: int
 ) -> dict[int, int]:
     """
-    Return the slots the predeploy writes for `record` at `queue_index`: the
-    source address, then the public key and `pq_data` in 32-byte words, the
-    last one padded with zeros. The signature that follows them in the
-    calldata is never stored.
+    Return the slots the predeploy writes for `record` at `queue_index`.
+
+    Slot 0 holds the 20-byte `source_address` right-aligned (as `CALLER`
+    leaves it); the remaining slots pack `pubkey ++ pq_data` into 32-byte
+    words, right-padded with 16 zero bytes in the final slot (112 B -> 4
+    slots for validators, 80 B -> 3 slots for builders). The signature that
+    follows them in calldata is never stored.
     """
     serialized = bytes(record)
     source, data = serialized[:20], serialized[20:]
-    words = data.ljust(32 * (record.slots_per_request - 1), b"\0")
-    assert len(words) == 32 * (record.slots_per_request - 1)
+    # Right-pad the trailing 16 bytes with zeros (`ljust` does not truncate,
+    # so assert the payload fits in the remaining slots).
+    data_width = 32 * (record.slots_per_request - 1)
+    words = data.ljust(data_width, b"\0")
+    assert len(words) == data_width
     values = [int.from_bytes(source, "big")] + [
         int.from_bytes(words[i : i + 32], "big")
         for i in range(0, len(words), 32)
