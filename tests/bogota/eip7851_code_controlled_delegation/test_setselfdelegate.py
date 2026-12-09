@@ -25,6 +25,7 @@ from execution_testing import (
     Fork,
     Frame,
     FrameFlag,
+    FrameOutcome,
     FrameReceipt,
     FrameStatus,
     Hash,
@@ -36,6 +37,7 @@ from execution_testing import (
     Transaction,
     TransactionException,
     TransactionReceipt,
+    TransactionType,
     compute_create_address,
 )
 
@@ -271,18 +273,23 @@ def test_halts_on_an_empty_stack(
 
 
 @pytest.mark.parametrize("ending", ["stop", "revert", "halt"])
-@pytest.mark.parametrize("frame", ["sub_call", "transaction"])
+@pytest.mark.parametrize(
+    "frame", ["sub_call", "sub_call_whose_caller_reverts", "transaction"]
+)
 def test_failed_frame_drops_the_pending_delegation(
     state_test: StateTestFiller, pre: Alloc, frame: str, ending: str
 ) -> None:
     """
     Keep the old delegation when the frame that ran the instruction
     reverts or halts, a sub-call the transaction survives or the
-    transaction's own frame. The same frame ending with `STOP` writes it.
+    transaction's own frame. The same frame ending with `STOP` writes
+    it, unless its caller then reverts.
     """
-    wallet = pre.deploy_contract(
-        code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + ENDINGS[ending]
-    )
+    code = Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
+    if frame == "sub_call_whose_caller_reverts":
+        # A store the caller's revert undoes with the indicator.
+        code += Op.SSTORE(1, 1)
+    wallet = pre.deploy_contract(code=code + ENDINGS[ending])
     new_delegate = pre.deploy_contract(code=Op.STOP)
     account = pre.fund_eoa(delegation=wallet)
     post = {}
@@ -299,6 +306,34 @@ def test_failed_frame_drops_the_pending_delegation(
         )
         to = caller
         post[caller] = Account(storage=storage)
+    elif frame == "sub_call_whose_caller_reverts":
+        reverting_caller = pre.deploy_contract(
+            code=Op.MSTORE(0, Op.CALLDATALOAD(0))
+            # Not all the gas: a halt burns what the call was given.
+            + Op.MSTORE(0, Op.CALL(gas=100_000, address=account, args_size=32))
+            + Op.REVERT(0, 32)
+        )
+        storage = Storage()
+        caller = pre.deploy_contract(
+            code=Op.MSTORE(0, Op.CALLDATALOAD(0))
+            + Op.SSTORE(
+                storage.store_next(0, "caller reverts"),
+                Op.CALL(
+                    address=reverting_caller,
+                    args_size=32,
+                    ret_offset=0,
+                    ret_size=32,
+                ),
+            )
+            + Op.SSTORE(
+                storage.store_next(
+                    int(ending == "stop"), "call to the account succeeds"
+                ),
+                Op.MLOAD(0),
+            )
+        )
+        to = caller
+        post[caller] = Account(storage=storage)
     elif frame == "transaction":
         to = account
     else:
@@ -308,13 +343,14 @@ def test_failed_frame_drops_the_pending_delegation(
         to=to,
         data=Hash(new_delegate, left_padding=True),
     )
-    if ending == "stop":
+    if ending == "stop" and frame != "sub_call_whose_caller_reverts":
         post[account] = Account(
             code=DelegationDesignation.ECDSA_DISABLED.designate(new_delegate)
         )
     else:
         post[account] = Account(
-            code=DelegationDesignation.ECDSA_ENABLED.designate(wallet)
+            code=DelegationDesignation.ECDSA_ENABLED.designate(wallet),
+            storage={},
         )
     state_test(pre=pre, tx=tx, post=post)
 
@@ -370,6 +406,64 @@ def test_each_frame_writes_its_pending_delegation(
         post={
             account: Account(code=code),
             observer: Account(storage={0: Bytes(code).keccak256()}),
+        },
+    )
+
+
+def test_a_frame_writes_every_pending_delegation(
+    state_test: StateTestFiller, pre: Alloc
+) -> None:
+    """
+    Write the indicator of each account that ran the instruction in a
+    frame of a frame transaction when that frame ends, the frame's target
+    and an account that the target called alike, so the next frame sees
+    both.
+    """
+    new_delegate = pre.deploy_contract(code=Op.STOP)
+    other_delegate = pre.deploy_contract(code=Op.STOP)
+    other = pre.fund_eoa(delegation=pre.deploy_contract(code=PROBE))
+    # Calls `other` with the second word, then runs the instruction with
+    # the first.
+    wallet = pre.deploy_contract(
+        code=Op.MSTORE(0, Op.CALLDATALOAD(32))
+        + Op.POP(Op.CALL(address=other, args_size=32))
+        + Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
+    )
+    account = pre.fund_eoa(delegation=wallet)
+    relayer = pre.fund_eoa()
+    observer = pre.deploy_contract(
+        code=Op.SSTORE(0, Op.EXTCODEHASH(account))
+        + Op.SSTORE(1, Op.EXTCODEHASH(other))
+    )
+    budget = {"gas_limit": 200_000, "state_gas_limit": 200_000}
+    tx = Transaction(
+        sender=relayer,
+        frames=[
+            Frame.proof(relayer),
+            Frame.verify(gas_limit=60_000),
+            Frame.sender(
+                target=account,
+                data=Hash(new_delegate, left_padding=True)
+                + Hash(other_delegate, left_padding=True),
+                **budget,
+            ),
+            Frame.sender(target=observer, **budget),
+        ],
+    )
+    account_code = DelegationDesignation.ECDSA_DISABLED.designate(new_delegate)
+    other_code = DelegationDesignation.ECDSA_DISABLED.designate(other_delegate)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            account: Account(code=account_code),
+            other: Account(code=other_code),
+            observer: Account(
+                storage={
+                    0: Bytes(account_code).keccak256(),
+                    1: Bytes(other_code).keccak256(),
+                }
+            ),
         },
     )
 
@@ -626,6 +720,46 @@ def test_other_code_runs_it_in_a_frame_transaction(
         storage={2: 1, 3: 1},
     )
     state_test(pre=pre, tx=tx, post={account: after})
+
+
+@pytest.mark.parametrize("call", [Op.DELEGATECALL, Op.CALLCODE])
+def test_redelegates_the_account_that_runs_another_delegated_account(
+    state_test: StateTestFiller, pre: Alloc, call: Op
+) -> None:
+    """
+    Redelegate the account whose context the code runs in when a delegated
+    account runs the code of another delegated account through
+    `DELEGATECALL` or `CALLCODE`, and leave the account whose delegation
+    the call followed as it was.
+    """
+    wallet = pre.deploy_contract(code=batching_wallet(call))
+    other_wallet = pre.deploy_contract(code=PROBE)
+    new_delegate = pre.deploy_contract(code=Op.STOP)
+    account = pre.fund_eoa(delegation=wallet)
+    other = pre.fund_eoa(delegation=other_wallet)
+    tx = Transaction(
+        sender=pre.fund_eoa(),
+        to=account,
+        data=Hash(other, left_padding=True)
+        + Hash(new_delegate, left_padding=True),
+    )
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            account: Account(
+                code=DelegationDesignation.ECDSA_DISABLED.designate(
+                    new_delegate
+                ),
+                storage={2: 1, 3: 1},
+            ),
+            other: Account(
+                code=DelegationDesignation.ECDSA_ENABLED.designate(
+                    other_wallet
+                )
+            ),
+        },
+    )
 
 
 def test_the_same_delegate_again_does_not_halt(
@@ -1222,6 +1356,49 @@ def test_a_skipped_authorization_costs_its_intrinsic_gas(
     )
 
 
+def test_a_skipped_authority_is_in_the_block_access_list(
+    blockchain_test: BlockchainTestFiller, pre: Alloc
+) -> None:
+    """
+    List the authority of an authorization skipped for its ECDSA-disabled
+    indicator in the block access list, with no change: its account is
+    loaded before its code is tested.
+    """
+    wallet = pre.deploy_contract(code=WALLET)
+    other = pre.deploy_contract(code=Op.STOP)
+    account = pre.fund_eoa(delegation=wallet)
+    skipped = Transaction(
+        sender=pre.fund_eoa(),
+        to=other,
+        authorization_list=[
+            AuthorizationTuple(
+                address=other, nonce=account.nonce, signer=account
+            )
+        ],
+    )
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(txs=[disable_ecdsa(pre.fund_eoa(), account, wallet)]),
+            Block(
+                txs=[skipped],
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        account: BalAccountExpectation.empty(),
+                    }
+                ),
+            ),
+        ],
+        post={
+            account: Account(
+                code=DelegationDesignation.ECDSA_DISABLED.designate(wallet),
+                nonce=account.nonce,
+                storage={1: 1},
+            ),
+        },
+    )
+
+
 @pytest.mark.with_all_create_opcodes
 @pytest.mark.parametrize("initcode", ["runs_the_instruction", "control"])
 def test_halts_in_an_account_under_construction(
@@ -1723,10 +1900,11 @@ def test_the_delegate_stays_warm_in_the_next_frame(
         "halted",
         "reverted",
         "two_frames",
+        "failed_batch",
     ],
 )
 def test_block_access_list_holds_the_write(
-    blockchain_test: BlockchainTestFiller, pre: Alloc, shape: str
+    blockchain_test: BlockchainTestFiller, pre: Alloc, fork: Fork, shape: str
 ) -> None:
     """
     Record the write in the block access list as one code change of the
@@ -1735,7 +1913,8 @@ def test_block_access_list_holds_the_write(
     away and back. The first disable changes the code
     even for the delegate the account already has. The old delegate
     and the instruction's argument are read, also by an instruction
-    that halts or whose frame reverts.
+    that halts or whose frame reverts. A failed atomic batch undoes the
+    write of its own frame and keeps the one of the frame before it.
     """
     code = Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + Conditional(
         condition=Op.CALLDATALOAD(32),
@@ -1820,6 +1999,42 @@ def test_block_access_list_holds_the_write(
             ),
         )
         written = new_delegate
+        read += [next_wallet, new_delegate]
+    elif shape == "failed_batch":
+        # The frame before the batch disables the key, so the earlier
+        # transaction is not sent, and its sender's nonce is spent.
+        blocks = []
+        batcher = pre.fund_eoa()
+        reverter = pre.deploy_contract(code=Op.REVERT(0, 0))
+        # The receipts pin how each frame ends, not what it costs.
+        tx = Transaction(
+            sender=batcher,
+            frames=[
+                Frame.proof(batcher),
+                Frame.verify(),
+                Frame.sender(
+                    target=account,
+                    data=Hash(next_wallet, left_padding=True),
+                    pin_gas=False,
+                    **budget,
+                ),
+                Frame.sender(
+                    target=account,
+                    data=Hash(new_delegate, left_padding=True),
+                    flags=FrameFlag.ATOMIC_BATCH,
+                    outcome=FrameOutcome.UNROLLED,
+                    pin_gas=False,
+                    **budget,
+                ),
+                Frame.sender(
+                    target=reverter,
+                    outcome=FrameOutcome.REVERT,
+                    pin_gas=False,
+                    **budget,
+                ),
+            ],
+        ).resolve_frames(fork, pin_total_gas=False)
+        written = next_wallet
         read += [next_wallet, new_delegate]
     else:
         raise ValueError(shape)
@@ -2476,4 +2691,483 @@ def test_a_disabled_account_creates_from_its_own_nonce(
             ),
             created: Account(code=Op.STOP, nonce=1),
         },
+    )
+
+
+@pytest.mark.with_all_call_opcodes
+def test_halts_in_a_call_made_under_a_static_call(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, call_opcode: Op
+) -> None:
+    """
+    Halt in a delegated account reached by a plain `CALL` from a frame
+    that a `STATICCALL` entered, since the call inherits the static
+    context, which costs the call all the gas it was given. Under any
+    other call opcode the same path writes the indicator.
+    """
+    given = 100_000
+    wallet = pre.deploy_contract(code=PROBE)
+    new_delegate = pre.deploy_contract(code=Op.STOP)
+    account = pre.fund_eoa(delegation=wallet)
+    # Not all the gas: a halt burns what the call was given.
+    measured = Op.CALL(
+        gas=given,
+        address=account,
+        args_size=32,
+        address_warm=False,
+        delegated_address=True,
+        delegated_address_warm=False,
+    )
+    # Returns the call's result and the gas spent between the two
+    # `GAS`, as a static frame can store neither.
+    inner = pre.deploy_contract(
+        code=Op.MSTORE(0, Op.CALLDATALOAD(0))
+        + Op.GAS
+        + measured
+        + Op.GAS
+        + Op.SWAP1
+        + Op.PUSH1(0)
+        + Op.MSTORE
+        + Op.SWAP1
+        + Op.SUB
+        + Op.PUSH1(32)
+        + Op.MSTORE
+        + Op.RETURN(0, 64)
+    )
+    halt_cost = measured.gas_cost(fork) + given + Op.GAS.gas_cost(fork)
+    storage = Storage()
+    if call_opcode == Op.STATICCALL:
+        halts = True
+        code = DelegationDesignation.ECDSA_ENABLED.designate(wallet)
+    else:
+        halts = False
+        code = DelegationDesignation.ECDSA_DISABLED.designate(new_delegate)
+    caller = pre.deploy_contract(
+        code=Op.MSTORE(0, Op.CALLDATALOAD(0))
+        + Op.SSTORE(
+            storage.store_next(1, "outer call succeeds"),
+            call_opcode(
+                address=inner,
+                args_size=32,
+                ret_offset=0,
+                ret_size=64,
+            ),
+        )
+        + Op.SSTORE(
+            storage.store_next(not halts, "call to the account succeeds"),
+            Op.MLOAD(0),
+        )
+        + Op.SSTORE(
+            storage.store_next(halts, "the call costs all it was given"),
+            Op.EQ(Op.MLOAD(32), halt_cost),
+        )
+    )
+    tx = Transaction(
+        sender=pre.fund_eoa(),
+        to=caller,
+        data=Hash(new_delegate, left_padding=True),
+    )
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            caller: Account(storage=storage),
+            account: Account(code=code),
+        },
+    )
+
+
+@pytest.mark.with_all_create_opcodes
+@pytest.mark.parametrize(
+    "deposit", ["succeeds", "largest", "invalid_first_byte", "too_large"]
+)
+def test_a_failed_deposit_of_an_inner_creation_drops_the_pending_delegation(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    create_opcode: Op,
+    deposit: str,
+) -> None:
+    """
+    Drop the indicator that an account recorded in a call from initcode
+    when the creation then fails to deposit its code: the failed creation
+    restores the pending indicators its frame was entered with, so the
+    one an account recorded before the creation is written, and the
+    transaction that made it succeeds. A creation that deposits its
+    code keeps both.
+    """
+    wallet = pre.deploy_contract(code=PROBE)
+    new_delegate = pre.deploy_contract(code=Op.STOP)
+    account = pre.fund_eoa(delegation=wallet)
+    earlier = pre.fund_eoa(delegation=wallet)
+    first_byte = 0x00
+    size = 1
+    if deposit == "succeeds":
+        pass
+    elif deposit == "largest":
+        # All but one byte's worth of the gas that code one byte too
+        # large would need.
+        size = fork.max_code_size()
+    elif deposit == "invalid_first_byte":
+        # Code that starts with 0xEF is not deposited (EIP-3541).
+        first_byte = 0xEF
+    elif deposit == "too_large":
+        size = fork.max_code_size() + 1
+    else:
+        raise ValueError(deposit)
+    initcode = (
+        Op.MSTORE(0, new_delegate)
+        + Op.POP(Op.CALL(gas=100_000, address=account, args_size=32))
+        + Op.MSTORE8(0, first_byte)
+        + Op.RETURN(0, size)
+    )
+    factory = pre.deploy_contract(
+        code=Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.MSTORE(0, create_opcode(value=0, offset=0, size=Op.CALLDATASIZE))
+        + Op.RETURN(0, 32)
+    )
+    created = Address(0)
+    after = DelegationDesignation.ECDSA_ENABLED.designate(wallet)
+    if deposit in ("succeeds", "largest"):
+        created = compute_create_address(
+            address=factory, nonce=1, initcode=initcode, opcode=create_opcode
+        )
+        after = DelegationDesignation.ECDSA_DISABLED.designate(new_delegate)
+    storage = Storage()
+    caller = pre.deploy_contract(
+        code=Op.MSTORE(0, new_delegate)
+        + Op.SSTORE(
+            storage.store_next(1, "earlier account records"),
+            Op.CALL(address=earlier, args_size=32),
+        )
+        + Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.SSTORE(
+            storage.store_next(1, "factory returns"),
+            # Not all the gas: a failed deposit burns what the creation
+            # was given.
+            Op.CALL(
+                gas=1_000_000,
+                address=factory,
+                args_size=Op.CALLDATASIZE,
+                ret_offset=0,
+                ret_size=32,
+            ),
+        )
+        + Op.SSTORE(storage.store_next(created, "created"), Op.MLOAD(0))
+    )
+    tx = Transaction(
+        sender=pre.fund_eoa(),
+        to=caller,
+        data=bytes(initcode),
+    )
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            caller: Account(storage=storage),
+            account: Account(code=after),
+            earlier: Account(
+                code=DelegationDesignation.ECDSA_DISABLED.designate(
+                    new_delegate
+                )
+            ),
+        },
+    )
+
+
+NEAR_MISSES = [
+    "ef0100_22_bytes",
+    "ef0100_24_bytes",
+    "ef0101_22_bytes",
+    "ef0101_24_bytes",
+    "ef0102_23_bytes",
+]
+"""Codes that resemble a delegation indicator but are not one."""
+
+
+def near_miss(shape: str, delegate: Address) -> Bytes:
+    """Return the code of `shape` that all but designates `delegate`."""
+    enabled = DelegationDesignation.ECDSA_ENABLED.designate(delegate)
+    disabled = DelegationDesignation.ECDSA_DISABLED.designate(delegate)
+    if shape == "ef0100_22_bytes":
+        code = Bytes(enabled[:-1])
+    elif shape == "ef0100_24_bytes":
+        code = Bytes(enabled + b"\0")
+    elif shape == "ef0101_22_bytes":
+        code = Bytes(disabled[:-1])
+    elif shape == "ef0101_24_bytes":
+        code = Bytes(disabled + b"\0")
+    elif shape == "ef0102_23_bytes":
+        code = Bytes(b"\xef\x01\x02" + delegate)
+    else:
+        raise ValueError(shape)
+    # One byte off in length, or in the last byte of the prefix.
+    assert code not in (enabled, disabled)
+    assert code[:2] == enabled[:2]
+    assert abs(len(code) - len(enabled)) <= 1
+    return code
+
+
+@pytest.fixture
+def sender(pre: Alloc, shape: str) -> EOA:
+    """
+    The account whose code is the near miss `shape`, or an EIP-7702
+    delegation indicator. It signs the default typed transactions.
+    """
+    delegate = pre.deploy_contract(code=Op.STOP)
+    if shape == "ef0100_23_bytes":
+        code = DelegationDesignation.ECDSA_ENABLED.designate(delegate)
+    else:
+        code = near_miss(shape, delegate)
+    return pre.fund_eoa(code=code)
+
+
+@pytest.mark.pre_alloc_mutable()
+@pytest.mark.parametrize(
+    "shape",
+    [
+        *(
+            pytest.param(shape, marks=pytest.mark.exception_test)
+            for shape in NEAR_MISSES
+        ),
+        "ef0100_23_bytes",
+    ],
+)
+@pytest.mark.with_all_typed_transactions(
+    selector=lambda tx_type: tx_type != TransactionType.FRAME
+)
+def test_a_sender_with_a_near_miss_indicator_is_invalid(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    sender: EOA,
+    typed_transaction: Transaction,
+    shape: str,
+) -> None:
+    """
+    Reject a transaction of any ECDSA-signed type whose sender's code
+    resembles a delegation indicator, as code that is not one. The same
+    transaction is valid for a sender with an EIP-7702 delegation
+    indicator.
+    """
+    if shape == "ef0100_23_bytes":
+        error = None
+    else:
+        error = TransactionException.SENDER_NOT_EOA
+    before = pre[sender]
+    assert before is not None
+    tx = typed_transaction.copy(
+        to=pre.deploy_contract(code=Op.STOP), error=error
+    )
+    state_test(pre=pre, tx=tx, post={sender: Account(code=before.code)})
+
+
+@pytest.mark.pre_alloc_mutable()
+@pytest.mark.parametrize("shape", [*NEAR_MISSES, "ef0100_23_bytes"])
+def test_an_authority_with_a_near_miss_indicator_is_skipped(
+    state_test: StateTestFiller, pre: Alloc, shape: str
+) -> None:
+    """
+    Skip an EIP-7702 authorization whose authority's code resembles a
+    delegation indicator, as code that is not one, and apply it for an
+    authority with an EIP-7702 delegation indicator.
+    """
+    target = pre.deploy_contract(code=Op.STOP)
+    other = pre.deploy_contract(code=Op.STOP)
+    if shape == "ef0100_23_bytes":
+        code = DelegationDesignation.ECDSA_ENABLED.designate(target)
+    else:
+        code = near_miss(shape, target)
+    authority = pre.fund_eoa(code=code)
+    tx = Transaction(
+        sender=pre.fund_eoa(),
+        to=other,
+        authorization_list=[
+            AuthorizationTuple(
+                address=other, nonce=authority.nonce, signer=authority
+            )
+        ],
+    )
+    if shape == "ef0100_23_bytes":
+        after = Account(
+            code=DelegationDesignation.ECDSA_ENABLED.designate(other),
+            nonce=int(authority.nonce) + 1,
+        )
+    else:
+        after = Account(code=code, nonce=authority.nonce)
+    state_test(pre=pre, tx=tx, post={authority: after})
+
+
+@pytest.mark.pre_alloc_mutable()
+@pytest.mark.parametrize("shape", [*NEAR_MISSES, "ef0100_23_bytes"])
+@pytest.mark.parametrize("sent_in", ["transaction", "frame"])
+def test_a_transaction_runs_a_near_miss_indicator_as_code(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    shape: str,
+    sent_in: str,
+) -> None:
+    """
+    Halt in a transaction, or in a `SENDER` frame, sent to an account
+    whose code resembles a delegation indicator: it is no delegation to
+    follow, so it runs as code, whose first byte is invalid, which burns
+    the gas and leaves the account none of the value. The same
+    transaction runs the delegate of an account with an EIP-7702
+    delegation indicator.
+    """
+    # Enough for the delegate's store, as the control shows, so that
+    # following the code would succeed.
+    given = 1_000_000
+    delegate_code = Op.SSTORE(1, 1)
+    delegate = pre.deploy_contract(code=delegate_code)
+    if shape == "ef0100_23_bytes":
+        halts = False
+        code = DelegationDesignation.ECDSA_ENABLED.designate(delegate)
+        after = Account(balance_change=1, storage={1: 1})
+    else:
+        halts = True
+        code = near_miss(shape, delegate)
+        after = Account(balance_change=0, storage={})
+    account = pre.fund_eoa(code=code)
+    sender = pre.fund_eoa()
+    access_list = None
+    if halts:
+        # No address the code's bytes could spell is read, whichever
+        # way a short one is padded.
+        spelled = code[3:23]
+        access_list = BlockAccessListExpectation(
+            account_expectations={
+                account: BalAccountExpectation.empty(),
+                delegate: None,
+                Address(spelled.ljust(20, b"\0")): None,
+                Address(spelled.rjust(20, b"\0")): None,
+            }
+        )
+    if sent_in == "transaction":
+        tx = Transaction(sender=sender, to=account, value=1, gas_limit=given)
+        if halts:
+            tx = tx.copy(expected_receipt=TransactionReceipt(gas_used=given))
+    elif sent_in == "frame":
+        if halts:
+            frame = Frame.sender(
+                target=account,
+                value=1,
+                gas_limit=given,
+                outcome=FrameOutcome.HALT,
+            )
+        else:
+            frame = Frame.sender(
+                target=account,
+                value=1,
+                gas_limit=given,
+                outcome=FrameOutcome.SUCCESS,
+                code=delegate_code,
+                delegated=True,
+            )
+        tx = Transaction(
+            sender=sender,
+            frames=[Frame.proof(sender), Frame.verify(), frame],
+        ).resolve_frames(fork)
+    else:
+        raise ValueError(sent_in)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={account: after},
+        expected_block_access_list=access_list,
+    )
+
+
+def test_a_frame_that_approves_also_writes(
+    state_test: StateTestFiller, pre: Alloc
+) -> None:
+    """
+    Write the indicator recorded by a `DEFAULT` frame that then approves
+    the transaction, since `APPROVE` ends the frame successfully. The next
+    frame runs as the approved sender and reads the indicator from the
+    account.
+    """
+    approving = pre.deploy_contract(
+        code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
+        + Op.APPROVE(
+            0, 0, FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT
+        )
+    )
+    second = pre.deploy_contract(code=Op.STOP)
+    account = pre.fund_eoa(delegation=approving)
+    written = DelegationDesignation.ECDSA_DISABLED.designate(second)
+    recorder = pre.deploy_contract(
+        code=Op.SSTORE(0, Op.CALLER)
+        + Op.EXTCODECOPY(Op.CALLER, 0, 0, len(written))
+        + Op.SSTORE(1, Op.MLOAD(0))
+    )
+    budget = {"gas_limit": 300_000, "state_gas_limit": 500_000}
+    tx = Transaction(
+        sender=account,
+        frames=[
+            Frame.default(
+                target=account,
+                flags=FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT,
+                data=Hash(second, left_padding=True),
+                **budget,
+            ),
+            Frame.sender(target=recorder, **budget),
+        ],
+    )
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            account: Account(code=written),
+            recorder: Account(
+                storage={0: account, 1: written.ljust(32, b"\0")}
+            ),
+        },
+    )
+
+
+@pytest.mark.pre_alloc_mutable()
+@pytest.mark.parametrize("shape", NEAR_MISSES)
+@pytest.mark.with_all_call_opcodes
+def test_a_call_runs_a_near_miss_indicator_as_code(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    call_opcode: Op,
+    shape: str,
+) -> None:
+    """
+    Halt in a call to an account whose code resembles a delegation
+    indicator: it is no delegation to follow, so it runs as code, whose
+    first byte is invalid. The call costs one account access and all
+    the gas it was given, with no charge for a delegate.
+    """
+    given = 100_000
+    # Code any call opcode can run, a static call too.
+    followed = pre.deploy_contract(code=Op.MSTORE(0, 1) + Op.RETURN(0, 32))
+    account = pre.fund_eoa(code=near_miss(shape, followed))
+    # Not all the gas: a halt burns what the call was given.
+    measured = call_opcode(gas=given, address=account, address_warm=False)
+    storage = Storage()
+    caller = pre.deploy_contract(
+        code=CodeGasMeasure(
+            code=measured,
+            extra_stack_items=1,
+            sstore_key=storage.store_next(
+                measured.gas_cost(fork) + given, "gas the call costs"
+            ),
+        )
+        + Op.SSTORE(
+            storage.store_next(0, "call fails"),
+            call_opcode(gas=given, address=account),
+        )
+        + Op.SSTORE(
+            storage.store_next(0, "nothing returned"), Op.RETURNDATASIZE
+        )
+        + Op.SSTORE(storage.store_next(1, "reached"), 1)
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=caller)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={caller: Account(storage=storage)},
     )
