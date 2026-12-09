@@ -413,6 +413,64 @@ def test_each_frame_writes_its_pending_delegation(
     )
 
 
+def test_a_frame_writes_every_pending_delegation(
+    state_test: StateTestFiller, pre: Alloc
+) -> None:
+    """
+    Write the indicator of each account that ran the instruction in a
+    frame of a frame transaction when that frame ends, the frame's target
+    and an account that the target called alike, so the next frame sees
+    both.
+    """
+    new_delegate = pre.deploy_contract(code=Op.STOP)
+    other_delegate = pre.deploy_contract(code=Op.STOP)
+    other = pre.fund_eoa(delegation=pre.deploy_contract(code=PROBE))
+    # Calls `other` with the second word, then runs the instruction with
+    # the first.
+    wallet = pre.deploy_contract(
+        code=Op.MSTORE(0, Op.CALLDATALOAD(32))
+        + Op.POP(Op.CALL(address=other, args_size=32))
+        + Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
+    )
+    account = pre.fund_eoa(delegation=wallet)
+    relayer = pre.fund_eoa()
+    observer = pre.deploy_contract(
+        code=Op.SSTORE(0, Op.EXTCODEHASH(account))
+        + Op.SSTORE(1, Op.EXTCODEHASH(other))
+    )
+    budget = {"gas_limit": 200_000, "state_gas_limit": 200_000}
+    tx = Transaction(
+        sender=relayer,
+        frames=[
+            Frame.proof(relayer),
+            Frame.verify(gas_limit=60_000),
+            Frame.sender(
+                target=account,
+                data=Hash(new_delegate, left_padding=True)
+                + Hash(other_delegate, left_padding=True),
+                **budget,
+            ),
+            Frame.sender(target=observer, **budget),
+        ],
+    )
+    account_code = DelegationDesignation.ECDSA_DISABLED.designate(new_delegate)
+    other_code = DelegationDesignation.ECDSA_DISABLED.designate(other_delegate)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            account: Account(code=account_code),
+            other: Account(code=other_code),
+            observer: Account(
+                storage={
+                    0: Bytes(account_code).keccak256(),
+                    1: Bytes(other_code).keccak256(),
+                }
+            ),
+        },
+    )
+
+
 @pytest.mark.parametrize(
     "runs_it", [pytest.param(True, marks=pytest.mark.exception_test), False]
 )
