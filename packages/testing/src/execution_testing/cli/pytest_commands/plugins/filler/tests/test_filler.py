@@ -979,14 +979,70 @@ def test_fill_variables(
         assert properties["build"] == build_name
 
 
-test_module_benchmark = textwrap.dedent(
+test_module_chain_id = textwrap.dedent(
     """\
-    from execution_testing import Account, Environment, TestAddress, Transaction
+    import pytest
 
-    def test_benchmark_one(state_test) -> None:
+    from execution_testing import Account, Environment, Op, Transaction
+
+    @pytest.mark.valid_at("Cancun")
+    def test_chain_id(state_test, pre, chain_config) -> None:
+        contract = pre.deploy_contract(Op.SSTORE(1, Op.CHAINID) + Op.STOP)
+        tx = Transaction(to=contract, gas_limit=100_000, sender=pre.fund_eoa())
         state_test(
             env=Environment(),
-            pre={TestAddress: Account(balance=1_000_000)},
+            pre=pre,
+            post={contract: Account(storage={1: chain_config.chain_id})},
+            tx=tx,
+        )
+    """
+)
+
+
+def test_fill_chain_id_reaches_state_test_fixtures(
+    testdir: pytest.Testdir,
+) -> None:
+    """Test that `--chain-id` reaches the transition tool and the fixture."""
+    tests_dir = testdir.mkdir("tests")
+    cancun_tests_dir = tests_dir.mkdir("cancun")
+    cancun_tests_dir.join("test_module_chain_id.py").write(
+        test_module_chain_id
+    )
+
+    testdir.copy_example(
+        name="src/execution_testing/cli/pytest_commands/pytest_ini_files/pytest-fill.ini"
+    )
+    result = testdir.runpytest(
+        "--chain-id",
+        "2",
+        "-c",
+        "pytest-fill.ini",
+        "-m",
+        "state_test",
+        "--no-html",
+    )
+    result.assert_outcomes(passed=1, failed=0, skipped=0, errors=0)
+
+    state_tests_dir = (
+        Path(default_output_directory()).absolute() / "state_tests"
+    )
+    fixture_files = list(state_tests_dir.rglob("*.json"))
+    assert len(fixture_files) == 1, (
+        f"Expected one fixture, got {fixture_files}"
+    )
+
+    (fixture,) = json.loads(fixture_files[0].read_text()).values()
+    assert int(fixture["config"]["chainid"], 16) == 2
+
+
+test_module_benchmark = textwrap.dedent(
+    """\
+    from execution_testing import Environment, TestAddress, Transaction
+
+    def test_benchmark_one(state_test, pre) -> None:
+        pre.fund_address(TestAddress, 1_000_000)
+        state_test(
+            env=Environment(),
             post={},
             tx=Transaction(gas_limit=0x5208),
         )
@@ -1015,7 +1071,7 @@ test_module_benchmark_repricing = textwrap.dedent(
     """
 )
 """Benchmark module with repricing and non-repricing tests
-(benchmark_test fixture, compatible with --fixed-opcode-count)."""
+(benchmark_test fixture)."""
 
 
 # Fill: exclusion & collection
@@ -1109,25 +1165,10 @@ def test_benchmark_default_uses_gas_benchmark_mode(
         assert fixture_file.exists(), f"{fixture_file} does not exist"
 
 
-# Fill: subdir × benchmark-option × repricing matrix
+# Fill: subdir × repricing matrix
 
 
 @pytest.mark.parametrize("subdir", ["compute", "stateful"])
-@pytest.mark.parametrize(
-    "benchmark_option,benchmark_value",
-    [
-        pytest.param(
-            "--gas-benchmark-values",
-            "1",
-            id="gas-benchmark-values",
-        ),
-        pytest.param(
-            "--fixed-opcode-count",
-            "1",
-            id="fixed-opcode-count",
-        ),
-    ],
-)
 @pytest.mark.parametrize(
     "use_repricing",
     [
@@ -1140,16 +1181,13 @@ def test_benchmark_conftest_matrix(
     benchmark_dir: Any,
     fill_base_args: list[str],
     subdir: str,
-    benchmark_option: str,
-    benchmark_value: str,
     use_repricing: bool,
 ) -> None:
-    """Verify collection across subdir, benchmark option, and repricing.
+    """Verify collection across subdir and repricing.
 
-    Dimensions (2 x 2 x 2 = 8 combinations):
-      - subdir:           compute | stateful
-      - benchmark option: --gas-benchmark-values | --fixed-opcode-count
-      - repricing:        -m repricing | (all tests)
+    Dimensions (2 x 2 = 4 combinations):
+      - subdir:    compute | stateful
+      - repricing: -m repricing | (all tests)
     """
     target_dir = benchmark_dir.mkdir(subdir)
     target_dir.join("test_module.py").write(test_module_benchmark_repricing)
@@ -1158,8 +1196,8 @@ def test_benchmark_conftest_matrix(
         *fill_base_args,
         "--collect-only",
         "-q",
-        benchmark_option,
-        benchmark_value,
+        "--gas-benchmark-values",
+        "1",
     ]
     if use_repricing:
         args.extend(["-m", "repricing"])
@@ -1244,25 +1282,10 @@ def test_execute_benchmark_default_collects_without_flags(
     result.stdout.fnmatch_lines(["*test_benchmark_one*"])
 
 
-# Execute: subdir × benchmark-option × repricing matrix
+# Execute: subdir × repricing matrix
 
 
 @pytest.mark.parametrize("subdir", ["compute", "stateful"])
-@pytest.mark.parametrize(
-    "benchmark_option,benchmark_value",
-    [
-        pytest.param(
-            "--gas-benchmark-values",
-            "1",
-            id="gas-benchmark-values",
-        ),
-        pytest.param(
-            "--fixed-opcode-count",
-            "1",
-            id="fixed-opcode-count",
-        ),
-    ],
-)
 @pytest.mark.parametrize(
     "use_repricing",
     [
@@ -1276,22 +1299,18 @@ def test_execute_benchmark_conftest_matrix(
     benchmark_dir: Any,
     execute_base_args: list[str],
     subdir: str,
-    benchmark_option: str,
-    benchmark_value: str,
     use_repricing: bool,
 ) -> None:
-    """Verify collection across subdir, benchmark option, and repricing
-    in execute mode.
+    """Verify collection across subdir and repricing in execute mode.
 
-    Dimensions (2 x 2 x 2 = 8 combinations):
-      - subdir:           compute | stateful
-      - benchmark option: --gas-benchmark-values | --fixed-opcode-count
-      - repricing:        -m repricing | (all tests)
+    Dimensions (2 x 2 = 4 combinations):
+      - subdir:    compute | stateful
+      - repricing: -m repricing | (all tests)
     """
     target_dir = benchmark_dir.mkdir(subdir)
     target_dir.join("test_module.py").write(test_module_benchmark_repricing)
 
-    args = [*execute_base_args, benchmark_option, benchmark_value]
+    args = [*execute_base_args, "--gas-benchmark-values", "1"]
     if use_repricing:
         args.extend(["-m", "repricing"])
     args.append(f"tests/benchmark/{subdir}")

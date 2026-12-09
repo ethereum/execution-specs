@@ -5274,6 +5274,98 @@ class Opcodes(Opcode, Enum):
     Source: [evm.codes/#A4](https://www.evm.codes/#A4)
     """
 
+    CALLSUB = Opcode(0xBC, popped_stack_items=1, kwargs=["pc"])
+    """
+    CALLSUB(pc)
+    ----
+
+    Description
+    ----
+    Transfer control to a subroutine (EIP-7979): push the position of the
+    next instruction onto the return stack and jump to `pc`, which must be a
+    CALLDEST instruction. Halts if `pc` is not a CALLDEST or the return stack
+    already holds 1024 items.
+
+    Inputs
+    ----
+    - pc: byte offset in the deployed code of the subroutine entry.
+          Must be a CALLDEST instruction
+
+    Outputs
+    ----
+    - None
+
+    Fork
+    ----
+    EIP-7979
+
+    Gas
+    ----
+    8
+
+    Source: [EIP-7979](https://eips.ethereum.org/EIPS/eip-7979)
+    """
+
+    CALLDEST = Opcode(0xBB)
+    """
+    CALLDEST()
+    ----
+
+    Description
+    ----
+    Mark a subroutine entry (EIP-7979). Like JUMPDEST it is otherwise a
+    no-op. It is the only valid CALLSUB destination, and also a valid JUMP
+    and JUMPI destination, so a jump may enter a subroutine without pushing
+    a return address.
+
+    Inputs
+    ----
+    - None
+
+    Outputs
+    ----
+    - None
+
+    Fork
+    ----
+    EIP-7979
+
+    Gas
+    ----
+    1
+
+    Source: [EIP-7979](https://eips.ethereum.org/EIPS/eip-7979)
+    """
+
+    RETURNSUB = Opcode(0xBF)
+    """
+    RETURNSUB()
+    ----
+
+    Description
+    ----
+    Return control to the most recent caller (EIP-7979): pop the return
+    stack into the program counter. Halts if the return stack is empty.
+
+    Inputs
+    ----
+    - None
+
+    Outputs
+    ----
+    - None
+
+    Fork
+    ----
+    EIP-7979
+
+    Gas
+    ----
+    5
+
+    Source: [EIP-7979](https://eips.ethereum.org/EIPS/eip-7979)
+    """
+
     DUPN = Opcode(
         0xE6,
         pushed_stack_items=1,
@@ -5969,6 +6061,210 @@ class Opcodes(Opcode, Enum):
             code of the self-destructing account (default: 0)
 
     Source: [evm.codes/#FF](https://www.evm.codes/#FF)
+    """
+
+    # EIP-8141 Frame Transaction Opcodes
+
+    APPROVE = Opcode(
+        0xAA,
+        popped_stack_items=3,
+        pushed_stack_items=0,
+        kwargs=["offset", "size", "scope"],
+        terminating=True,
+        metadata={"new_memory_size": 0, "old_memory_size": 0},
+    )
+    """
+    APPROVE(offset, size, scope)
+    ----
+
+    Description
+    ----
+    Exit the current call frame successfully like RETURN while updating
+    the transaction-scoped approval context of an EIP-8141 frame
+    transaction according to `scope` (bitmask: 1=payment, 2=execution,
+    3=both).
+
+    Inputs
+    ----
+    - offset: byte offset in memory of the return data
+    - size: byte size of the return data
+    - scope: requested approval scope
+
+    Outputs
+    ----
+    None (terminates the current context)
+
+    Fork
+    ----
+    Bogota
+
+    Gas: 0 (plus memory expansion)
+    """
+
+    TXPARAM = Opcode(
+        0xB0,
+        popped_stack_items=1,
+        pushed_stack_items=1,
+        kwargs=["param"],
+    )
+    """
+    TXPARAM(param)
+    ----
+
+    Description
+    ----
+    Push transaction-scoped information of the executing EIP-8141 frame
+    transaction (type, nonce, sender, max priority fee per gas, max fee,
+    blob count, signature hash, frame count, current frame index, state
+    gas left).
+
+    Inputs
+    ----
+    - param: parameter selector (0x00-0x04, 0x07-0x0B)
+
+    Outputs
+    ----
+    - value: the requested transaction parameter
+
+    Fork
+    ----
+    Bogota
+
+    Gas: 2
+    """
+
+    FRAMEDATALOAD = Opcode(
+        0xB1,
+        popped_stack_items=2,
+        pushed_stack_items=1,
+        kwargs=["offset", "frame_index"],
+    )
+    """
+    FRAMEDATALOAD(offset, frame_index)
+    ----
+
+    Description
+    ----
+    Load one 32-byte word from the chosen frame's data with
+    CALLDATALOAD semantics (EIP-8141).
+
+    Inputs
+    ----
+    - offset: byte offset in the frame data
+    - frame_index: index of the frame
+
+    Outputs
+    ----
+    - value: 32-byte word from the frame data
+
+    Fork
+    ----
+    Bogota
+
+    Gas: 3
+    """
+
+    FRAMEDATACOPY = Opcode(
+        0xB2,
+        popped_stack_items=4,
+        pushed_stack_items=0,
+        kwargs=["dest_offset", "offset", "size", "frame_index"],
+        metadata={"data_size": 0, "new_memory_size": 0, "old_memory_size": 0},
+    )
+    """
+    FRAMEDATACOPY(dest_offset, offset, size, frame_index)
+    ----
+
+    Description
+    ----
+    Copy the chosen frame's data into memory with CALLDATACOPY
+    semantics (EIP-8141).
+
+    Inputs
+    ----
+    - dest_offset: byte offset in memory to copy to
+    - offset: byte offset in the frame data to copy from
+    - size: number of bytes to copy
+    - frame_index: index of the frame
+
+    Outputs
+    ----
+    None
+
+    Fork
+    ----
+    Bogota
+
+    Gas: 3 + 3 * ceil(size / 32) (plus memory expansion)
+    """
+
+    FRAMEPARAM = Opcode(
+        0xB3,
+        popped_stack_items=2,
+        pushed_stack_items=1,
+        kwargs=["frame_index", "param"],
+    )
+    """
+    FRAMEPARAM(frame_index, param)
+    ----
+
+    Description
+    ----
+    Push frame-scoped information of the chosen frame of the executing
+    EIP-8141 frame transaction (resolved target, execution gas limit,
+    mode, flags, data length, status, allowed approval scope, atomic
+    batch bit, value, state gas limit, execution gas used, state gas
+    used).
+
+    Inputs
+    ----
+    - frame_index: index of the frame
+    - param: parameter selector (0x00-0x0B)
+
+    Outputs
+    ----
+    - value: the requested frame parameter
+
+    Fork
+    ----
+    Bogota
+
+    Gas: 2
+    """
+
+    HASCLAIM = Opcode(
+        0xB4,
+        popped_stack_items=3,
+        pushed_stack_items=1,
+        kwargs=["verifier", "key", "msg"],
+    )
+    """
+    HASCLAIM(verifier, key, msg)
+    ----
+
+    Description
+    ----
+    Test whether a proof frame of the executing EIP-8141 frame
+    transaction proves the claim `(verifier, key, msg)`. The operands are
+    compared as whole 32-byte words, and `msg` against the resolved
+    message of each claim: the canonical signature hash where the frame
+    encodes a zero `msg`.
+
+    Inputs
+    ----
+    - verifier: the claim's verifier, an address left-padded to 32 bytes
+    - key: the claim's key
+    - msg: the claim's resolved message
+
+    Outputs
+    ----
+    - proven: 1 if some proof frame proves the claim, 0 otherwise
+
+    Fork
+    ----
+    Bogota
+
+    Gas: 3
     """
 
 

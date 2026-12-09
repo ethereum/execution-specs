@@ -1,7 +1,7 @@
 """Block Access List (BAL) for t8n tool communication and fixtures."""
 
 from functools import cached_property
-from typing import Any, Callable, List, Self, Sequence, Union
+from typing import Any, Callable, Dict, List, Self, Sequence, Union
 
 import ethereum_rlp as eth_rlp
 from ethereum_rlp import Simple
@@ -56,6 +56,11 @@ IndexedChange = Union[
 def _hex_from_rlp(data: Simple) -> ZeroPaddedHexNumber:
     """Decode an RLP Simple value to ZeroPaddedHexNumber."""
     return ZeroPaddedHexNumber(_int_from_rlp(data))
+
+
+def _hex_from_json(data: str) -> ZeroPaddedHexNumber:
+    """Decode a JSON-RPC hex quantity to ZeroPaddedHexNumber."""
+    return ZeroPaddedHexNumber(int(data, 16))
 
 
 def _decode_indexed_changes(
@@ -156,6 +161,61 @@ class BlockAccessList(EthereumTestRootModel[List[BalAccountChange]]):
 
         return cls(root=accounts)
 
+    @classmethod
+    def from_rpc(cls, data: List[Dict[str, Any]]) -> "BlockAccessList":
+        """
+        Decode an `eth_getBlockAccessList` result into a BlockAccessList.
+        """
+        accounts = []
+        for account in data:
+            accounts.append(
+                BalAccountChange(
+                    address=Address(account["address"]),
+                    storage_changes=[
+                        BalStorageSlot(
+                            slot=_hex_from_json(slot["key"]),
+                            slot_changes=[
+                                BalStorageChange(
+                                    block_access_index=_hex_from_json(
+                                        change["index"]
+                                    ),
+                                    post_value=_hex_from_json(change["value"]),
+                                )
+                                for change in slot["changes"]
+                            ],
+                        )
+                        for slot in account["storageChanges"]
+                    ],
+                    storage_reads=[
+                        _hex_from_json(slot)
+                        for slot in account["storageReads"]
+                    ],
+                    balance_changes=[
+                        BalBalanceChange(
+                            block_access_index=_hex_from_json(change["index"]),
+                            post_balance=_hex_from_json(change["value"]),
+                        )
+                        for change in account["balanceChanges"]
+                    ],
+                    nonce_changes=[
+                        BalNonceChange(
+                            block_access_index=_hex_from_json(change["index"]),
+                            post_nonce=_hex_from_json(change["value"]),
+                        )
+                        for change in account["nonceChanges"]
+                    ],
+                    code_changes=[
+                        BalCodeChange(
+                            block_access_index=_hex_from_json(change["index"]),
+                            new_code=Bytes(change["code"]),
+                        )
+                        for change in account["codeChanges"]
+                    ],
+                )
+            )
+
+        return cls(root=accounts)
+
     def to_list(self) -> List[Any]:
         """Return the list for RLP encoding per EIP-7928."""
         return to_serializable_element(self.root)
@@ -189,6 +249,53 @@ class BlockAccessList(EthereumTestRootModel[List[BalAccountChange]]):
     def rlp_hash(self) -> Bytes:
         """Return the hash of the RLP encoded block access list."""
         return self.rlp.keccak256()
+
+    def item_count(self) -> int:
+        """
+        Return the number of items the EIP-7928 cap counts: each account and
+        each unique storage slot it reads or writes.
+        """
+        return sum(
+            1
+            + len(
+                {slot.slot for slot in account.storage_changes}
+                | set(account.storage_reads)
+            )
+            for account in self.root
+        )
+
+    def with_accounts(self, addresses: Sequence[Address]) -> Self:
+        """
+        Return a BAL that also lists each of ``addresses``, adding an entry
+        without changes for every address not already present and keeping
+        the accounts in ascending address order.
+        """
+        present = {account.address for account in self.root}
+        new_accounts = [
+            BalAccountChange(address=address)
+            for address in dict.fromkeys(addresses)
+            if address not in present
+        ]
+        if not new_accounts:
+            return self
+        return type(self)(
+            root=sorted(
+                [*self.root, *new_accounts],
+                key=lambda account: account.address,
+            )
+        )
+
+    def with_remapped_indices(self, remap: Callable[[int], int]) -> Self:
+        """
+        Return a BAL with every block access index replaced by
+        ``remap(index)``. The remapping must be strictly increasing so the
+        changes stay ordered.
+        """
+        return type(self)(
+            root=[
+                account.with_remapped_indices(remap) for account in self.root
+            ]
+        )
 
     def validate_structure(self) -> None:
         """

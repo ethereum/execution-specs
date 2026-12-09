@@ -1,6 +1,7 @@
 """Benchmark POINT EVALUATION precompile."""
 
 import math
+from functools import cache
 
 import ckzg  # type: ignore
 import pytest
@@ -13,6 +14,7 @@ from execution_testing import (
     Fork,
     JumpLoopGenerator,
     Op,
+    ReceiptStatusExpected,
     Transaction,
     While,
 )
@@ -120,6 +122,7 @@ def test_point_evaluation(
     )
 
 
+@cache
 def _generate_point_evaluation_input(
     *,
     blob_data: bytes,
@@ -278,7 +281,7 @@ def test_point_evaluation_uncachable(
     benchmark_test(
         target_opcode=Precompile.POINT_EVALUATION,
         skip_gas_used_validation=True,
-        expected_receipt_status=1,
+        verifications=[ReceiptStatusExpected()],
         expected_opcode_count=expected_opcode_count,
         blocks=[Block(txs=txs)],
     )

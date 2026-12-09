@@ -322,6 +322,7 @@ copytree
 cp
 CPUs
 CPython
+crate
 create
 create2
 create3
@@ -854,7 +855,6 @@ oneliner
 oob
 opc
 opcode's
-opcount
 OpenSSL
 oprypin
 optparser
@@ -993,8 +993,8 @@ pytestmark
 q1
 qGpsxSA
 qs
-qube
 quantized
+qube
 questionary
 quickstart
 qx

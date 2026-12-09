@@ -59,6 +59,8 @@ kurtosis files download fillst jwt_file /tmp/fillst-out/jwt
 ```
 
 For production benchmarking, use a perfnet / bloatnet snapshot instead.
+[Stateful Environment](stateful_environment.md) says where the accounts
+such a snapshot must contain are defined.
 
 ### 2. Start a standalone client on a copy of the snapshot
 
@@ -122,7 +124,7 @@ Optional:
 - `--default-{gas-price,max-fee-per-gas,max-priority-fee-per-gas,max-fee-per-blob-gas}` — pin per-session fees; defaults bump live-query values by `1.5×`.
 - `--output PATH` — default `./fixtures`.
 - `--clean` — wipe the output dir before filling.
-- `--extract-opcode-count` — after building each block, trace it via `debug_traceBlockByHash` (a JS opcode-counting tracer) and record per-opcode execution counts (execution-phase blocks only) in the fixture's `_info.metadata.opcode_counts` — an array with one entry per `engineNewPayloads` block (`opcode_counts[i]` is the count for `engineNewPayloads[i]`, or `null` if its trace was unavailable), so multi-block benchmarks keep per-payload granularity. When a benchmark test declares a target opcode count (`fixed_opcode_count`/`expected_opcode_count`), the live-client count is verified against it and the fill fails on >5% divergence. Requires the `debug` namespace with JS tracer support. Adds a full re-execution trace per block, so it is slow and opt-in.
+- `--extract-opcode-count` — after building each block, trace it via `debug_traceBlockByHash` (a JS opcode-counting tracer) and record per-opcode execution counts (execution-phase blocks only) in the fixture's `_info.metadata.opcode_counts` — an array with one entry per `engineNewPayloads` block (`opcode_counts[i]` is the count for `engineNewPayloads[i]`, or `null` if its trace was unavailable), so multi-block benchmarks keep per-payload granularity. When a benchmark test declares a target opcode count (`expected_opcode_count`), the live-client count is verified against it and the fill fails on >5% divergence. Requires the `debug` namespace with JS tracer support. Adds a full re-execution trace per block, so it is slow and opt-in.
 
 ## Output layout
 
@@ -156,7 +158,7 @@ Some stateful tests (e.g. `test_erc20_operation.py`, `test_sload.py`) target on-
 
 Without a matching `--address-stubs` entry, both paths fail loudly: the marker path with `FAILED ... MISSING_STUBS` carrying the missing prefix; the runtime path with `ValueError("Stub '<label>' not found...")`. Stock pytest's silent skip on empty parametrize is overridden — running a bloatnet test with no stubs is a misconfiguration, not a valid outcome.
 
-Stubs must point at addresses already on the live client; fill-stateful validates each at session start. The kurtosis devnet recipe above does **not** include them — use a bloatnet / perfnet snapshot (or a custom snapshot generator) for these tests.
+Stubs must point at addresses already on the live client; fill-stateful validates each at session start. The kurtosis devnet recipe above does **not** include them — use a bloatnet / perfnet snapshot (or one providing the required [stub accounts](stateful_environment.md)) for these tests.
 
 ## Architecture
 
@@ -178,7 +180,7 @@ backends now exist behind a common protocol; the rest of fill is unchanged.
        BlockchainEngineFixture
 ```
 
-Both backends satisfy `FillerBackend` (`client_clis/filler_backend.py`). `ClientBackend.evaluate(...)` returns a `TransitionToolOutput` with an `EnginePayloadMetadata` attached (`GetPayloadResponse` + engine API versions); the spec receives it as `TestingBuildBlock(BuiltBlock)` and forwards the payload verbatim — no header rebuild, no side-channel capture.
+Both backends satisfy `FillerBackend` (`client_clis/filler_backend.py`) and return a `TransitionToolOutput` whose `Result` reports the block that was built. `ClientBackend.evaluate(...)` also reports the header fields the client chose itself (`gas_limit`, ...) and the `block_hash` it sealed. `generate_block_data` builds the header from the test's environment, lets every field the `Result` reports win, and then checks that the header hashes to the sealed `block_hash`. Both backends therefore produce the same `BuiltBlock`, and both build their engine payloads the same way.
 
 ### Plugins and shared code
 
@@ -188,9 +190,9 @@ Both backends satisfy `FillerBackend` (`client_clis/filler_backend.py`). `Client
 | `plugins/fill_stateful/fill_stateful.py` | Session pre-run + `t8n`/`session_t8n` overrides; CLI options. |
 | `plugins/shared/live_client_flags.py` | Live-client flags + fee fixtures factored out of `execute/execute.py`. |
 | `plugins/execute/pre_alloc.py` | Reused `Alloc`; `pending_transactions()` drains the queue without sending. |
-| `plugins/execute/rpc/chain_builder_eth_rpc.py` | `fund_via_withdrawals` + `build_block_with_transactions` — return `EnginePayloadMetadata`. |
+| `plugins/execute/rpc/chain_builder_eth_rpc.py` | `fund_via_withdrawals` + `build_block_with_transactions` — return the accepted `FixtureEngineNewPayload` (pre-run). |
 | `client_clis/client_backend.py` | `ClientBackend`: builds via `testing_buildBlockV1`, advances via `engine_newPayload` + `forkchoiceUpdated` (SYNCING-retry). |
-| `specs/blockchain.py` | `make_stateful_fixture`, `payload_metadata_to_fixture`, `Block.phase`, `_split_blocks_by_phase`, `TestingBuildBlock`. |
+| `specs/blockchain.py` | `make_stateful_fixture`, `generate_block_data`, `Block.phase`, `_split_blocks_by_phase`. |
 
 ### Flags introduced
 
@@ -226,7 +228,7 @@ Both backends satisfy `FillerBackend` (`client_clis/filler_backend.py`). `Client
 
 ### What's captured in each payload
 
-The client's `GetPayloadResponse` is recorded **verbatim**. Rebuilding from `FixtureHeader` would diverge on client-picked fields (e.g. `gas_limit`) and break `engine_newPayload` hash validation on replay.
+Each payload is rebuilt from the `BuiltBlock`, whose header is the block the client sealed: the fields the client picked (e.g. `gas_limit`) come from its payload, and the header must hash to the client's `block_hash`, so the payload replays exactly. A field the test sets on the `Block` must reach the built block, or filling fails. A test-corrupted block is the sealed block with `rlp_modifier` applied and its hash recomputed. The pre-run payloads, which have no `Block`, record the exact `engine_newPayload` call the client accepted.
 
 ### Replay (benchmarkoor)
 
@@ -244,4 +246,4 @@ pristine snapshot ───copy──▶ datadir ───▶ geth ───▶ 
                                                             └── re-fetch latest, verify hash
 ```
 
-Sanity check: each fixture's `benchmarkGasUsed` (recorded at fill) should equal benchmarkoor's measured `gas_used_total` for that test.
+Sanity check: each valid fixture's `benchmarkGasUsed` (recorded at fill) should equal benchmarkoor's measured `gas_used_total` for that test; an invalid payload has none.

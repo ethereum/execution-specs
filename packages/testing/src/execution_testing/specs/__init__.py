@@ -15,15 +15,22 @@ from .blockchain import (
     BlockchainTestSpec,
     Header,
 )
+from .reorg import ReorgBlock, ReorgTest, ReorgTestFiller, ReorgTestSpec
 from .state import StateTest, StateTestFiller, StateTestSpec
 from .transaction import (
     TransactionTest,
     TransactionTestFiller,
     TransactionTestSpec,
 )
+from .verifications import (
+    BlockVerification,
+    NoTraceErrors,
+    ReceiptStatusExpected,
+)
 
 __all__ = (
     "BaseTest",
+    "BlockVerification",
     "BenchmarkTest",
     "BenchmarkTestFiller",
     "BenchmarkTestSpec",
@@ -37,7 +44,13 @@ __all__ = (
     "BlockchainTestSpec",
     "Block",
     "Header",
+    "NoTraceErrors",
     "OpcodeTarget",
+    "ReceiptStatusExpected",
+    "ReorgBlock",
+    "ReorgTest",
+    "ReorgTestFiller",
+    "ReorgTestSpec",
     "StateTest",
     "StateTestFiller",
     "StateTestSpec",

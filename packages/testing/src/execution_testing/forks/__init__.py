@@ -1,6 +1,7 @@
 """Ethereum test fork definitions."""
 
-from .base_fork import RefundTypes, SystemCallPhase
+from .base_fork import GasDimension, RefundTypes, SystemCallPhase
+from .delegation_designation import DelegationDesignation
 from .forks.eips.amsterdam.eip_8282 import (
     BuilderDepositRequest,
     BuilderExitRequest,
@@ -17,6 +18,7 @@ from .forks.forks import (
     BPO3,
     BPO4,
     BPO5,
+    BPO_SCENARIOS,
     Amsterdam,
     ArrowGlacier,
     Berlin,
@@ -96,9 +98,11 @@ from .requests import (
 )
 
 __all__ = [
+    "BPO_SCENARIOS",
     "BuilderDepositRequest",
     "BuilderExitRequest",
     "ConsolidationRequest",
+    "DelegationDesignation",
     "DepositRequest",
     "FeeSystemContractRequest",
     "RequestBase",
@@ -120,6 +124,7 @@ __all__ = [
     "TransitionFork",
     "TransitionForkAdapter",
     "TransitionForkOrNoneAdapter",
+    "GasDimension",
     "RefundTypes",
     "Amsterdam",
     "AmsterdamToBogotaAtTime15k",

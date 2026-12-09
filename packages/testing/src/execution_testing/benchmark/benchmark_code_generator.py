@@ -4,18 +4,50 @@ optimized bytecode patterns.
 """
 
 from dataclasses import dataclass, field
+from typing import Iterable
 
 from execution_testing.base_types import Address, Storage
 from execution_testing.forks import Fork
 from execution_testing.specs.benchmark import BenchmarkCodeGenerator
 from execution_testing.test_types import Alloc
-from execution_testing.vm import Op
+from execution_testing.vm import Bytecode, Op
+
+STATE_CHANGING_OPCODES = (
+    Op.SSTORE,
+    Op.TSTORE,
+    Op.CREATE,
+    Op.CREATE2,
+    Op.CALL,
+    Op.SELFDESTRUCT,
+    Op.LOG0,
+    Op.LOG1,
+    Op.LOG2,
+    Op.LOG3,
+    Op.LOG4,
+)
+"""
+Opcodes that fault inside a static context (EIP-214), so a target using
+one must be entered via CALL rather than STATICCALL. CALLCODE is
+excluded: EIP-214 exempts it even with a non-zero value. CALL is kept
+unconditionally; it only faults when it sends value, but the value is
+not always statically known, so treating every CALL as state-changing
+is the conservative choice: it can only widen a STATICCALL wrapper to
+CALL, never break a benchmark.
+"""
 
 
 @dataclass(kw_only=True)
 class JumpLoopGenerator(BenchmarkCodeGenerator):
-    """Generates bytecode that loops execution using JUMP operations."""
+    """
+    Generates bytecode that loops execution using JUMP operations.
 
+    `attack_block` is either one block, repeated to fill the code, or an
+    iterable of blocks (e.g. with different operands), taken in order
+    until the next one does not fit or they run out. The code is built
+    once, so a generator works.
+    """
+
+    attack_block: Bytecode | Iterable[Bytecode]
     contract_balance: int = 0
     contract_storage: Storage = field(default_factory=Storage)
 
@@ -46,7 +78,20 @@ class ExtCallGenerator(BenchmarkCodeGenerator):
     maximum allowed code size.
     """
 
+    attack_block: Bytecode
     contract_balance: int = 0
+
+    def uses_state_changing_opcode(self) -> bool:
+        """
+        Return whether the setup or attack block contains an opcode that
+        is illegal in a static context, in which case the target contract
+        must be entered via CALL instead of STATICCALL (a STATICCALL'd
+        frame faults on the first such opcode and executes nothing).
+        """
+        target_code = bytes(self.setup) + bytes(self.attack_block)
+        return any(
+            bytes(opcode) in target_code for opcode in STATE_CHANGING_OPCODES
+        )
 
     def deploy_contracts(self, *, pre: Alloc, fork: Fork) -> Address:
         """Deploy both target and caller contracts."""

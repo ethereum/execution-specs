@@ -9,7 +9,9 @@ from typing import (
     ClassVar,
     Dict,
     Generator,
+    Iterable,
     List,
+    Mapping,
     Sequence,
     Type,
 )
@@ -20,10 +22,6 @@ from pydantic import ConfigDict, Field
 from execution_testing.base_types import Address, HexNumber
 from execution_testing.client_clis import TransitionTool
 from execution_testing.client_clis.cli_types import OpcodeCount
-from execution_testing.exceptions import (
-    BlockException,
-    TransactionException,
-)
 from execution_testing.execution import (
     BaseExecute,
     ExecuteFormat,
@@ -38,12 +36,15 @@ from execution_testing.fixtures import (
     FixtureFormat,
     LabeledFixtureFormat,
 )
-from execution_testing.forks import Fork
+from execution_testing.forks import Fork, TransitionFork
 from execution_testing.test_types import Alloc, Environment, Transaction
 from execution_testing.vm import Bytecode, Op
 
 from .base import BaseTest, FillResult
-from .blockchain import Block, BlockchainTest
+from .blockchain import (
+    Block,
+    BlockchainTest,
+)
 
 
 @dataclass(frozen=True)
@@ -64,126 +65,34 @@ class OpcodeTarget:
         return self.name
 
 
-STATE_CHANGING_OPCODES = (
-    Op.SSTORE,
-    Op.TSTORE,
-    Op.CREATE,
-    Op.CREATE2,
-    Op.CALL,
-    Op.SELFDESTRUCT,
-    Op.LOG0,
-    Op.LOG1,
-    Op.LOG2,
-    Op.LOG3,
-    Op.LOG4,
-)
-"""
-Opcodes that fault inside a static context (EIP-214), so a target using
-one must be entered via CALL rather than STATICCALL. CALLCODE is
-excluded: EIP-214 exempts it even with a non-zero value. CALL is kept
-unconditionally; it only faults when it sends value, but the value is
-not always statically known, so treating every CALL as state-changing
-is the conservative choice, it can only widen a STATICCALL wrapper to
-CALL, never break a benchmark.
-"""
+def _concatenate(blocks: Sequence[Bytecode]) -> Bytecode:
+    """
+    Concatenate the blocks pairwise, so each byte is copied O(log n) times
+    instead of O(n) times by a running sum.
+    """
+    merged = list(blocks)
+    while len(merged) > 1:
+        merged = [
+            merged[i] + merged[i + 1] if i + 1 < len(merged) else merged[i]
+            for i in range(0, len(merged), 2)
+        ]
+    return merged[0]
 
 
 @dataclass(kw_only=True)
 class BenchmarkCodeGenerator(ABC):
     """Abstract base class for generating benchmark bytecode."""
 
-    attack_block: Bytecode
     setup: Bytecode = field(default_factory=Bytecode)
     cleanup: Bytecode = field(default_factory=Bytecode)
     tx_kwargs: Dict[str, Any] = field(default_factory=dict)
-    fixed_opcode_count: float | None = None
     code_padding_opcode: Op | None = None
     _contract_address: Address | None = None
-    _inner_iterations: int = 1000
 
     @abstractmethod
     def deploy_contracts(self, *, pre: Alloc, fork: Fork) -> Address:
         """Deploy any contracts needed for the benchmark."""
         ...
-
-    def uses_state_changing_opcode(self) -> bool:
-        """
-        Return whether the setup or attack block contains an opcode that
-        is illegal in a static context, in which case the target contract
-        must be entered via CALL instead of STATICCALL (a STATICCALL'd
-        frame faults on the first such opcode and executes nothing).
-        """
-        target_code = bytes(self.setup) + bytes(self.attack_block)
-        return any(
-            bytes(opcode) in target_code for opcode in STATE_CHANGING_OPCODES
-        )
-
-    def deploy_fix_count_contracts(self, *, pre: Alloc, fork: Fork) -> Address:
-        """Deploy the contract with a fixed opcode count."""
-        code = self.generate_repeated_code(
-            repeated_code=self.attack_block,
-            setup=self.setup,
-            cleanup=self.cleanup,
-            fork=fork,
-        )
-        self._target_contract_address = pre.deploy_contract(code=code)
-
-        assert self.fixed_opcode_count is not None, (
-            "fixed_opcode_count is not set"
-        )
-        # Adjust outer loop iterations based on inner iterations
-        if self.fixed_opcode_count < 1.0:
-            # < 1000 opcodes, outer = 1 as inner already set to exact count
-            iterations = 1
-        else:
-            # >= 1000: calculate outer iterations from target / inner
-            target_opcodes = int(self.fixed_opcode_count * 1000)
-            iterations = target_opcodes // self._inner_iterations
-        prefix = Op.CALLDATACOPY(
-            Op.PUSH0, Op.PUSH0, Op.CALLDATASIZE
-        ) + Op.PUSH4(iterations)
-
-        # Select CALL for state-changing opcodes, STATICCALL otherwise.
-        # CALL takes a value argument STATICCALL lacks; push the zero value
-        # with PUSH0, one gas cheaper than the default PUSH1 0x00.
-        if self.uses_state_changing_opcode():
-            wrapper_call = Op.CALL(
-                gas=Op.GAS,
-                address=self._target_contract_address,
-                value=Op.PUSH0,
-                args_offset=0,
-                args_size=Op.CALLDATASIZE,
-                ret_offset=0,
-                ret_size=0,
-            )
-        else:
-            wrapper_call = Op.STATICCALL(
-                gas=Op.GAS,
-                address=self._target_contract_address,
-                args_offset=0,
-                args_size=Op.CALLDATASIZE,
-                ret_offset=0,
-                ret_size=0,
-            )
-
-        opcode = (
-            prefix
-            + Op.JUMPDEST
-            + Op.POP(wrapper_call)
-            + Op.PUSH1(1)
-            + Op.SWAP1
-            + Op.SUB
-            + Op.DUP1
-            + Op.ISZERO
-            + Op.ISZERO
-            + Op.PUSH1(len(prefix))
-            + Op.JUMPI
-            + Op.STOP
-        )
-        self._validate_code_size(opcode, fork)
-
-        self._contract_address = pre.deploy_contract(code=opcode)
-        return self._contract_address
 
     def generate_transaction(
         self, *, pre: Alloc, gas_benchmark_value: int
@@ -202,16 +111,19 @@ class BenchmarkCodeGenerator(ABC):
     def generate_repeated_code(
         self,
         *,
-        repeated_code: Bytecode,
+        repeated_code: Bytecode | Iterable[Bytecode],
         setup: Bytecode | None = None,
         cleanup: Bytecode | None = None,
         fork: Fork,
     ) -> Bytecode:
         """
-        Calculate the maximum number of iterations that
-        can fit in the code size limit.
+        Build the loop code: the setup, as many attack blocks as fit in the
+        code size limit, the cleanup and the jump back.
+
+        `repeated_code` is either one block, repeated, or an iterable of
+        blocks, taken in order until the next one does not fit or they run
+        out.
         """
-        assert len(repeated_code) > 0, "repeated_code cannot be empty"
         max_code_size = fork.max_code_size()
         if setup is None:
             setup = Bytecode()
@@ -224,76 +136,25 @@ class BenchmarkCodeGenerator(ABC):
             + len(Op.JUMP(len(setup)))
         )
         available_space = max_code_size - overhead
-        max_iterations = available_space // len(repeated_code)
-
-        # Use fixed_opcode_count if provided, otherwise fill to max
-        # Iteration Logic: The goal is to set the total operation count
-        # proportional to a 'fixed_opcode_count' multiplied by 1000,
-        # across two contracts (Loop M * Target N).
-
-        # --- 1. Determine Inner Iterations (N) ---
-        # The Target Contract's loop count is determined by block filling,
-        # capped at 1000.
-        #
-        # 1a. Calculate 'max_iterations' to fill the block.
-        # 1b. The Inner Iteration count (N) is capped at 1000.
-        # 1c. If the calculated N is less than 1000, use 250 as fallback.
-
-        # --- 2. Determine Outer Iterations (M) ---
-        # The Loop Contract's call count (M) is set to ensure the final
-        # total execution is consistent.
-        #
-        # 2a. If N=1000: M = fixed_opcode_count (Total: foc*1000)
-        # 2b. If N=250: M = fixed_opcode_count*4 (Total: same as above)
-        #
-        # --- 3. Sub-1K Case (fixed_opcode_count < 1.0) ---
-        # For Sub-1K counts (e.g., 0.25 = 250 opcodes): N = exact count, M = 1.
-        if self.fixed_opcode_count is not None:
-            if self.fixed_opcode_count < 0.001:
-                raise ValueError(
-                    f"fixed_opcode_count must be >= 0.001 (1 opcode), "
-                    f"got {self.fixed_opcode_count}"
-                )
-            if self.fixed_opcode_count < 1.0:
-                # < 1000 opcodes, inner = exact count, outer = 1
-                self._inner_iterations = min(
-                    max_iterations, int(self.fixed_opcode_count * 1000)
-                )
-            else:
-                # >= 1000 opcodes: use 250 inner iterations (0.25K granularity)
-                target_opcodes = int(self.fixed_opcode_count * 1000)
-
-                if max_iterations >= 250 and target_opcodes % 250 == 0:
-                    inner_iterations = 250
-                elif max_iterations >= target_opcodes:
-                    # Use exact count as inner with outer = 1
-                    inner_iterations = target_opcodes
-                else:
-                    suggested_lo = ((target_opcodes // 250) * 250) / 1000
-                    suggested_hi = ((target_opcodes // 250 + 1) * 250) / 1000
-                    raise ValueError(
-                        f"fixed_opcode_count {self.fixed_opcode_count} "
-                        f"({target_opcodes} opcodes) exceeds max contract "
-                        f"size for this attack block.\n"
-                        f"Contract size limit allows up to {max_iterations} "
-                        f"opcodes ({max_iterations / 1000:.3f}K) in the "
-                        f"inner loop.\n"
-                        f"For counts above this limit, use multiples of 0.25K "
-                        f"(e.g., {suggested_lo:.2f} or {suggested_hi:.2f})."
-                    )
-                self._inner_iterations = inner_iterations
+        if isinstance(repeated_code, Bytecode):
+            assert len(repeated_code) > 0, "repeated_code cannot be empty"
+            body = repeated_code * (available_space // len(repeated_code))
+        else:
+            blocks: List[Bytecode] = []
+            for block in repeated_code:
+                assert len(block) > 0, "repeated_code blocks cannot be empty"
+                available_space -= len(block)
+                if available_space < 0:
+                    break
+                blocks.append(block)
+            assert blocks, "no block of repeated_code fits"
+            body = _concatenate(blocks)
 
         # TODO: Unify the PUSH0 and PUSH1 usage.
-        iterations = (
-            self._inner_iterations
-            if self.fixed_opcode_count
-            else max_iterations
+        code = setup + Op.JUMPDEST + body
+        code += cleanup + (
+            Op.JUMP(len(setup)) if len(setup) > 0 else Op.PUSH0 + Op.JUMP
         )
-        code = setup + Op.JUMPDEST + repeated_code * iterations
-        if self.fixed_opcode_count is None:
-            code += cleanup + (
-                Op.JUMP(len(setup)) if len(setup) > 0 else Op.PUSH0 + Op.JUMP
-            )
         # Pad the code to the maximum code size.
         if self.code_padding_opcode is not None:
             padding_size = max_code_size - len(code) - 1
@@ -322,18 +183,11 @@ class BenchmarkTest(BaseTest):
     tx: Transaction | None = None
     setup_blocks: List[Block] = Field(default_factory=list)
     blocks: List[Block] | None = None
-    block_exception: (
-        List[TransactionException | BlockException]
-        | TransactionException
-        | BlockException
-        | None
-    ) = None
     env: Environment = Field(default_factory=Environment)
     expected_benchmark_gas_used: int | None = None
     gas_benchmark_value: int = Field(
         default_factory=lambda: int(Environment().gas_limit)
     )
-    fixed_opcode_count: float | None = None
     expected_opcode_count: int | None = None
     target_opcode: Op | OpcodeTarget | None = None
     code_generator: BenchmarkCodeGenerator | None = None
@@ -360,7 +214,7 @@ class BenchmarkTest(BaseTest):
 
     supported_markers: ClassVar[Dict[str, str]] = {
         "blockchain_test_engine_only": (
-            "Only generate a blockchain test engine fixture"
+            "Only generate blockchain test engine fixtures"
         ),
         "blockchain_test_only": "Only generate a blockchain test fixture",
         "repricing": "Mark test as reference test for gas repricing analysis",
@@ -394,25 +248,8 @@ class BenchmarkTest(BaseTest):
 
         blocks: List[Block] = self.setup_blocks
 
-        if self.fixed_opcode_count is not None and self.code_generator is None:
-            pytest.skip(
-                "Cannot run fixed opcode count tests without a code generator"
-            )
-
         if self.code_generator is not None:
-            # Inject fixed_opcode_count into the code generator if provided
-            self.code_generator.fixed_opcode_count = self.fixed_opcode_count
-
-            # In fixed opcode count mode, skip gas validation since we're
-            # measuring performance by operation count, not gas usage
-            if self.fixed_opcode_count is not None:
-                self.skip_gas_used_validation = True
-                generated_blocks = (
-                    self.generate_fixed_opcode_count_transactions()
-                )
-            else:
-                generated_blocks = self.generate_blocks_from_code_generator()
-            blocks += generated_blocks
+            blocks += self.generate_blocks_from_code_generator()
 
         elif self.blocks is not None:
             blocks += self.blocks
@@ -427,7 +264,7 @@ class BenchmarkTest(BaseTest):
 
             transactions = self.split_transaction(self.tx, gas_limit)
 
-            blocks.append(Block(txs=transactions))
+            blocks.append(self.generate_block(transactions))
 
         else:
             raise ValueError(
@@ -436,6 +273,29 @@ class BenchmarkTest(BaseTest):
             )
 
         self.blocks = blocks
+
+    def generate_block(self, txs: List[Transaction]) -> Block:
+        """Build the block that carries the benchmark transactions."""
+        # An intrinsically invalid transaction takes its block with it.
+        error = next((tx.error for tx in txs if tx.error is not None), None)
+        return Block(txs=txs, exception=error)
+
+    @property
+    def has_invalid_block(self) -> bool:
+        """Return whether any block is expected to be rejected."""
+        return any(block.exception is not None for block in self.blocks or [])
+
+    @classmethod
+    def genesis_pre_allocation(
+        cls,
+        *,
+        fork: Fork | TransitionFork,
+        fixture_format: FixtureFormat | LabeledFixtureFormat,
+    ) -> Mapping:
+        """Return the blockchain pre-allocation of the derived fixture."""
+        return BlockchainTest.genesis_pre_allocation(
+            fork=fork, fixture_format=fixture_format
+        )
 
     @classmethod
     def pytest_parameter_name(cls) -> str:
@@ -458,7 +318,14 @@ class BenchmarkTest(BaseTest):
         if "blockchain_test_only" in [m.name for m in markers]:
             return fixture_format != BlockchainFixture
         if "blockchain_test_engine_only" in [m.name for m in markers]:
-            return fixture_format != BlockchainEngineFixture
+            # Every engine format, not just the plain one: a benchmark
+            # marked this way is still meant to be run, and the format
+            # a stateful run consumes is an engine format too.
+            return fixture_format not in (
+                BlockchainEngineFixture,
+                BlockchainEngineXFixture,
+                BlockchainEngineStatefulFixture,
+            )
         return False
 
     def get_genesis_environment(self) -> Environment:
@@ -513,28 +380,8 @@ class BenchmarkTest(BaseTest):
         )
 
         execution_txs = self.split_transaction(benchmark_tx, gas_limit)
-        execution_block = Block(txs=execution_txs)
 
-        return [execution_block]
-
-    def generate_fixed_opcode_count_transactions(self) -> List[Block]:
-        """Generate transactions with a fixed opcode count."""
-        if self.code_generator is None:
-            raise Exception("Code generator is not set")
-        self.code_generator.deploy_fix_count_contracts(
-            pre=self.pre, fork=self.fork.fork_at(block_number=0, timestamp=0)
-        )
-        gas_limit = (
-            self.fork.fork_at(
-                block_number=0, timestamp=0
-            ).transaction_gas_limit_cap()
-            or self.gas_benchmark_value
-        )
-        benchmark_tx = self.code_generator.generate_transaction(
-            pre=self.pre, gas_benchmark_value=gas_limit
-        )
-        execution_block = Block(txs=[benchmark_tx])
-        return [execution_block]
+        return [self.generate_block(execution_txs)]
 
     def generate_blockchain_test(self) -> BlockchainTest:
         """Create a BlockchainTest from this BenchmarkTest."""
@@ -578,47 +425,32 @@ class BenchmarkTest(BaseTest):
         fixture_format: FixtureFormat | LabeledFixtureFormat,
     ) -> FillResult:
         """Generate the blockchain test fixture."""
-        self.check_exception_test(
-            exception=self.tx.error is not None if self.tx else False
-        )
+        self.check_exception_test(exception=self.has_invalid_block)
         if fixture_format in BlockchainTest.supported_fixture_formats:
             fill_result = self.generate_blockchain_test().generate(
                 t8n=t8n, fixture_format=fixture_format
             )
 
             # Verify target opcode count if specified
-            if (
-                self.fixed_opcode_count is not None
-                or self.expected_opcode_count is not None
-            ):
+            if self.expected_opcode_count is not None:
                 target_opcode = self.target_opcode
                 assert target_opcode is not None, "target_opcode is not set"
                 opcode_count = fill_result.benchmark_opcode_count
                 if opcode_count is not None:
-                    if self.fixed_opcode_count is not None:
-                        self._verify_target_opcode_count(
-                            target_opcode=target_opcode,
-                            opcode_count=opcode_count,
-                            expected_opcode_count=int(
-                                # fixed_opcode_count is in thousands units
-                                self.fixed_opcode_count * 1000
-                            ),
-                        )
-                    elif self.expected_opcode_count is not None:
-                        self._verify_target_opcode_count(
-                            target_opcode=target_opcode,
-                            opcode_count=opcode_count,
-                            expected_opcode_count=self.expected_opcode_count,
-                        )
-                    else:
-                        raise Exception(
-                            "Opcode verification needs either "
-                            "`fixed_opcode_count` or `expected_opcode_count` "
-                            "to be set."
-                        )
+                    self._verify_target_opcode_count(
+                        target_opcode=target_opcode,
+                        opcode_count=opcode_count,
+                        expected_opcode_count=self.expected_opcode_count,
+                    )
 
             if self.target_opcode is not None:
                 fill_result.metadata["target_opcode"] = str(self.target_opcode)
+
+            if self.has_invalid_block:
+                # A rejected block leaves no receipt to read it back from.
+                fill_result.metadata["benchmark_gas_used"] = (
+                    fill_result.benchmark_gas_used
+                )
 
             return fill_result
         else:
@@ -632,6 +464,10 @@ class BenchmarkTest(BaseTest):
         """Execute the benchmark test by sending it to the live network."""
         if execute_format == TransactionPost:
             assert self.blocks is not None
+            assert not self.has_invalid_block, (
+                "a block the client must reject cannot be delivered over "
+                "the transaction RPC"
+            )
             return TransactionPost(
                 blocks=[block.txs for block in self.blocks],
                 post=self.post,

@@ -6,18 +6,13 @@ import pytest
 
 from execution_testing.base_types import Address, Bloom, Hash
 from execution_testing.client_clis import ClientBackend
-from execution_testing.client_clis.cli_types import (
-    EnginePayloadMetadata,
-    LazyAllocJson,
-    Result,
-)
+from execution_testing.client_clis.cli_types import LazyAllocJson, Result
 from execution_testing.fixtures.blockchain import (
     BlockchainEngineStatefulFixture,
-    FixtureExecutionPayload,
     FixtureHeader,
 )
 from execution_testing.forks import Osaka
-from execution_testing.rpc.rpc_types import GetPayloadResponse
+from execution_testing.specs.verifications import ReceiptStatusExpected
 from execution_testing.test_types import (
     Alloc,
     Environment,
@@ -27,7 +22,7 @@ from execution_testing.test_types import (
 from execution_testing.test_types.receipt_types import TransactionReceipt
 
 from ..base import FillResult
-from ..blockchain import Block, BlockchainTest, TestingBuildBlock
+from ..blockchain import Block, BlockchainTest, BuiltBlock
 
 FORK = Osaka
 START_BLOCK_NUMBER = 1
@@ -60,31 +55,21 @@ def _tx(phase: TestPhase) -> Transaction:
     return tx
 
 
-def _built_block(number: int, statuses: List[int]) -> TestingBuildBlock:
+def _built_block(number: int, statuses: List[int]) -> BuiltBlock:
     """
-    Build a ``TestingBuildBlock`` whose receipts carry ``statuses``,
+    Build a ``BuiltBlock`` whose receipts carry ``statuses``,
     mimicking what ``ClientBackend.evaluate`` assembles from a live
     client's ``testing_buildBlockV1`` + ``eth_getTransactionReceipt``.
     """
-    header = _header(number)
-    payload = FixtureExecutionPayload.from_fixture_header(
-        header=header,
-        transactions=[],
-        withdrawals=None,
-    )
-    new_payload_version = FORK.engine_new_payload_version()
-    forkchoice_updated_version = FORK.engine_forkchoice_updated_version()
-    assert new_payload_version is not None
-    assert forkchoice_updated_version is not None
-    return TestingBuildBlock(
-        header=header,
+    return BuiltBlock(
+        header=_header(number),
         env=Environment(number=number, timestamp=number * 12),
         alloc=LazyAllocJson(raw={}, _state_root=Hash(0)),
         state_root=Hash(0),
         txs=[],
         ommers=[],
         withdrawals=None,
-        requests=None,
+        requests=[],
         result=Result(
             state_root=Hash(0),
             transactions_trie=Hash(0),
@@ -96,12 +81,6 @@ def _built_block(number: int, statuses: List[int]) -> TestingBuildBlock:
         ),
         fork=FORK,
         block_access_list=None,
-        engine_payload=EnginePayloadMetadata(
-            payload_response=GetPayloadResponse(execution_payload=payload),
-            new_payload_version=new_payload_version,
-            forkchoice_updated_version=forkchoice_updated_version,
-            parent_beacon_block_root=Hash(0),
-        ),
     )
 
 
@@ -146,7 +125,7 @@ def _fill_stateful(
 
     def fake_generate_block_data(
         _self: BlockchainTest, **_kwargs: Any
-    ) -> TestingBuildBlock:
+    ) -> BuiltBlock:
         return _built_block(next(block_numbers), next(calls))
 
     monkeypatch.setattr(
@@ -165,28 +144,28 @@ def _fill_stateful(
 def test_execution_status_mismatch_raises(
     monkeypatch: pytest.MonkeyPatch, client_backend: ClientBackend
 ) -> None:
-    """A status-0 receipt with ``expected_receipt_status=1`` must throw."""
+    """A status-0 receipt with ``ReceiptStatusExpected(status=1)`` throws."""
     with pytest.raises(Exception, match=r"receipt status 0, expected 1"):
         _fill_stateful(
             monkeypatch,
             client_backend,
             statuses_per_block=[[0]],
             phases=[TestPhase.EXECUTION],
-            expected_receipt_status=1,
+            verifications=[ReceiptStatusExpected(status=1)],
         )
 
 
 def test_expected_failure_but_tx_succeeded_raises(
     monkeypatch: pytest.MonkeyPatch, client_backend: ClientBackend
 ) -> None:
-    """A status-1 receipt with ``expected_receipt_status=0`` must throw."""
+    """A status-1 receipt with ``ReceiptStatusExpected(status=0)`` throws."""
     with pytest.raises(Exception, match=r"receipt status 1, expected 0"):
         _fill_stateful(
             monkeypatch,
             client_backend,
             statuses_per_block=[[1]],
             phases=[TestPhase.EXECUTION],
-            expected_receipt_status=0,
+            verifications=[ReceiptStatusExpected(status=0)],
         )
 
 
@@ -203,7 +182,7 @@ def test_single_failed_receipt_in_block_raises(
             client_backend,
             statuses_per_block=[[1, 1, 0]],
             phases=[TestPhase.EXECUTION],
-            expected_receipt_status=1,
+            verifications=[ReceiptStatusExpected(status=1)],
         )
 
 
@@ -213,13 +192,13 @@ def test_matching_status_fills(
     client_backend: ClientBackend,
     status: int,
 ) -> None:
-    """Receipts matching ``expected_receipt_status`` fill normally."""
+    """Receipts matching ``ReceiptStatusExpected`` fill normally."""
     result = _fill_stateful(
         monkeypatch,
         client_backend,
         statuses_per_block=[[status, status]],
         phases=[TestPhase.EXECUTION],
-        expected_receipt_status=status,
+        verifications=[ReceiptStatusExpected(status=status)],
     )
     assert isinstance(result.fixture, BlockchainEngineStatefulFixture)
 
@@ -228,7 +207,7 @@ def test_setup_phase_blocks_are_exempt(
     monkeypatch: pytest.MonkeyPatch, client_backend: ClientBackend
 ) -> None:
     """
-    ``expected_receipt_status`` describes the test's own transactions;
+    ``verifications`` describe the test's own transactions;
     a mismatching status in a SETUP-phase block must not throw.
     """
     result = _fill_stateful(
@@ -236,7 +215,7 @@ def test_setup_phase_blocks_are_exempt(
         client_backend,
         statuses_per_block=[[0], [1]],
         phases=[TestPhase.SETUP, TestPhase.EXECUTION],
-        expected_receipt_status=1,
+        verifications=[ReceiptStatusExpected(status=1)],
     )
     assert isinstance(result.fixture, BlockchainEngineStatefulFixture)
     assert len(result.fixture.setup_payloads) == 1
@@ -246,7 +225,7 @@ def test_setup_phase_blocks_are_exempt(
 def test_unset_expected_status_skips_validation(
     monkeypatch: pytest.MonkeyPatch, client_backend: ClientBackend
 ) -> None:
-    """Without ``expected_receipt_status``, any status fills normally."""
+    """Without ``verifications``, any status fills normally."""
     result = _fill_stateful(
         monkeypatch,
         client_backend,

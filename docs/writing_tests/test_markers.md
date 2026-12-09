@@ -136,6 +136,52 @@ def test_something_with_all_precompiles(
 
 In this example, the test will be parameterized for parameter `precompile` with values `[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]` for fork Shanghai, but with values `[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]` for fork Cancun which introduced the [point evaluation precompile](https://eips.ethereum.org/EIPS/eip-4844#point-evaluation-precompile) defined in EIP-4844.
 
+### `@pytest.mark.with_all_protocol_verifiers`
+
+This marker is used to automatically parameterize a test with all protocol verifiers that are valid for the fork being tested. A protocol verifier is an address valid only as the verifier of a proof frame; it is not a precompile, so `with_all_precompiles` does not yield it.
+
+```python
+import pytest
+
+from execution_testing.tools import Alloc, StateTestFiller
+from execution_testing.base_types import Address
+
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.valid_from("Bogota")
+def test_something_with_all_protocol_verifiers(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    protocol_verifier: Address,
+):
+    pass
+```
+
+In this example, the test will be parameterized for parameter `protocol_verifier` with the three verifiers that [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) introduces in fork Bogota. Earlier forks have no protocol verifiers.
+
+### `@pytest.mark.with_all_delegation_designations`
+
+This marker is used to automatically parameterize a test with all delegation designations that are valid for the fork being tested. A delegation designation is the code prefix that makes an account delegate to another address.
+
+The marker also sets the default designation of the test's `pre`: every `pre.fund_eoa(delegation=...)` in a marked test writes the parametrized designation without being passed it. Take the `delegation_designation` parameter only where the test needs the value itself, such as `delegation_designation.designate(address)` for the code to expect. Pass `delegation_designation=` to `pre.fund_eoa` only for an account that must hold a specific designation whatever the parametrization.
+
+```python
+import pytest
+
+from execution_testing import Alloc, DelegationDesignation, StateTestFiller
+
+
+@pytest.mark.with_all_delegation_designations
+@pytest.mark.valid_from("Prague")
+def test_something_with_all_delegation_designations(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    delegation_designation: DelegationDesignation,
+):
+    pass
+```
+
+In this example, the test will be parameterized for parameter `delegation_designation` with the designation that [EIP-7702](https://eips.ethereum.org/EIPS/eip-7702) introduces in fork Prague, and with any designation a later fork adds. Earlier forks have none.
+
 ### `@pytest.mark.with_all_call_opcodes`
 
 This marker is used to automatically parameterize a test with all EVM call opcodes that are valid for the fork being tested.
@@ -379,6 +425,34 @@ def test_something(
 In this example, the test will be marked as expected to fail when it is being executed, which is particularly useful so that the test is still executed but does not fail the test run.
 
 ## Other Markers
+
+### `@pytest.mark.with_all_operands`
+
+This marker runs a test once for each way an `Operands` builder can supply opcode operands: as PUSH immediates and as calldata words read back with `CALLDATALOAD`. The test requests the `operands` fixture, builds its code through it, and sends `operands.data` as the transaction's calldata. The cases get the ids `push` and `calldata`.
+
+```python
+import pytest
+
+from execution_testing import (
+    Account,
+    Alloc,
+    Op,
+    Operands,
+    StateTestFiller,
+    Transaction,
+)
+
+@pytest.mark.with_all_operands
+@pytest.mark.valid_from("Frontier")
+def test_add(state_test: StateTestFiller, pre: Alloc, operands: Operands):
+    contract = pre.deploy_contract(
+        Op.SSTORE(0, Op.ADD(operands(2), operands(3)))
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=contract, data=operands.data)
+    state_test(pre=pre, post={contract: Account(storage={0: 5})}, tx=tx)
+```
+
+Use it where an implementation might treat constant operands differently from runtime values, for example by folding or specializing them. To use a single source, build it with `Operands.push()` or `Operands.calldata()` instead of requesting the fixture; requesting the fixture without the marker fails. See the `Operands` docstring for the calldata layout pitfalls.
 
 ### `@pytest.mark.slow`
 

@@ -2,9 +2,20 @@
 
 import numbers
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import Enum, IntEnum, IntFlag, auto, unique
 from functools import cached_property
-from typing import Any, ClassVar, Dict, Generic, List, Literal, Self, Sequence
+from typing import (
+    Annotated,
+    Any,
+    ClassVar,
+    Dict,
+    Generic,
+    List,
+    Literal,
+    Optional,
+    Self,
+    Sequence,
+)
 
 import ethereum_rlp as eth_rlp
 from pydantic import (
@@ -12,13 +23,20 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    InstanceOf,
+    PrivateAttr,
     computed_field,
+    field_validator,
     model_serializer,
     model_validator,
 )
 from spec256k1 import PrivateKey, PublicKey
 
 from execution_testing.base_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    PROOF_CLAIM_LENGTH,
+    SECP256K1_VERIFIER,
     AccessList,
     Address,
     Bytes,
@@ -28,22 +46,28 @@ from execution_testing.base_types import (
     NumberBoundTypeVar,
     RLPSerializable,
     SignableRLPSerializable,
+    Signer,
     TestAddress,
     TestPrivateKey,
     encoded_prefixed_size,
     encoded_size,
 )
+from execution_testing.base_types.conversions import BytesConvertible
 from execution_testing.exceptions import TransactionException
 from execution_testing.forks import Fork
+from execution_testing.forks.forks.eips.bogota.eip_8141 import (
+    EXPIRY_VERIFIER_ADDRESS,
+)
 from execution_testing.logging import (
     get_logger,
 )
+from execution_testing.vm import Bytecode
 
 from .account_types import EOA
 from .blob_types import Blob
 from .chain_config_types import ChainConfigDefaults
 from .phase_manager import TestPhase, TestPhaseManager
-from .receipt_types import TransactionReceipt
+from .receipt_types import FrameReceipt, TransactionLog, TransactionReceipt
 from .utils import int_to_bytes, keccak256
 
 logger = get_logger(__name__)
@@ -57,6 +81,71 @@ class TransactionType(IntEnum):
     BASE_FEE = 2
     BLOB_TRANSACTION = 3
     SET_CODE = 4
+    FRAME = 6
+
+
+class FrameMode(IntEnum):
+    """
+    Mode of a frame in an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
+    frame transaction: who the frame executes as and when it runs.
+    """
+
+    DEFAULT = 0
+    VERIFY = 1
+    SENDER = 2
+    PROOF = 3
+
+
+class FrameFlag(IntFlag):
+    """
+    Flags of a frame in an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
+    frame transaction: the approvals it may grant and whether it opens an
+    atomic batch.
+    """
+
+    APPROVE_PAYMENT = 1
+    APPROVE_EXECUTION = 2
+    ATOMIC_BATCH = 4
+
+
+class FrameStatus(IntEnum):
+    """
+    Status of a frame in an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
+    frame transaction's receipt.
+    """
+
+    FAILURE = 0
+    SUCCESS = 1
+    SKIPPED = 2
+
+
+@unique
+class FrameOutcome(Enum):
+    """
+    How a frame of an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
+    frame transaction ends, and therefore what its receipt reports.
+    """
+
+    SUCCESS = auto()
+    REVERT = auto()
+    HALT = auto()
+    SKIPPED = auto()
+    UNROLLED = auto()
+    """Succeeded, then undone by its atomic batch."""
+
+    @property
+    def status(self) -> FrameStatus:
+        """Return the status this outcome reports."""
+        if self in (FrameOutcome.SUCCESS, FrameOutcome.UNROLLED):
+            return FrameStatus.SUCCESS
+        if self is FrameOutcome.SKIPPED:
+            return FrameStatus.SKIPPED
+        return FrameStatus.FAILURE
+
+    @property
+    def keeps_state_gas(self) -> bool:
+        """Check whether the frame's state changes survive."""
+        return self is FrameOutcome.SUCCESS
 
 
 @dataclass
@@ -66,6 +155,9 @@ class TransactionDefaults:
     gas_price: int = 10
     max_fee_per_gas: int = 7
     max_priority_fee_per_gas: int = 0
+    # EIP-8141 frame transactions cap their total fee instead of a fee
+    # per gas; the default budget never binds at test base fees.
+    max_fee: int = 10**18
 
 
 class AuthorizationTupleGeneric(
@@ -195,6 +287,420 @@ class AuthorizationTuple(AuthorizationTupleGeneric[HexNumber]):
                 pass
 
 
+DEFAULT_FRAME_GAS_LIMIT = 100_000
+"""
+Default execution gas budget of a frame, with ample headroom for the
+sender's default code, a value transfer, or a small call. Tests that
+are gas-sensitive should set `gas_limit` explicitly.
+"""
+
+PROTOCOL_VERIFIER_GAS = {
+    SECP256K1_VERIFIER: 3_000,
+    P256_VERIFIER: 6_900,
+    LEANSPHINCS_VERIFIER: 13_200,
+}
+"""The fixed cost of each protocol verifier."""
+
+PROTOCOL_VERIFIER_ENTRY_GAS = 100
+"""
+A proof frame's entry access charge for a protocol verifier, warm in
+the frame's own access sets.
+"""
+
+DEFAULT_FRAME_STATE_GAS_LIMIT = 400_000
+"""
+Default state gas budget of a frame, with ample headroom for an
+account creation (183,600) plus a couple of storage slot creations
+(97,920 each); unused budget is refunded at settlement. Tests that
+are gas-sensitive — including any expiry verifier frame, which must
+declare a zero state budget — should set `state_gas_limit` explicitly.
+"""
+
+
+class FrameGeneric(CamelModel, Generic[NumberBoundTypeVar], RLPSerializable):
+    """
+    Frame within an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
+    frame transaction.
+    """
+
+    mode: NumberBoundTypeVar = Field(0)  # type: ignore
+    flags: NumberBoundTypeVar = Field(0)  # type: ignore
+    target: Address | None = None
+    gas_limit: NumberBoundTypeVar = Field(DEFAULT_FRAME_GAS_LIMIT)  # type: ignore
+    state_gas_limit: NumberBoundTypeVar = Field(  # type: ignore
+        DEFAULT_FRAME_STATE_GAS_LIMIT
+    )
+    value: NumberBoundTypeVar = Field(0)  # type: ignore
+    data: Bytes = Field(Bytes(b""))
+
+    rlp_fields: ClassVar[List[str]] = [
+        "mode",
+        "flags",
+        "target",
+        "gas_limits",
+        "value",
+        "data",
+    ]
+
+    @property
+    def gas_limits(self) -> List[NumberBoundTypeVar]:
+        """
+        Return the frame's nested `limits = [execution, state]` RLP list.
+        """
+        return [self.gas_limit, self.state_gas_limit]
+
+
+class _RequiresResolution:
+    """
+    Marker of a `Frame` field that only takes effect through
+    `Transaction.resolve_frames`.
+    """
+
+
+REQUIRES_RESOLUTION = _RequiresResolution()
+"""
+Annotate a `Frame` expectation field with this marker, so that setting it
+requires the frame to be resolved before its transaction is encoded or its
+receipt is requested.
+"""
+
+
+class Frame(FrameGeneric[HexNumber]):
+    """
+    Frame within an EIP-8141 frame transaction (test authoring).
+
+    Besides its own fields, a frame can carry the facts its budget and its
+    expected receipt follow from: how it ends, the code its target runs,
+    and whether its target is warm or delegated. These are excluded from
+    serialization, and only take effect when `Transaction.resolve_frames`
+    resolves the frame against a fork.
+    """
+
+    # What the frame runs
+    outcome: Annotated[FrameOutcome, REQUIRES_RESOLUTION] = Field(
+        FrameOutcome.SUCCESS, exclude=True
+    )
+    """How the frame ends."""
+
+    code: Annotated[Optional[Bytecode], REQUIRES_RESOLUTION] = Field(
+        None, exclude=True
+    )
+    """Code the frame's target runs, which prices it."""
+
+    execution_gas: Annotated[Optional[int], REQUIRES_RESOLUTION] = Field(
+        None, exclude=True
+    )
+    """Execution gas after entry, where `code` cannot price it."""
+
+    # What it is budgeted
+    gas_limit_delta: Annotated[Optional[int], REQUIRES_RESOLUTION] = Field(
+        None, exclude=True
+    )
+    """Execution budget, relative to the gas the frame spends."""
+
+    state_gas_limit_delta: Annotated[Optional[int], REQUIRES_RESOLUTION] = (
+        Field(None, exclude=True)
+    )
+    """State budget, relative to the state gas the frame writes."""
+
+    # What its target's entry access costs
+    warm: Annotated[bool, REQUIRES_RESOLUTION] = Field(False, exclude=True)
+    """
+    Whether the resolved target is warm. Unless set explicitly,
+    `Transaction.resolve_frames` sets it for a resolved target in
+    the warm set the transaction starts with: the sender or a precompile.
+    """
+
+    delegated: Annotated[bool, REQUIRES_RESOLUTION] = Field(
+        False, exclude=True
+    )
+    """Whether the target carries an EIP-7702 designation."""
+
+    delegation_warm: Annotated[bool, REQUIRES_RESOLUTION] = Field(
+        False, exclude=True
+    )
+    """Whether the designated address is warm."""
+
+    # What its receipt reports
+    pin_gas: Annotated[bool, REQUIRES_RESOLUTION] = Field(True, exclude=True)
+    """Whether the receipt's execution gas is pinned."""
+
+    gas_used: Annotated[Optional[int], REQUIRES_RESOLUTION] = Field(
+        None, exclude=True
+    )
+    """Execution gas the receipt reports."""
+
+    state_gas_used: Annotated[Optional[int], REQUIRES_RESOLUTION] = Field(
+        None, exclude=True
+    )
+    """State gas the receipt reports."""
+
+    logs: Annotated[Optional[List[TransactionLog]], REQUIRES_RESOLUTION] = (
+        Field(None, exclude=True)
+    )
+    """Logs the receipt reports."""
+
+    signed_by: Optional[InstanceOf[Signer]] = Field(None, exclude=True)
+    """
+    The signer whose signature over the canonical signature hash fills
+    a proof frame's proof when its transaction is signed.
+    """
+
+    _resolved: bool = PrivateAttr(False)
+
+    @property
+    def requires_resolution(self) -> bool:
+        """
+        Check whether any field set on the frame only takes effect through
+        `Transaction.resolve_frames`.
+        """
+        return any(
+            REQUIRES_RESOLUTION in field.metadata
+            for name, field in type(self).model_fields.items()
+            if name in self.model_fields_set
+        )
+
+    @property
+    def resolved(self) -> bool:
+        """
+        Check whether `Transaction.resolve_frames` has resolved the frame
+        against a fork.
+        """
+        return self._resolved
+
+    @classmethod
+    def default(cls, **overrides: Any) -> Self:
+        """Return a `DEFAULT` frame executing the frame entry point."""
+        mode = overrides.setdefault("mode", FrameMode.DEFAULT)
+        assert mode == FrameMode.DEFAULT, f"not a DEFAULT frame: mode {mode}"
+        return cls(**overrides)
+
+    @classmethod
+    def sender(cls, **overrides: Any) -> Self:
+        """Return a `SENDER` frame executing as the transaction sender."""
+        mode = overrides.setdefault("mode", FrameMode.SENDER)
+        assert mode == FrameMode.SENDER, f"not a SENDER frame: mode {mode}"
+        return cls(**overrides)
+
+    @classmethod
+    def verify(cls, **overrides: Any) -> Self:
+        """Return a `VERIFY` frame approving execution and payment."""
+        mode = overrides.setdefault("mode", FrameMode.VERIFY)
+        assert mode == FrameMode.VERIFY, f"not a VERIFY frame: mode {mode}"
+        overrides.setdefault(
+            "flags", FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT
+        )
+        return cls(**overrides)
+
+    @classmethod
+    def proof(
+        cls,
+        signer: Optional[Signer] = None,
+        *,
+        key: Optional[BytesConvertible] = None,
+        msg: Optional[BytesConvertible] = None,
+        proof: Optional[BytesConvertible] = None,
+        **overrides: Any,
+    ) -> Self:
+        """
+        Return a `PROOF` frame proving the claim `(target, key, msg)`.
+
+        With a `signer`, the verifier defaults to the signer's protocol
+        verifier, the `key` to the signer's identifying bytes, and the
+        proof to the signer's signature of `msg`. A `msg` left unset
+        stands for the canonical signature hash, which the signer signs
+        when the transaction is signed; until then the proof is a
+        placeholder of the signature's length, which prices the same.
+        An explicit `msg`, which must not be zero, is signed right away.
+        The execution budget defaults to exactly what a protocol verifier
+        needs.
+        """
+        mode = overrides.setdefault("mode", FrameMode.PROOF)
+        assert mode == FrameMode.PROOF, f"not a PROOF frame: mode {mode}"
+        if signer is not None:
+            overrides.setdefault("target", signer.proof_verifier)
+            if key is None:
+                key = bytes(signer)
+        assert key is not None, "a proof frame needs a key or a signer"
+        claim_key = Hash(key, left_padding=True)
+        claim_msg = Hash(bytes(32) if msg is None else msg)
+
+        sign_later = False
+        if proof is None:
+            assert signer is not None, (
+                "a proof frame needs a proof or a signer"
+            )
+            if msg is None:
+                proof = bytes(signer.signature_length)
+                sign_later = True
+            else:
+                assert claim_msg != bytes(32), (
+                    "a zero msg stands for the canonical signature hash: "
+                    "leave msg unset, or pass the proof explicitly"
+                )
+                proof = signer.sign_message(claim_msg)
+
+        overrides["flags"] = FrameFlag(int(overrides.get("flags", 0)))
+        overrides.setdefault("state_gas_limit", 0)
+        target = overrides.get("target")
+        if (
+            "gas_limit" not in overrides
+            and target is not None
+            and Address(target) in PROTOCOL_VERIFIER_GAS
+        ):
+            overrides["gas_limit"] = (
+                PROTOCOL_VERIFIER_ENTRY_GAS
+                + PROTOCOL_VERIFIER_GAS[Address(target)]
+            )
+        overrides["data"] = Bytes(claim_key + claim_msg + Bytes(proof))
+        if sign_later:
+            overrides["signed_by"] = signer
+        return cls(**overrides)
+
+    @property
+    def proof_claim(self) -> Bytes:
+        """Return a proof frame's claim, `key || msg`."""
+        return Bytes(self.data[:PROOF_CLAIM_LENGTH])
+
+    @property
+    def proof_bytes(self) -> Bytes:
+        """Return a proof frame's proof, the rest of its data."""
+        return Bytes(self.data[PROOF_CLAIM_LENGTH:])
+
+    def signing_form(self) -> "Frame | List[Any]":
+        """
+        Return the frame as the canonical signature hash includes it: a
+        proof frame's `data` is replaced by its claim and its proof's
+        length.
+        """
+        if int(self.mode) != FrameMode.PROOF:
+            return self
+        elided: List[Any] = [self.proof_claim, len(self.proof_bytes)]
+        return [
+            int(self.mode),
+            int(self.flags),
+            self.target,
+            [int(self.gas_limit), int(self.state_gas_limit)],
+            int(self.value),
+            elided,
+        ]
+
+    @classmethod
+    def expiry(cls, **overrides: Any) -> Self:
+        """Return a `VERIFY` frame targeting the expiry verifier predeploy."""
+        mode = overrides.setdefault("mode", FrameMode.VERIFY)
+        assert mode == FrameMode.VERIFY, f"not a VERIFY frame: mode {mode}"
+        overrides.setdefault("flags", FrameFlag(0))
+        target = overrides.setdefault(
+            "target", Address(EXPIRY_VERIFIER_ADDRESS)
+        )
+        assert Address(target) == Address(EXPIRY_VERIFIER_ADDRESS), (
+            f"not an expiry frame: target {target}"
+        )
+        # Such a frame is only valid with a zero state gas budget, and never
+        # expires at the maximum 64-bit timestamp.
+        overrides.setdefault("state_gas_limit", 0)
+        overrides.setdefault("data", (2**64 - 1).to_bytes(8, "big"))
+        return cls(**overrides)
+
+    def entry_gas(self, fork: Fork) -> int:
+        """Return the access the frame is charged at entry."""
+        return fork.frame_entry_gas_calculator()(
+            target_warm=self.warm,
+            delegated=self.delegated,
+            delegation_warm=self.delegation_warm,
+        )
+
+    def code_gas(self, fork: Fork) -> int:
+        """Return the execution gas the frame draws after entry."""
+        if self.execution_gas is not None:
+            return self.execution_gas
+        if self.code is None:
+            return 0
+        return self.code.execution_cost(fork)
+
+    def code_state_gas(self, fork: Fork) -> int:
+        """Return the state gas the frame's code writes."""
+        if self.code is None:
+            return 0
+        return self.code.state_cost(fork)
+
+    def resolve_budgets(self, fork: Fork) -> None:
+        """
+        Resolve the budgets the frame declares as deltas on its cost, and
+        mark the frame resolved.
+        """
+        if self.gas_limit_delta is not None:
+            assert "gas_limit" not in self.model_fields_set, (
+                "a frame declares its execution budget once"
+            )
+            self.gas_limit = HexNumber(
+                self.entry_gas(fork)
+                + self.code_gas(fork)
+                + self.gas_limit_delta
+            )
+        if self.state_gas_limit_delta is not None:
+            assert "state_gas_limit" not in self.model_fields_set, (
+                "a frame declares its state budget once"
+            )
+            self.state_gas_limit = HexNumber(
+                self.code_state_gas(fork) + self.state_gas_limit_delta
+            )
+        self._resolved = True
+
+    def receipt(self, fork: Fork) -> FrameReceipt:
+        """Return the receipt the frame should report."""
+        assert self.resolved or not self.requires_resolution, (
+            "the frame's expectations only take effect once resolved: call "
+            "`resolve_frames` on its transaction and read the frame from "
+            "the transaction's `frames`"
+        )
+        gas_used: Optional[int]
+        match self.pin_gas, self.gas_used, self.outcome:
+            case False, None, _:
+                gas_used = None
+            case True, int() as pinned, _:
+                gas_used = pinned
+            case True, None, FrameOutcome.SKIPPED:
+                gas_used = 0
+            case True, None, FrameOutcome.HALT:
+                # A halting frame forfeits its entire execution budget.
+                gas_used = int(self.gas_limit)
+            case True, None, FrameOutcome.SUCCESS if (
+                int(self.mode) == FrameMode.PROOF
+            ):
+                # A proof frame is charged its full execution budget.
+                gas_used = int(self.gas_limit)
+            case True, None, (
+                FrameOutcome.SUCCESS
+                | FrameOutcome.REVERT
+                | FrameOutcome.UNROLLED
+            ):
+                gas_used = self.entry_gas(fork) + self.code_gas(fork)
+            case _:
+                raise ValueError(
+                    f"no receipt gas for pin_gas={self.pin_gas}, "
+                    f"gas_used={self.gas_used}, outcome={self.outcome}"
+                )
+
+        state_gas_used = 0
+        if self.state_gas_used is not None:
+            state_gas_used = self.state_gas_used
+        elif self.outcome.keeps_state_gas:
+            state_gas_used = self.code_state_gas(fork)
+
+        logs = self.logs
+        if logs is None and self.outcome is not FrameOutcome.SUCCESS:
+            logs = []
+
+        return FrameReceipt(
+            status=self.outcome.status,
+            gas_used=gas_used,
+            state_gas_used=state_gas_used,
+            logs=logs,
+        )
+
+
 class TransactionGeneric(BaseModel, Generic[NumberBoundTypeVar]):
     """
     Generic transaction type used as a parent for Transaction and
@@ -206,10 +712,12 @@ class TransactionGeneric(BaseModel, Generic[NumberBoundTypeVar]):
         default_factory=lambda: ChainConfigDefaults.chain_id,
         validate_default=True,
     )
+    nonce_keys: List[NumberBoundTypeVar] | None = None
     nonce: NumberBoundTypeVar = Field(0)  # type: ignore
     gas_price: NumberBoundTypeVar | None = None
     max_priority_fee_per_gas: NumberBoundTypeVar | None = None
     max_fee_per_gas: NumberBoundTypeVar | None = None
+    max_fee: NumberBoundTypeVar | None = None
     gas_limit: NumberBoundTypeVar = Field(21_000)  # type: ignore
     to: Address | None = None
     value: NumberBoundTypeVar = Field(0)  # type: ignore
@@ -301,6 +809,70 @@ class TransactionTestMetadata(CamelModel):
         return self.model_dump_json(exclude_none=True, by_alias=True)
 
 
+@dataclass(frozen=True)
+class FrameSettlement:
+    """
+    How the gas of an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
+    frame transaction settles, from its intrinsic cost and the expected
+    receipts of its frames.
+    """
+
+    execution_gas: int
+    """Pre-refund execution gas: the intrinsic cost plus every receipt."""
+
+    state_gas: int
+    """Attributed state gas, which no refund and no floor touches."""
+
+    calldata_floor: int
+    """The floor the execution dimension is held to."""
+
+    effective_refund: int
+    """The refund that survives the cap."""
+
+    @property
+    def gas_before_refund(self) -> int:
+        """Return the spent gas in both dimensions, before refunds."""
+        return self.execution_gas + self.state_gas
+
+    def floor_binds(self, *, after_refund: bool = True) -> bool:
+        """Check whether the calldata floor sets the settled execution gas."""
+        charged = self.execution_gas
+        if after_refund:
+            charged -= self.effective_refund
+        return self.calldata_floor > charged
+
+    def payer_gas_used(self) -> int:
+        """Return the gas the payer is charged."""
+        execution = max(
+            self.execution_gas - self.effective_refund, self.calldata_floor
+        )
+        return execution + self.state_gas
+
+    def block_gas_used(self) -> int:
+        """
+        Return the gas the block accounts for across both dimensions,
+        before refunds.
+
+        This is the sum of the two dimensions, not the header's `gas_used`,
+        which `block_header_gas_used` returns.
+        """
+        return max(self.execution_gas, self.calldata_floor) + self.state_gas
+
+    def block_header_gas_used(self) -> int:
+        """
+        Return the header's `gas_used` of a block holding only this
+        transaction: the larger of its execution and state dimensions.
+
+        Care should be taken with a block of several transactions: the
+        header takes the larger of the block's execution and state totals,
+        each summed across every transaction, which is not the sum of this
+        value over the transactions.
+        """
+        return max(
+            max(self.execution_gas, self.calldata_floor), self.state_gas
+        )
+
+
 class Transaction(
     TransactionGeneric[HexNumber],
     TransactionTransitionToolConverter,
@@ -318,6 +890,36 @@ class Transaction(
             if "transaction_hash" not in cls.model_fields:
                 data.pop("hash", None)
         return data
+
+    @field_validator("frames", mode="before")
+    @classmethod
+    def copy_frames(cls, frames: Any) -> Any:
+        """
+        Copy each frame on instantiation in order to protect the original frame
+        instance from modifications.
+        """
+        if frames is None:
+            return None
+        return [
+            frame.model_copy() if isinstance(frame, Frame) else frame
+            for frame in frames
+        ]
+
+    def copy(self, **kwargs: Any) -> Self:
+        """
+        Create a copy of the transaction with the updated fields that are
+        validated.
+
+        Frame transactions are not supported: the copy is rebuilt from the
+        serialized fields, which leave out each proof frame's signer
+        and each frame's expectations, so the copy would never be signed.
+        """
+        if self.frames is not None:
+            raise NotImplementedError(
+                "copying a frame transaction drops its signers and frame "
+                "expectations; build a new `Transaction` instead"
+            )
+        return super().copy(**kwargs)
 
     @model_validator(mode="before")
     @classmethod
@@ -339,7 +941,19 @@ class Transaction(
 
     authorization_list: List[AuthorizationTuple] | None = None
 
-    initcodes: List[Bytes] | None = None
+    frames: List[Frame] | None = None
+    prove_sender: bool = Field(True, exclude=True)
+    """
+    Whether a frame transaction whose sender holds a key and whose frames
+    hold no proof frame gets a leading proof frame proving the sender's
+    signature over the canonical signature hash, as the default code
+    consumes.
+    """
+    _proof_receipt_implied: bool = PrivateAttr(False)
+    """
+    Whether the sender's proof frame was added and the expected receipt
+    does not list its receipt, see `expected_receipt_as_sent`.
+    """
 
     secret_key: Hash | None = None
     error: List[TransactionException] | TransactionException | None = Field(
@@ -382,6 +996,7 @@ class Transaction(
             "max_fee_per_gas": "type-2+",
             "max_priority_fee_per_gas": "type-2+",
             "max_fee_per_blob_gas": "type-3+",
+            "max_fee": "frame",
         }
 
         def __init__(self, *conflicting_fields: str) -> None:
@@ -419,6 +1034,7 @@ class Transaction(
                 "max_fee_per_gas",
                 "max_priority_fee_per_gas",
                 "max_fee_per_blob_gas",
+                "max_fee",
             )
             if getattr(self, field_name) is not None
         ]
@@ -427,8 +1043,8 @@ class Transaction(
 
         if "ty" not in self.model_fields_set:
             # Try to deduce transaction type from included fields
-            if self.initcodes is not None:
-                self.ty = HexNumber(6)
+            if self.frames is not None:
+                self.ty = HexNumber(TransactionType.FRAME)
             elif self.authorization_list is not None:
                 self.ty = HexNumber(4)
             elif (
@@ -446,10 +1062,31 @@ class Transaction(
             else:
                 self.ty = HexNumber(0)
 
+        if self.ty == TransactionType.FRAME and self.frames is None:
+            # Type 6 is the EIP-8141 frame transaction, whose call lives
+            # in its frames. A legacy-shaped type-6 transaction has no
+            # valid encoding, so refuse it rather than build one with no
+            # frames.
+            raise ValueError(
+                "a type 6 transaction is an EIP-8141 frame transaction: "
+                "pass `frames` instead of `to`, `value`, `data` and "
+                "`gas_limit`"
+            )
+
         if "v" in self.model_fields_set and self.secret_key is not None:
             raise Transaction.InvalidSignaturePrivateKeyError()
 
-        if "v" not in self.model_fields_set and self.secret_key is None:
+        if self.frames is not None:
+            # EIP-8141: Frame transactions carry an explicit sender and
+            # prove its signature in a proof frame instead of a single
+            # v/r/s signature.
+            assert self.sender is not None, (
+                "frame transactions require an explicit sender"
+            )
+            if self.nonce_keys is None:
+                self.nonce_keys = []
+            self._prove_sender()
+        elif "v" not in self.model_fields_set and self.secret_key is None:
             if self.sender is not None:
                 self.secret_key = self.sender.key
             else:
@@ -471,7 +1108,11 @@ class Transaction(
         if self.ty < 1:
             assert self.access_list is None, "access_list must be None"
 
-        if self.ty >= 2 and self.max_fee_per_gas is None:
+        if (
+            self.ty >= 2
+            and self.frames is None
+            and self.max_fee_per_gas is None
+        ):
             self.max_fee_per_gas = HexNumber(
                 TransactionDefaults.max_fee_per_gas
             )
@@ -490,7 +1131,25 @@ class Transaction(
         if self.ty == 3 and self.max_fee_per_blob_gas is None:
             self.max_fee_per_blob_gas = HexNumber(1)
             self.model_fields_set.remove("max_fee_per_blob_gas")
-        if self.ty != 3:
+        if self.frames is not None:
+            # EIP-8141: Frame transactions cap their total fee with
+            # `max_fee` instead of a fee per gas or per blob gas, and
+            # always carry blob versioned hashes.
+            assert self.max_fee_per_gas is None, (
+                "frame transactions set max_fee, not max_fee_per_gas"
+            )
+            assert self.max_fee_per_blob_gas is None, (
+                "frame transactions set max_fee, not max_fee_per_blob_gas"
+            )
+            if self.max_fee is None:
+                self.max_fee = HexNumber(TransactionDefaults.max_fee)
+                self.model_fields_set.remove("max_fee")
+            if self.blob_versioned_hashes is None:
+                self.blob_versioned_hashes = []
+        else:
+            assert self.max_fee is None, "max_fee must be None"
+            assert self.nonce_keys is None, "nonce_keys must be None"
+        if self.frames is None and self.ty != 3:
             assert self.blob_versioned_hashes is None, (
                 "blob_versioned_hashes must be None"
             )
@@ -505,10 +1164,8 @@ class Transaction(
                 "authorization_list must be None"
             )
 
-        if self.ty == 6 and self.initcodes is None:
-            self.initcodes = []
-        if self.ty != 6:
-            assert self.initcodes is None, "initcodes must be None"
+        if self.ty != TransactionType.FRAME:
+            assert self.frames is None, "frames must be None"
 
         if "nonce" not in self.model_fields_set and self.sender is not None:
             self.nonce = HexNumber(self.sender.get_nonce())
@@ -540,8 +1197,253 @@ class Transaction(
             + bytes([v])
         )
 
+    @property
+    def fees(self) -> List[HexNumber]:
+        """
+        Return the frame transaction's nested `fees` RLP list:
+        `[max_fee, max_priority_fee_per_gas]`.
+        """
+        assert self.max_fee is not None
+        assert self.max_priority_fee_per_gas is not None
+        return [self.max_fee, self.max_priority_fee_per_gas]
+
+    @property
+    def signing_frames(self) -> List[Any]:
+        """
+        Return the frames as included in the canonical frame transaction
+        signature hash: each proof frame's proof is elided.
+        """
+        assert self.frames is not None
+        return [frame.signing_form() for frame in self.frames]
+
+    def _prove_sender(self) -> None:
+        """
+        Prove the sender's signature in a leading proof frame, unless the
+        frames already hold a proof frame.
+
+        A sender holding a key signs the canonical signature hash; the
+        proof stays a placeholder until the transaction is signed.
+        Contract senders authorize via their code, so no proof is added.
+        A `VERIFY` frame running the default code takes no data: the
+        default code tests for the claim that such a proof frame proves.
+        """
+        assert self.frames is not None and self.sender is not None
+        has_proof = any(
+            int(frame.mode) == FrameMode.PROOF for frame in self.frames
+        )
+        if not has_proof and self.prove_sender and self.sender.key is not None:
+            self.frames = [Frame.proof(self.sender)] + list(self.frames)
+            self._proof_receipt_implied = True
+
+    def expected_receipt_as_sent(self) -> TransactionReceipt | None:
+        """
+        Return the expected receipt, covering every frame as sent.
+
+        Frame receipts written by hand are those of the frames the test
+        listed. When the sender's proof frame was added in front of those
+        frames, its receipt is added in front of theirs: a proof frame
+        that holds is charged its whole execution budget and no state
+        gas. A receipt built by `resolve_frames` covers every frame
+        already.
+        """
+        receipt = self.expected_receipt
+        if (
+            receipt is None
+            or receipt.frame_receipts is None
+            or not self._proof_receipt_implied
+        ):
+            return receipt
+        assert self.frames is not None
+        proof = self.frames[0]
+        assert int(proof.mode) == FrameMode.PROOF
+        proof_receipt = FrameReceipt(
+            status=FrameOutcome.SUCCESS.status,
+            gas_used=int(proof.gas_limit),
+            state_gas_used=0,
+        )
+        return receipt.model_copy(
+            update={"frame_receipts": [proof_receipt, *receipt.frame_receipts]}
+        )
+
+    def frame_settlement(
+        self, fork: Fork, *, refund: int = 0
+    ) -> FrameSettlement:
+        """
+        Return how the frame transaction's gas settles under `fork`, from
+        its frames' expected receipts and the `refund` its execution
+        earns before the cap.
+
+        The frames must already be resolved by `resolve_frames`, which
+        deduces their warmth and resolves their budgets, and every frame's
+        execution gas must be pinned.
+        """
+        assert self.frames is not None, "not a frame transaction"
+        assert all(frame.resolved for frame in self.frames), (
+            "call `resolve_frames` before settling the transaction's gas"
+        )
+        receipts = [frame.receipt(fork) for frame in self.frames]
+        assert all(receipt.gas_used is not None for receipt in receipts), (
+            "a frame's execution gas is unpinned, so the transaction's gas "
+            "cannot be settled"
+        )
+        anchors: Dict[str, Any] = dict(
+            frames=self.frames,
+            sender=self.sender,
+        )
+        intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
+            return_cost_deducted_prior_execution=True, **anchors
+        )
+        execution_gas = intrinsic + sum(
+            int(receipt.gas_used or 0) for receipt in receipts
+        )
+        state_gas = sum(
+            int(receipt.state_gas_used or 0) for receipt in receipts
+        )
+        return FrameSettlement(
+            execution_gas=execution_gas,
+            state_gas=state_gas,
+            calldata_floor=(
+                fork.frame_transaction_data_floor_cost_calculator()(**anchors)
+            ),
+            effective_refund=min(
+                refund,
+                (execution_gas + state_gas) // fork.max_refund_quotient(),
+            ),
+        )
+
+    def resolve_frames(
+        self,
+        fork: Fork,
+        *,
+        payer: Address | None = None,
+        refund: int = 0,
+        pin_total_gas: bool = True,
+    ) -> Self:
+        """
+        Resolve the frames against `fork`: deduce their warmth, resolve the
+        budgets they declare as deltas on their cost, and expect the
+        receipt their outcomes follow from. A frame whose `warm` is unset
+        is warm when its resolved target is the sender or a precompile; a
+        proof frame's own access sets hold only the precompiles and the
+        protocol verifiers.
+
+        Encoding the transaction, a frame's receipt and the transaction's
+        gas settlement all require the frames to be resolved first.
+
+        The receipt names `payer`, the sender by default, and pins the
+        gas the payer is charged, after `refund`. `pin_total_gas=False`
+        leaves that total unpinned for a test that prices neither the
+        refund nor the floor; so does any frame whose execution gas is
+        unpinned, since the total follows from every receipt. A
+        transaction expected to be rejected carries no receipt expectation
+        at all.
+        """
+        assert self.frames is not None, "not a frame transaction"
+        assert self.expected_receipt is None, (
+            "the receipt follows from the frames, so it is never given"
+        )
+        # The transaction starts with the sender and the precompiles warm,
+        # and they stay warm: a frame's revert only restores the warmth the
+        # frame started with. Other warm targets, such as the coinbase or
+        # an address an earlier frame touched, are set explicitly.
+        precompiles = {Address(a) for a in fork.precompiles()}
+        initially_warm = set(precompiles)
+        if self.sender is not None:
+            initially_warm.add(Address(self.sender))
+        # A protocol verifier is warm only in a proof frame's own access
+        # sets, which hold neither the sender nor anything touched earlier.
+        proof_frame_warm = precompiles | {
+            Address(a) for a in fork.protocol_verifiers()
+        }
+        for frame in self.frames:
+            if "warm" in frame.model_fields_set:
+                continue
+            resolved_target = (
+                frame.target if frame.target is not None else self.sender
+            )
+            warm_set = (
+                proof_frame_warm
+                if int(frame.mode) == FrameMode.PROOF
+                else initially_warm
+            )
+            if (
+                resolved_target is not None
+                and Address(resolved_target) in warm_set
+            ):
+                frame.warm = True
+        for frame in self.frames:
+            frame.resolve_budgets(fork)
+        self._drop_cached_properties()
+        if self.error is not None:
+            return self
+
+        receipts = [frame.receipt(fork) for frame in self.frames]
+        pinned = pin_total_gas and all(
+            receipt.gas_used is not None for receipt in receipts
+        )
+        self.expected_receipt = TransactionReceipt(
+            payer=payer if payer is not None else self.sender,
+            cumulative_gas_used=(
+                self.frame_settlement(fork, refund=refund).payer_gas_used()
+                if pinned
+                else None
+            ),
+            frame_receipts=receipts,
+        )
+        self._proof_receipt_implied = False
+        return self
+
+    def _drop_cached_properties(self) -> None:
+        """
+        Drop every cached property value, so that each is computed again
+        from the current fields on its next access.
+        """
+        for klass in type(self).__mro__:
+            for name, attribute in vars(klass).items():
+                if isinstance(attribute, cached_property):
+                    self.__dict__.pop(name, None)
+
+    def _sign_proof_frames(self) -> None:
+        """
+        Fill in the proofs of the proof frames whose signer signs the
+        canonical signature hash.
+
+        The hash commits only to the length of each proof, so the
+        placeholders the proofs replace give the same hash.
+        """
+        assert self.frames is not None
+        assert all(
+            frame.resolved or not frame.requires_resolution
+            for frame in self.frames
+        ), (
+            "the frames' expectations only take effect once resolved: call "
+            "`resolve_frames` before encoding the transaction"
+        )
+        unsigned = [f for f in self.frames if f.signed_by is not None]
+        if not unsigned:
+            return
+        sig_hash = self.rlp_signing_bytes().keccak256()
+        for frame in unsigned:
+            signer = frame.signed_by
+            assert signer is not None
+            frame.data = Bytes(
+                frame.proof_claim + signer.sign_message(sig_hash)
+            )
+            # `signed_by` marks a frame still to be signed, so a later
+            # `sign()` leaves this one alone.
+            frame.signed_by = None
+
     def sign(self: "Transaction") -> None:
-        """Signs the authorization tuple with a private key."""
+        """
+        Sign the transaction.
+
+        Set `v`, `r` and `s` from `secret_key` or the sender's key. For a
+        frame transaction, fill in the proofs of its proof frames over
+        the canonical signature hash instead.
+        """
+        if self.frames is not None:
+            self._sign_proof_frames()
+            return
         needs_signature = (
             "v" not in self.model_fields_set
             and "r" not in self.model_fields_set
@@ -729,10 +1631,42 @@ class Transaction(
         return self.model_copy(update=updated_values)
 
     def with_signature_and_sender(
-        self, *, keep_secret_key: bool = False
+        self, *, keep_secret_key: bool = False, fork: Fork | None = None
     ) -> Self:
         """Return signed version of the transaction using the private key."""
         updated_values: Dict[str, Any] = {}
+
+        if self.frames is not None:
+            # EIP-8141: The sender is explicit; fill in the proofs of the
+            # proof frames instead of v/r/s. Sign a copy, as the other
+            # types return one: the frames are signed in place, so signing
+            # `self` would also sign a transaction the caller keeps. The
+            # copy is shallow, like the other types', so the frames are
+            # copied too. It also carries over any hash or encoding the
+            # caller cached before signing, which signing makes stale.
+            signed = self.model_copy(
+                update={
+                    "frames": [frame.model_copy() for frame in self.frames]
+                }
+            )
+            signed._drop_cached_properties()
+            signed._sign_proof_frames()
+            return signed
+
+        if (
+            fork is not None
+            and self.ty == 0
+            and "protected" not in self.model_fields_set
+            and not {"v", "r", "s"} & self.model_fields_set
+        ):
+            resolved = self.model_copy(
+                update={"protected": fork.supports_protected_txs()}
+            )
+            # Values cached before signing were computed with the default.
+            resolved._drop_cached_properties()
+            return resolved.with_signature_and_sender(
+                keep_secret_key=keep_secret_key
+            )
 
         if (
             "v" in self.model_fields_set
@@ -809,19 +1743,16 @@ class Transaction(
         depending on the transaction type.
         """
         field_list: List[str]
-        if self.ty == 6:
-            # EIP-7873: https://eips.ethereum.org/EIPS/eip-7873
+        if self.ty == TransactionType.FRAME:
+            # EIP-8141: https://eips.ethereum.org/EIPS/eip-8141
             field_list = [
                 "chain_id",
+                "nonce_keys",
                 "nonce",
-                "max_priority_fee_per_gas",
-                "max_fee_per_gas",
-                "gas_limit",
-                "to",
-                "value",
-                "data",
-                "access_list",
-                "initcodes",
+                "sender",
+                "signing_frames",
+                "fees",
+                "blob_versioned_hashes",
             ]
         elif self.ty == 4:
             # EIP-7702: https://eips.ethereum.org/EIPS/eip-7702
@@ -907,6 +1838,13 @@ class Transaction(
         depending on the transaction type.
         """
         fields = self.get_rlp_signing_fields()
+        if self.ty == TransactionType.FRAME and self.frames is not None:
+            # EIP-8141: The transaction is not wrapped in a signature;
+            # the full encoding carries the proof frames' proofs.
+            return [
+                "frames" if field == "signing_frames" else field
+                for field in fields
+            ]
         if self.ty == 0 and self.protected:
             fields = fields[:-3]
         return fields + ["v", "r", "s"]
@@ -937,8 +1875,30 @@ class Transaction(
 
     @cached_property
     def hash(self) -> Hash:
-        """Returns hash of the transaction."""
-        return self.rlp().keccak256()
+        """
+        Returns hash of the transaction.
+
+        An EIP-8141 frame transaction is identified by its canonical
+        signature hash and the digest of each of its proofs, in frame
+        order, and not by the hash of its encoding.
+        """
+        if self.frames is None:
+            return self.rlp().keccak256()
+        # `self.rlp()` signs the transaction in the branch above. Nothing
+        # below encodes the whole transaction, so sign it here before
+        # reading the proofs.
+        self.sign()
+        proof_digests = b"".join(
+            keccak256(frame.proof_bytes)
+            for frame in self.frames
+            if int(frame.mode) == FrameMode.PROOF
+        )
+        signature_hash = self.rlp_signing_bytes().keccak256()
+        witness_hash = keccak256(proof_digests)
+        return Bytes(
+            self.get_rlp_prefix()
+            + eth_rlp.encode([signature_hash, witness_hash])
+        ).keccak256()
 
     @cached_property
     def serializable_list(self) -> Any:
@@ -1052,6 +2012,13 @@ class Transaction(
         if self.ty <= 1:
             if "gas_price" not in self.model_fields_set:
                 self.gas_price = HexNumber(gas_price)
+        elif self.frames is not None:
+            # A frame transaction's `max_fee` budget has no per-gas
+            # environment value to take.
+            if "max_priority_fee_per_gas" not in self.model_fields_set:
+                self.max_priority_fee_per_gas = HexNumber(
+                    max_priority_fee_per_gas
+                )
         else:
             if "max_fee_per_gas" not in self.model_fields_set:
                 self.max_fee_per_gas = HexNumber(max_fee_per_gas)
@@ -1087,6 +2054,10 @@ class Transaction(
 
     def signer_minimum_balance(self, *, fork: Fork) -> int:
         """Return minimum balance of the signer."""
+        if self.frames is not None:
+            # A frame transaction's payer is charged at most `max_fee`.
+            assert self.max_fee is not None
+            return self.max_fee
         gas_price = self.gas_price or self.max_fee_per_gas
         assert gas_price is not None, (
             "Impossible to calculate minimum balance without gas price"
@@ -1094,7 +2065,7 @@ class Transaction(
         assert "gas_limit" in self.model_fields_set, (
             "Impossible to calculate minimum balance without a set gas limit"
         )
-        if self.ty == 3 and self.blob_versioned_hashes is not None:
+        if self.blob_versioned_hashes and self.ty == 3:
             max_fee_per_blob_gas = self.max_fee_per_blob_gas
             assert max_fee_per_blob_gas is not None, (
                 "Impossible to calculate minimum balance without "
@@ -1312,13 +2283,13 @@ class NetworkWrappedTransaction(CamelModel, RLPSerializable):
         return b""
 
     def with_signature_and_sender(
-        self, *, keep_secret_key: bool = False
+        self, *, keep_secret_key: bool = False, fork: Fork | None = None
     ) -> Self:
         """Return a new transaction with the signature and sender added."""
         return self.model_copy(
             update={
                 "tx": self.tx.with_signature_and_sender(
-                    keep_secret_key=keep_secret_key
+                    keep_secret_key=keep_secret_key, fork=fork
                 ),
             }
         )

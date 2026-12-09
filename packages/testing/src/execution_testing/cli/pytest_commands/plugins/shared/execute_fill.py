@@ -2,23 +2,28 @@
 Shared pytest fixtures and hooks for EEST generation modes (fill and execute).
 """
 
-from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple, Type
 
 import pytest
 from pytest import StashKey
 
-from execution_testing.base_types import Account, Number
+from execution_testing.base_types import Number
 from execution_testing.execution import BaseExecute, LabeledExecuteFormat
 from execution_testing.fixtures import BaseFixture, LabeledFixtureFormat
+from execution_testing.forks import DelegationDesignation
 from execution_testing.logging import get_logger
 from execution_testing.rpc import EthRPC
 from execution_testing.specs import BaseTest
 from execution_testing.specs.base import OpMode
-from execution_testing.test_types import EOA, Alloc, ChainConfig
+from execution_testing.test_types import EOA, Account, Alloc, ChainConfig
+from execution_testing.tools import Operands
 
 from ..shared.address_stubs import AddressStubs, StubEOA
-from ..shared.helpers import get_rpc_endpoint
+from ..shared.helpers import (
+    get_rpc_endpoint,
+    get_spec_format_for_item,
+    is_benchmark_test,
+)
 from ..shared.pre_alloc import AllocFlags
 from ..spec_version_checker.spec_version_checker import EIPSpecTestItem
 
@@ -29,7 +34,6 @@ stub_eoas_key: StashKey[Dict[str, EOA]] = StashKey()
 
 ALL_FIXTURE_PARAMETERS = {
     "gas_benchmark_value",
-    "fixed_opcode_count",
     "genesis_environment",
     "env",
 }
@@ -177,6 +181,11 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     config.addinivalue_line(
         "markers",
+        "with_all_operands: Run the test once with each `Operands` source "
+        "(PUSH immediates and calldata) through the `operands` fixture.",
+    )
+    config.addinivalue_line(
+        "markers",
         "exception_test: Negative tests that include an invalid block or "
         "transaction.",
     )
@@ -194,7 +203,8 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
         "primary_format: Mark the first fixture format generated for a test. "
-        "Select with `-m primary_format` to fill every test exactly once.",
+        "Selecting it with `-m primary_format` is deprecated; use "
+        "--primary-format-only to fill every test exactly once.",
     )
     config.addinivalue_line(
         "markers",
@@ -341,6 +351,25 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         )
 
 
+@pytest.hookimpl(trylast=True, specname="pytest_generate_tests")
+def pytest_generate_operands_tests(metafunc: pytest.Metafunc) -> None:
+    """
+    Parametrize a test marked `with_all_operands` over every `Operands`
+    source, after the other parameters so its id segment comes last.
+    """
+    if not metafunc.definition.get_closest_marker("with_all_operands"):
+        return
+    if "operands" not in metafunc.fixturenames:
+        pytest.fail(
+            f"{metafunc.definition.nodeid} is marked `with_all_operands` "
+            "but does not request the `operands` fixture.",
+            pytrace=False,
+        )
+    metafunc.parametrize(
+        "operands", list(Operands.Source), ids=str, indirect=True
+    )
+
+
 def pytest_runtest_call(item: pytest.Item) -> None:
     """Pytest hook called in the context of test execution."""
     if isinstance(item, EIPSpecTestItem):
@@ -361,6 +390,34 @@ def pytest_runtest_call(item: pytest.Item) -> None:
             "A filler should only implement either a state test or a "
             "blockchain test; not both."
         )
+
+
+@pytest.fixture
+def operands(request: pytest.FixtureRequest) -> Operands:
+    """
+    Return an `Operands` builder for the source the test is parametrized
+    with by the `with_all_operands` marker.
+    """
+    source = getattr(request, "param", None)
+    if source is None:
+        pytest.fail(
+            f"{request.node.nodeid} requests the `operands` fixture without "
+            "the `with_all_operands` marker. Mark it to run with both "
+            "sources, or build one source with `Operands.push()` or "
+            "`Operands.calldata()`.",
+            pytrace=False,
+        )
+    return Operands(source)
+
+
+@pytest.fixture
+def delegation_designation() -> DelegationDesignation:
+    """
+    Return the designation `pre.fund_eoa` writes for a delegation by
+    default. The `with_all_delegation_designations` marker parametrizes
+    it, which changes the default for the whole test.
+    """
+    return DelegationDesignation.ECDSA_ENABLED
 
 
 # Global `sender` fixture that can be overridden by tests.
@@ -400,6 +457,35 @@ def alloc_flags(
     return alloc_flags_from_test_markers
 
 
+def _spec_parameter(request: pytest.FixtureRequest) -> Tuple[Any, Any]:
+    """
+    Return the spec type and format the test is parametrized with, or a
+    pair of `None` when the test requests no spec.
+    """
+    callspec = getattr(request.node, "callspec", None)
+    if callspec is None:
+        return None, None
+    try:
+        return get_spec_format_for_item(callspec.params)
+    except ValueError:
+        return None, None
+
+
+@pytest.fixture(scope="function")
+def spec_type(request: pytest.FixtureRequest) -> Type[BaseTest] | None:
+    """Return the spec type that fills or executes the test."""
+    return _spec_parameter(request)[0]
+
+
+@pytest.fixture(scope="function")
+def fixture_format(request: pytest.FixtureRequest) -> Any:
+    """
+    Return the fixture format (when filling) or the execute format (when
+    executing) the test is parametrized with.
+    """
+    return _spec_parameter(request)[1]
+
+
 @pytest.fixture(scope="function")
 def is_tx_gas_heavy_test(request: pytest.FixtureRequest) -> bool:
     """
@@ -407,9 +493,7 @@ def is_tx_gas_heavy_test(request: pytest.FixtureRequest) -> bool:
     for transaction execution.
     """
     has_slow_marker = request.node.get_closest_marker("slow") is not None
-    benchmark_dir = Path(request.config.rootpath) / "tests" / "benchmark"
-    is_benchmark = benchmark_dir in Path(request.node.fspath).parents
-    return has_slow_marker or is_benchmark
+    return has_slow_marker or is_benchmark_test(request)
 
 
 @pytest.fixture(scope="function")

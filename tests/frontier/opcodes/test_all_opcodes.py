@@ -46,6 +46,13 @@ def prepare_stack(opcode: Opcode) -> Bytecode:
         return Op.PUSH1(1) + Op.PUSH1(5)
     if opcode == Op.JUMP:
         return Op.PUSH1(3)
+    if opcode == Op.CALLSUB:
+        # EIP-7979: call the CALLDEST placed right after the CALLSUB.
+        return Op.PUSH1(3)
+    if opcode == Op.RETURNSUB:
+        # EIP-7979: jump over the RETURNSUB to the suffix, which calls the
+        # CALLDEST just before it; the RETURNSUB then returns to the STOP.
+        return Op.PUSH1(5) + Op.JUMP + Op.CALLDEST
     if opcode == Op.RETURNDATACOPY:
         return Op.PUSH1(0) * 3
     return Op.PUSH1(0x01) * 32
@@ -55,7 +62,23 @@ def prepare_suffix(opcode: Opcode) -> Bytecode:
     """Prepare after opcode instructions."""
     if opcode == Op.JUMPI or opcode == Op.JUMP:
         return Op.JUMPDEST
+    if opcode == Op.CALLSUB:
+        return Op.CALLDEST
+    if opcode == Op.RETURNSUB:
+        return Op.JUMPDEST + Op.PUSH1(3) + Op.CALLSUB + Op.STOP
     return Op.STOP
+
+
+# EIP-8141's instructions are valid opcodes from Bogota, but outside a
+# frame transaction they exceptionally halt.
+FRAME_TRANSACTION_OPCODES = [
+    Op.APPROVE,
+    Op.TXPARAM,
+    Op.FRAMEDATALOAD,
+    Op.FRAMEDATACOPY,
+    Op.FRAMEPARAM,
+    Op.HASCLAIM,
+]
 
 
 @pytest.mark.ported_from(
@@ -67,6 +90,10 @@ def prepare_suffix(opcode: Opcode) -> Bytecode:
 )
 @pytest.mark.valid_from("Frontier")
 @pytest.mark.eels_base_coverage
+# The valid-opcode oracle depends on the transaction type: the frame
+# transaction opcodes exceptionally halt under a legacy transaction but
+# execute inside a frame transaction.
+@pytest.mark.frame_tx_incompatible
 def test_all_opcodes(
     state_test: StateTestFiller, pre: Alloc, fork: Fork
 ) -> None:
@@ -114,7 +141,12 @@ def test_all_opcodes(
         contract_address: Account(
             storage={
                 **{
-                    opcode.int(): 1 if opcode != Op.REVERT else 0
+                    opcode.int(): (
+                        0
+                        if opcode == Op.REVERT
+                        or opcode in FRAME_TRANSACTION_OPCODES
+                        else 1
+                    )
                     for opcode in fork.valid_opcodes()
                 },
                 code_worked: 1,
@@ -125,7 +157,6 @@ def test_all_opcodes(
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=contract_address,
-        protected=fork.supports_protected_txs(),
     )
 
     state_test(pre=pre, post=post, tx=tx)
@@ -190,7 +221,6 @@ def test_stack_overflow(
     tx = Transaction(
         to=contract,
         sender=pre.fund_eoa(),
-        protected=fork.supports_protected_txs(),
     )
     expected_storage = {
         slot_code_worked: value_code_failed if fails else value_code_worked
@@ -217,8 +247,11 @@ def fork_opcodes_with_non_increasing_stack(
                 # Incompatible with this test:
                 Op.REVERT,  # Reverts the storage required
                 Op.JUMP,  # Tries to jump to non-jumpdest
+                Op.CALLSUB,  # Tries to call a non-calldest (EIP-7979)
+                Op.RETURNSUB,  # Empty return stack (EIP-7979)
                 Op.BLOCKHASH,  # Incompatible with state_test
                 Op.SELFDESTRUCT,  # selfdestructs the contract in old forks
+                *FRAME_TRANSACTION_OPCODES,  # Halt under a legacy transaction
             ]:
                 yield opcode
 
@@ -254,7 +287,6 @@ def test_max_stack(
     tx = Transaction(
         to=contract,
         sender=pre.fund_eoa(),
-        protected=fork.supports_protected_txs(),
     )
     expected_storage = {slot_code_worked: value_code_worked}
 
@@ -270,7 +302,7 @@ def prepare_stack_constant_gas_oog(opcode: Opcode) -> Bytecode:
     """Prepare valid stack for opcode."""
     if opcode == Op.JUMPI:
         return Op.PUSH1(1) + Op.PUSH1(3) + Op.PC + Op.ADD
-    if opcode == Op.JUMP:
+    if opcode == Op.JUMP or opcode == Op.CALLSUB:
         return Op.PUSH1(3) + Op.PC + Op.ADD
     if opcode == Op.BLOCKHASH:
         return Op.PUSH1(0x01)
@@ -291,6 +323,14 @@ def constant_gas_opcodes(fork: Fork) -> Generator[ParameterSet, None, None]:
         # the state reservoir that cannot be measured via the GAS opcode
         # delta used by gas_test. Excluded to keep the test meaningful.
         if fork.is_eip_enabled(8037) and opcode in (Op.CREATE, Op.CREATE2):
+            continue
+        # The frame transaction opcodes halt under a legacy transaction.
+        if opcode in FRAME_TRANSACTION_OPCODES:
+            continue
+        # EIP-7979: RETURNSUB needs a CALLSUB in the same frame, which this
+        # harness cannot arrange; its cost is measured in
+        # tests/bogota/eip7979_callsub/test_gas.py.
+        if opcode == Op.RETURNSUB:
             continue
         yield pytest.param(
             opcode,

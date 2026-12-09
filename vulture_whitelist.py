@@ -10,10 +10,12 @@ from ethereum.cancun.blocks import Withdrawal
 
 from ethereum.ethash import *
 from ethereum.fork_criteria import Unscheduled
+from ethereum.forks.bogota.transactions.frame_transaction import (
+    FrameMode,
+)
 from ethereum.trace import EvmTracer
 from ethereum.utils.hexadecimal import hex_to_bytes256
 from ethereum_optimized.state_db import State
-from ethereum_spec_tools.docc import *
 from ethereum_spec_tools.lint.lints.final_decorator import (
     FinalDecoratorHygiene,
 )
@@ -43,6 +45,10 @@ Withdrawal.validator_index
 # src/ethereum/fork_criteria.py
 Unscheduled
 
+# src/ethereum/forks/bogota/transactions/frame_transaction.py -
+# constructed while decoding transactions, never compared explicitly
+FrameMode.DEFAULT
+
 # src/ethereum/ethash.py
 ethash.generate_dataset
 
@@ -63,33 +69,10 @@ begin_transaction
 commit_transaction
 rollback_transaction
 
-# src/ethereum_spec_tools/docc.py
-docc.EthereumDiscover
-docc.EthereumBuilder
-docc.EthereumPythonDiscover
-docc.EthereumListingDiscover
-docc.DiffSource.show_in_listing
-docc.FixIndexTransform
-docc.FixIndexTransform.transform
-docc.MinimizeDiffsTransform
-docc.MinimizeDiffsTransform.transform
-docc.PruneReferencesTransform
-docc.PruneReferencesTransform.transform
-docc._FixIndexVisitor.enter
-docc._DoccAdapter.shallow_equals
-docc._DoccAdapter.shallow_hash
-docc._DoccApply.ascend
-docc._DoccApply.descend
-docc._DoccApply.insert
-docc._HardenVisitor.enter
-docc._MinimizeDiffsVisitor.enter
-docc.render_diff
-docc.render_before_after
-docc._EthereumListingSource.listing_order_key
-
 # src/ethereum_spec_tools/loaders/transaction_loader.py
 TransactionLoad.json_to_authorizations
 TransactionLoad.json_to_chain_id
+TransactionLoad.json_to_nonce_keys
 TransactionLoad.json_to_nonce
 TransactionLoad.json_to_gas
 TransactionLoad.json_to_to
@@ -101,6 +84,10 @@ TransactionLoad.json_to_max_fee_per_gas
 TransactionLoad.json_to_max_priority_fee_per_gas
 TransactionLoad.json_to_max_fee_per_blob_gas
 TransactionLoad.json_to_blob_versioned_hashes
+TransactionLoad.json_to_sender
+TransactionLoad.json_to_fees
+TransactionLoad.json_to_frames
+TransactionLoad.json_to_signatures
 TransactionLoad.json_to_v
 TransactionLoad.json_to_y_parity
 TransactionLoad.json_to_r
@@ -183,6 +170,14 @@ refund
 returnData
 stateGas
 stateGasCost
+
+# packages/testing/src/execution_testing/evm_tools/t8n/evm_trace/
+# bal_witness.py - used from client_clis/ and specs/, which vulture does not
+# scan
+BalWitnessTracer
+witness
+started
+ended
 
 # packages/testing/src/execution_testing/evm_tools/daemon.py -
 # overrides `BaseHTTPRequestHandler.log_request`

@@ -97,6 +97,23 @@ class GethExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_4_TX_PRE_FORK: (
             "transaction type not supported"
         ),
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
+            "invalid frame tx format"
+        ),
+        TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
+            "invalid frame execution"
+        ),
+        TransactionException.GASLIMIT_PRICE_PRODUCT_OVERFLOW: (
+            "maximum transaction cost exceeds 256 bits"
+        ),
+        # Geth decodes a frame transaction's fees as 256-bit integers, so an
+        # oversized fee is rejected while decoding, without naming the field.
+        TransactionException.GASPRICE_OVERFLOW: (
+            "invalid frame tx format: rlp: value too large for uint256"
+        ),
+        TransactionException.PRIORITY_OVERFLOW: (
+            "invalid frame tx format: rlp: value too large for uint256"
+        ),
         TransactionException.INITCODE_SIZE_EXCEEDED: (
             "max initcode size exceeded"
         ),
@@ -133,6 +150,11 @@ class GethExceptionMapper(ExceptionMapper):
         # In-range r that is not an x-coordinate on the curve: the range
         # check passes and recovery itself fails.
         TransactionException.INVALID_SIGNATURE_VRS: r"recovery failed",
+        # A transaction whose RLP has the wrong shape, such as a frame
+        # transaction carried in its network wrapper, fails while decoding.
+        BlockException.RLP_STRUCTURES_ENCODING: (
+            r"rlp: expected input (string or byte|list) for"
+        ),
         TransactionException.TYPE_3_TX_MAX_BLOB_GAS_ALLOWANCE_EXCEEDED: (
             r"blob gas used \d+ exceeds maximum allowance \d+"
         ),
@@ -195,7 +217,8 @@ class GethEvm(EthereumCLI):
     """go-ethereum `evm` base class."""
 
     default_binary = Path("evm")
-    detect_binary_pattern = re.compile(r"^evm(.exe)? version\b")
+    # `Besu evm ...` also names `evm`, so the name must lead the line.
+    detect_binary_pattern = re.compile(r"^evm(\.exe)?\b")
     cached_version: Optional[str] = None
     trace: bool
 
@@ -217,8 +240,6 @@ class GethEvm(EthereumCLI):
                 stderr=subprocess.PIPE,
                 text=True,
             )
-        except subprocess.CalledProcessError as e:
-            raise Exception("Command failed with non-zero status.") from e
         except Exception as e:
             raise Exception("Unexpected exception calling evm tool.") from e
 
@@ -276,7 +297,7 @@ class GethTransitionTool(GethEvm, TransitionTool):
     subcommand: Optional[str] = "t8n"
     trace: bool
     t8n_use_stream = True
-    supports_opcode_count: ClassVar[bool] = True
+    supports_opcode_count = True
 
     def __init__(
         self,
@@ -294,6 +315,11 @@ class GethTransitionTool(GethEvm, TransitionTool):
         )
         help_command = [str(self.binary), str(self.subcommand), "--help"]
         result = self._run_command(help_command)
+        if result.returncode != 0:
+            raise Exception(
+                "evm process unexpectedly returned a non-zero status "
+                f"code: {result.returncode}. Stderr: {result.stderr}"
+            )
         self.help_string = result.stdout
 
     def is_fork_supported(self, fork: Fork) -> bool:
