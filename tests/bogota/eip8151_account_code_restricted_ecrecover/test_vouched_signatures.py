@@ -80,6 +80,9 @@ def slot_of(preimage: bytes) -> int:
     "value",
     [
         pytest.param(1, id="one"),
+        # Zero in every byte but the first, so reading only the low end of
+        # the word finds no vouch.
+        pytest.param(1 << 255, id="high-bit"),
         pytest.param(2**256 - 1, id="max"),
     ],
 )
@@ -387,7 +390,11 @@ def test_write_outside_signer_storage(
     elif writer == "callcode":
         write = write_vouch(signer, slot, call_opcode=Op.CALLCODE)
     elif writer == "staticcall":
-        write = write_vouch(signer, slot, call_opcode=Op.STATICCALL)
+        # The write halts and burns the gas it was given, so it gets a
+        # fixed amount and leaves the rest for the recoveries.
+        write = write_vouch(
+            signer, slot, call_opcode=Op.STATICCALL, gas=VOUCH_CALL_GAS
+        )
     else:
         raise ValueError(f"unknown writer: {writer}")
 
@@ -493,6 +500,54 @@ def test_vouch_in_reverted_call(
         )
         + store_recovery(
             storage, signer if voucher_succeeds else SENTINEL, label="after"
+        ),
+        storage=storage.canary(),
+    )
+
+    tx = Transaction(
+        to=caller, data=signed_input(signer), sender=pre.fund_eoa()
+    )
+
+    state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
+
+
+@pytest.mark.parametrize(
+    "clearer_exit,clearer_succeeds",
+    [
+        pytest.param(Op.STOP, True, id="success"),
+        pytest.param(Op.REVERT(0, 0), False, id="revert"),
+        pytest.param(Op.INVALID, False, id="invalid"),
+    ],
+)
+@pytest.mark.pre_alloc_mutable
+def test_vouch_cleared_in_reverted_call(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    clearer_exit: Bytecode,
+    clearer_succeeds: bool,
+) -> None:
+    """
+    Test that a vouch cleared in a call that fails is restored with it, and
+    that one cleared in a call that returns stays cleared.
+    """
+    signer = pre.fund_eoa(code=VOUCH_CODE)
+    slot = vouch_slot(signed_input(signer))
+
+    clearer = pre.deploy_contract(
+        Op.POP(write_vouch(signer, slot, value=0)) + clearer_exit
+    )
+
+    storage = Storage()
+    caller = pre.deploy_contract(
+        LOAD_INPUT
+        + Op.POP(write_vouch(signer, slot))
+        + store_recovery(storage, signer, label="vouched")
+        + Op.SSTORE(
+            storage.store_next(int(clearer_succeeds), "clearer_call"),
+            Op.CALL(gas=Op.GAS, address=clearer),
+        )
+        + store_recovery(
+            storage, SENTINEL if clearer_succeeds else signer, label="after"
         ),
         storage=storage.canary(),
     )
