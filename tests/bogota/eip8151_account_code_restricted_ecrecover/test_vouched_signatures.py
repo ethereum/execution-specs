@@ -39,6 +39,7 @@ from ..eip8141_frame_transactions.spec import Spec as Spec8141
 from .helpers import (
     INPUT_SIZE,
     OUTPUT_OFFSET,
+    SECP256K1N,
     SENTINEL,
     VOUCH_ARGS_OFFSET,
     VOUCH_ARGS_SIZE,
@@ -1016,6 +1017,64 @@ def test_vouch_lookup_not_in_block_access_list(
             account_expectations={signer: BalAccountExpectation.empty()}
         ),
     )
+
+
+@pytest.mark.parametrize(
+    "failing_input",
+    [
+        pytest.param(lambda signed: replace(signed, v=29), id="invalid-v"),
+        pytest.param(lambda signed: replace(signed, r=0), id="zero-r"),
+        pytest.param(
+            lambda signed: replace(signed, s=SECP256K1N),
+            id="s-at-group-order",
+        ),
+        # No curve point has the x-coordinate 5, so the range checks pass
+        # and the recovery itself fails.
+        pytest.param(lambda signed: replace(signed, r=5), id="r-off-curve"),
+    ],
+)
+# Giving an account code is a pre-state only a filled test can hold.
+@pytest.mark.pre_alloc_mutable
+@pytest.mark.with_all_call_opcodes
+def test_vouch_for_failed_recovery(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    call_opcode: Op,
+    failing_input: Callable[[EcrecoverInput], EcrecoverInput],
+) -> None:
+    """
+    Test that a vouch cannot stand in for a recovery: an input whose
+    recovery fails returns empty output for the base fee alone, although
+    the signer it was derived from and the caller both hold its vouch key.
+    """
+    signer = pre.fund_eoa(code=VOUCH_CODE)
+    failing = failing_input(signed_input(signer))
+    slot = vouch_slot(failing)
+
+    storage = Storage()
+    caller = pre.deploy_contract(
+        LOAD_INPUT
+        + Op.SSTORE(
+            storage.store_next(1, "vouch_call"), write_vouch(signer, slot)
+        )
+        + Op.TSTORE(slot, 1)
+        + store_recovery(
+            storage,
+            SENTINEL,
+            label="failed",
+            call_opcode=call_opcode,
+            gas=fork.ecrecover_gas(recovered=False, address_warm=True),
+        )
+        + Op.SSTORE(
+            storage.store_next(0, "returndatasize"), Op.RETURNDATASIZE
+        ),
+        storage=storage.canary(),
+    )
+
+    tx = Transaction(to=caller, data=failing, sender=pre.fund_eoa())
+
+    state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
 
 
 def test_permitted_signer_ignores_vouch(
