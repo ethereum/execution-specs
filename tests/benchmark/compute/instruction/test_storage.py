@@ -26,7 +26,9 @@ from execution_testing import (
     IteratingBytecode,
     JumpLoopGenerator,
     Op,
+    ReceiptStatusExpected,
     RecipientType,
+    Storage,
     TestPhaseManager,
     Transaction,
     While,
@@ -635,11 +637,12 @@ def test_nested_frame_state_access(
 
     def deepest_frame(execution_gas: int) -> int:
         """Return the deepest frame that can still afford the leaf call."""
-        leaf_call_gas = frame_gas + math.ceil(leaf_gas * 64 / 63)
+        leaf_call_gas = frame_gas + fork.min_gas_for_call_forward(leaf_gas)
         frames = 0
         while True:
-            forwarded_gas = execution_gas - frame_gas
-            forwarded_gas -= forwarded_gas // 64
+            forwarded_gas = fork.max_call_gas_forwarded(
+                execution_gas - frame_gas
+            )
             if forwarded_gas < leaf_call_gas:
                 return frames
             execution_gas = forwarded_gas
@@ -677,8 +680,47 @@ def test_nested_frame_state_access(
     benchmark_test(
         target_opcode=opcode,
         skip_gas_used_validation=True,
-        expected_receipt_status=1,
+        verifications=[ReceiptStatusExpected()],
         blocks=[Block(txs=txs)],
+    )
+
+
+@pytest.mark.parametrize("writes_per_frame", [16, 64, 256])
+def test_stacked_storage_commit(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    writes_per_frame: int,
+    gas_benchmark_value: int,
+    tx_gas_limit: int,
+) -> None:
+    """Benchmark storage writes on branching self-DELEGATECALL frames."""
+    # The first frame pays a cold write per slot, so a large write set does
+    # not fit in a small benchmark budget.
+    first_frame_gas = writes_per_frame * fork.gas_costs().COLD_STORAGE_WRITE
+    if first_frame_gas > min(tx_gas_limit, gas_benchmark_value):
+        pytest.skip("write set does not fit in the transaction gas limit")
+
+    # The second call spends the 1/64 of the gas EIP-150 withholds from the
+    # first; with a single call the transaction leaves most of it unspent.
+    delegate = Op.DELEGATECALL(address=Op.ADDRESS)
+    writes = Bytecode()
+    # Seeded slots keep every write a reset; a set costs state gas.
+    storage = Storage({})
+    for slot in range(writes_per_frame):
+        writes += Op.SSTORE(slot, Op.GAS)
+        storage[slot] = 1
+
+    contract = pre.deploy_contract(
+        writes + delegate + delegate, storage=storage
+    )
+
+    benchmark_test(
+        pre=pre,
+        # The frame tree stops just short of the gas limit.
+        skip_gas_used_validation=True,
+        verifications=[ReceiptStatusExpected()],
+        tx=Transaction(to=contract, sender=pre.fund_eoa()),
     )
 
 

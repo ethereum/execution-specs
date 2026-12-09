@@ -13,7 +13,6 @@ Supported Opcodes:
 - SELFDESTRUCT
 """
 
-import math
 from typing import Any
 
 import pytest
@@ -56,7 +55,6 @@ def test_contract_calling_many_addresses(
     opcode: Op,
     access_warm: bool,
     gas_benchmark_value: int,
-    fixed_opcode_count: float | None,
 ) -> None:
     """Benchmark a contract that calls many distinct addresses."""
     start_addr = 2**80 - 1
@@ -139,14 +137,11 @@ def test_contract_calling_many_addresses(
         )
         return gas_benchmark_value * per_iteration // (per_iteration - stipend)
 
-    if fixed_opcode_count is not None:
-        total_iterations = int(fixed_opcode_count * 1000)
-    else:
-        total_iterations = sum(
-            code.tx_iterations_by_gas_limit(
-                fork=fork, gas_limit=packing_budget(), **tx_kwargs
-            )
+    total_iterations = sum(
+        code.tx_iterations_by_gas_limit(
+            fork=fork, gas_limit=packing_budget(), **tx_kwargs
         )
+    )
 
     def block_gas(iterations: int) -> int:
         """Return the block gas the iterations land, per gas dimension."""
@@ -319,8 +314,8 @@ def test_nested_call_chain(
     # access all the way down.
     address = tail_address
     link = Op.POP(Op.CALL(gas=Op.GAS, address=address, address_warm=False))
-    tail_call_gas = link.gas_cost(fork) + math.ceil(
-        tail.gas_cost(fork) * 64 / 63
+    tail_call_gas = link.gas_cost(fork) + fork.min_gas_for_call_forward(
+        tail.gas_cost(fork)
     )
 
     gas = min(tx_gas_limit, gas_benchmark_value)
@@ -328,8 +323,7 @@ def test_nested_call_chain(
         return_cost_deducted_prior_execution=True
     )
     while True:
-        forwarded_gas = gas - link.gas_cost(fork)
-        forwarded_gas -= forwarded_gas // 64
+        forwarded_gas = fork.max_call_gas_forwarded(gas - link.gas_cost(fork))
         if forwarded_gas < tail_call_gas:
             break
         gas = forwarded_gas
@@ -484,7 +478,6 @@ def test_create(
     non_zero_data: bool,
     value: int,
     gas_benchmark_value: int,
-    fixed_opcode_count: float | None,
 ) -> None:
     """Benchmark CREATE and CREATE2 instructions."""
     max_code_size = fork.max_code_size()
@@ -575,16 +568,12 @@ def test_create(
         index_end = iteration_count + start_iteration - 1
         return Hash(start_iteration) + Hash(index_end)
 
-    num_contracts = (
-        sum(
-            code.tx_iterations_by_gas_limit(
-                fork=fork,
-                gas_limit=gas_benchmark_value,
-                calldata=calldata,
-            )
+    num_contracts = sum(
+        code.tx_iterations_by_gas_limit(
+            fork=fork,
+            gas_limit=gas_benchmark_value,
+            calldata=calldata,
         )
-        if fixed_opcode_count is None
-        else int(fixed_opcode_count * 1000)
     )
 
     if num_contracts == 0:
@@ -594,26 +583,15 @@ def test_create(
 
     with TestPhaseManager.execution():
         sender = pre.fund_eoa()
-        if fixed_opcode_count is not None:
-            exec_txs = list(
-                code.transactions_by_total_iteration_count(
-                    fork=fork,
-                    total_iterations=num_contracts,
-                    sender=sender,
-                    to=contract_address,
-                    calldata=calldata,
-                )
+        exec_txs = list(
+            code.transactions_by_gas_limit(
+                fork=fork,
+                gas_limit=gas_benchmark_value,
+                sender=sender,
+                to=contract_address,
+                calldata=calldata,
             )
-        else:
-            exec_txs = list(
-                code.transactions_by_gas_limit(
-                    fork=fork,
-                    gas_limit=gas_benchmark_value,
-                    sender=sender,
-                    to=contract_address,
-                    calldata=calldata,
-                )
-            )
+        )
         total_gas_cost = sum(tx.gas_cost for tx in exec_txs)
 
     post = {
@@ -649,7 +627,6 @@ def test_creates_collisions(
     fork: Fork,
     opcode: Op,
     gas_benchmark_value: int,
-    fixed_opcode_count: float | None,
 ) -> None:
     """Benchmark CREATE and CREATE2 instructions with collisions."""
     # We deploy a "proxy contract" which is the contract that will be called in
@@ -707,11 +684,7 @@ def test_creates_collisions(
         pre.deploy_contract(address=addr, code=Op.INVALID)
     else:
         creation_cost = proxy_contract_code.execution_cost(fork)
-        max_contract_count = (
-            2 * gas_benchmark_value // creation_cost
-            if fixed_opcode_count is None
-            else int(fixed_opcode_count * 1000)
-        )
+        max_contract_count = 2 * gas_benchmark_value // creation_cost
         for nonce in range(max_contract_count):
             addr = compute_create_address(address=proxy_contract, nonce=nonce)
             pre.deploy_contract(address=addr, code=Op.INVALID)

@@ -1,15 +1,51 @@
 """Test suite for transaction signing and serialization."""
 
-from typing import Any, Tuple
+import json
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Tuple
 
 import pytest
+from ethereum.forks.bogota.transactions import (
+    decode_transaction,
+    get_transaction_hash,
+)
+from ethereum.forks.bogota.transactions.frame_transaction import (
+    FrameTransaction,
+    compute_frame_signature_hash,
+)
+from pydantic import ValidationError
 from spec256k1 import PublicKey
 
-from execution_testing.base_types import AccessList, Address, Hash
+from execution_testing.base_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    SECP256K1_VERIFIER,
+    AccessList,
+    Address,
+    Bytes,
+    Hash,
+    Signer,
+)
+from execution_testing.forks import (
+    ALL_FORKS,
+    Bogota,
+    Fork,
+    Frontier,
+    Homestead,
+    SpuriousDragon,
+)
+from execution_testing.vm import Op
 
 from .. import transaction_types
-from ..account_types import EOA
-from ..transaction_types import Transaction
+from ..account_types import EOA, P256Signer
+from ..receipt_types import FrameReceipt, TransactionReceipt
+from ..transaction_types import (
+    Frame,
+    FrameMode,
+    FrameOutcome,
+    FrameSettlement,
+    Transaction,
+)
 from ..utils import keccak256
 
 SIGNING_KEY = Hash(bytes(range(1, 33)))
@@ -309,6 +345,62 @@ def test_transaction_signing(
     assert (tx.rlp().hex()) == expected_serialized
 
 
+@pytest.mark.parametrize(
+    "fork", [Frontier, Homestead, SpuriousDragon, Bogota], ids=str
+)
+def test_unset_protected_follows_fork(fork: Fork) -> None:
+    """Test that signing for a fork applies its EIP-155 support."""
+    tx = Transaction(ty=0, gas_limit=21_000, gas_price=1)
+    signed = tx.with_signature_and_sender(fork=fork)
+    assert signed.protected == fork.supports_protected_txs()
+    # A protected `v` encodes the chain ID; an unprotected one is 27 or 28.
+    assert (signed.v >= 35) == fork.supports_protected_txs()
+
+
+@pytest.mark.parametrize("protected", [True, False])
+@pytest.mark.parametrize("fork", [Frontier, Bogota], ids=str)
+def test_explicit_protected_is_kept(fork: Fork, protected: bool) -> None:
+    """Test that signing for a fork keeps an explicit `protected` value."""
+    tx = Transaction(ty=0, gas_limit=21_000, gas_price=1, protected=protected)
+    signed = tx.with_signature_and_sender(fork=fork)
+    assert signed.protected == protected
+    assert (signed.v >= 35) == protected
+
+
+def test_unset_protected_without_fork_is_protected() -> None:
+    """Test that signing without a fork keeps the protected default."""
+    signed = Transaction(
+        ty=0, gas_limit=21_000, gas_price=1
+    ).with_signature_and_sender()
+    assert signed.protected
+    assert signed.v >= 35
+
+
+def test_signed_transaction_is_not_resigned_for_fork() -> None:
+    """Test that a fork does not change an existing signature."""
+    signed = Transaction(
+        ty=0, gas_limit=21_000, gas_price=1
+    ).with_signature_and_sender()
+    resigned = signed.with_signature_and_sender(fork=Frontier)
+    assert (resigned.v, resigned.r, resigned.s) == (
+        signed.v,
+        signed.r,
+        signed.s,
+    )
+    # `signature_bytes` decodes `v` by `protected`, so it also catches a
+    # fork flipping the protection of a transaction it did not re-sign.
+    assert resigned.signature_bytes == signed.signature_bytes
+
+
+@pytest.mark.parametrize("fork", [Frontier, Bogota], ids=str)
+def test_typed_transaction_ignores_fork_protection(fork: Fork) -> None:
+    """Test that only legacy transactions take protection from the fork."""
+    tx = Transaction(ty=2, gas_limit=21_000)
+    assert tx.with_signature_and_sender(fork=fork).rlp() == (
+        tx.with_signature_and_sender().rlp()
+    )
+
+
 def test_gas_limit_none_is_unset() -> None:
     """Test that `gas_limit=None` behaves exactly like omitting the field."""
     tx = Transaction(gas_limit=None)
@@ -322,6 +414,48 @@ def test_gas_limit_none_alias_is_unset(alias: str) -> None:
     tx = Transaction.model_validate({alias: None})
     assert "gas_limit" not in tx.model_fields_set
     assert tx.gas_limit == 21_000
+
+
+@pytest.mark.parametrize(
+    "blob_versioned_hashes",
+    [
+        pytest.param([Hash(b"\x01" + bytes(31))], id="with_blobs"),
+        pytest.param([], id="without_blobs"),
+    ],
+)
+def test_frame_tx_max_fee_default(blob_versioned_hashes: List[Hash]) -> None:
+    """
+    A frame transaction defaults its `max_fee` budget, which the
+    execution environment's per-gas fees leave alone, and encodes its
+    fees as `[max_fee, max_priority_fee_per_gas]`.
+    """
+    tx = Transaction(
+        sender=EOA(key=SIGNING_KEY),
+        frames=[Frame()],
+        blob_versioned_hashes=blob_versioned_hashes,
+    )
+    assert tx.max_fee == transaction_types.TransactionDefaults.max_fee
+    assert "max_fee" not in tx.model_fields_set
+    assert tx.max_fee_per_gas is None
+    assert tx.max_fee_per_blob_gas is None
+    tx.set_gas_price(
+        gas_price=10,
+        max_fee_per_gas=10,
+        max_priority_fee_per_gas=1,
+        max_fee_per_blob_gas=5,
+    )
+    assert tx.max_fee == transaction_types.TransactionDefaults.max_fee
+    assert tx.fees == [tx.max_fee, 1]
+
+
+def test_frame_tx_rejects_per_gas_fee_caps() -> None:
+    """A frame transaction caps its fee with `max_fee` alone."""
+    with pytest.raises(ValidationError, match="set max_fee"):
+        Transaction(
+            sender=EOA(key=SIGNING_KEY),
+            frames=[Frame()],
+            max_fee_per_gas=10,
+        )
 
 
 def test_derived_sender_matches_recovery() -> None:
@@ -388,3 +522,773 @@ def test_mismatched_sender_address_is_trusted() -> None:
     ).with_signature_and_sender()
     assert signed.sender == inconsistent
     assert signed.sender != recover_sender(signed)
+
+
+@pytest.mark.parametrize(
+    "copy_transaction",
+    [
+        pytest.param(lambda tx: tx.copy(), id="copy"),
+        pytest.param(lambda tx: tx.with_nonce(1), id="with_nonce"),
+        pytest.param(lambda tx: tx.with_error([]), id="with_error"),
+    ],
+)
+def test_frame_tx_copy_unsupported(
+    copy_transaction: Callable[[Transaction], Transaction],
+) -> None:
+    """
+    Copying a frame transaction raises instead of returning a copy whose
+    proof frames have lost their signers.
+    """
+    tx = Transaction(sender=EOA(key=SIGNING_KEY), frames=[Frame()])
+    with pytest.raises(NotImplementedError, match="frame transaction"):
+        copy_transaction(tx)
+
+
+@pytest.mark.parametrize(
+    "budget",
+    [
+        pytest.param({}, id="default_budget"),
+        pytest.param({"gas_limit_delta": 0}, id="budget_delta"),
+    ],
+)
+def test_frame_tx_reused_frames_match_fresh_frames(
+    budget: Dict[str, int],
+) -> None:
+    """
+    Frames reused by a second frame transaction expect the receipts fresh
+    frames would, whatever the first transaction deduced for them.
+    """
+    first_sender = EOA(key=SIGNING_KEY)
+    second_sender = EOA(key=OTHER_KEY)
+
+    def build_frames() -> List[Frame]:
+        return [
+            Frame.verify(),
+            Frame.default(target=first_sender, **budget),
+        ]
+
+    shared_frames = build_frames()
+    Transaction(sender=first_sender, frames=shared_frames).resolve_frames(
+        Bogota
+    )
+    reused = Transaction(
+        sender=second_sender, frames=shared_frames
+    ).resolve_frames(Bogota)
+    fresh = Transaction(
+        sender=second_sender, frames=build_frames()
+    ).resolve_frames(Bogota)
+    assert reused.expected_receipt == fresh.expected_receipt
+
+
+EXPECTATION_FIELDS = [
+    pytest.param({"outcome": FrameOutcome.REVERT}, id="outcome"),
+    pytest.param({"code": Op.STOP}, id="code"),
+    pytest.param({"execution_gas": 0}, id="execution_gas"),
+    pytest.param({"gas_limit_delta": 0}, id="gas_limit_delta"),
+    pytest.param({"state_gas_limit_delta": 0}, id="state_gas_limit_delta"),
+    pytest.param({"warm": True}, id="warm"),
+    pytest.param({"delegated": False}, id="delegated_default_value"),
+    pytest.param({"delegation_warm": True}, id="delegation_warm"),
+    pytest.param({"pin_gas": False}, id="pin_gas"),
+    pytest.param({"gas_used": 0}, id="gas_used"),
+    pytest.param({"state_gas_used": 0}, id="state_gas_used"),
+    pytest.param({"logs": []}, id="logs"),
+]
+"""
+One value per expectation field. A value equal to the field's default
+still counts, since the caller set it.
+"""
+
+
+@pytest.mark.parametrize("expectation", EXPECTATION_FIELDS)
+def test_frame_expectation_requires_resolution(
+    expectation: Dict[str, Any],
+) -> None:
+    """Setting any expectation field requires the frame to be resolved."""
+    assert Frame.default(**expectation).requires_resolution
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        pytest.param(Frame(), id="frame"),
+        pytest.param(Frame.default(), id="default"),
+        pytest.param(Frame.sender(), id="sender"),
+        pytest.param(Frame.verify(), id="verify"),
+        pytest.param(Frame.expiry(), id="expiry"),
+    ],
+)
+def test_frame_without_expectations_requires_no_resolution(
+    frame: Frame,
+) -> None:
+    """
+    A frame setting no expectation field requires no resolution, and its
+    transaction encodes without `resolve_frames`.
+    """
+    assert not frame.requires_resolution
+    assert not frame.resolved
+    Transaction(
+        sender=EOA(key=SIGNING_KEY), frames=[Frame.verify(), frame]
+    ).rlp()
+
+
+@pytest.mark.parametrize("expectation", EXPECTATION_FIELDS)
+def test_frame_tx_encoding_requires_resolution(
+    expectation: Dict[str, Any],
+) -> None:
+    """
+    A frame transaction whose frames set expectation fields encodes only
+    once `resolve_frames` resolved them, so its signature never
+    covers a budget that resolution changes afterwards.
+    """
+    tx = Transaction(
+        sender=EOA(key=SIGNING_KEY),
+        frames=[Frame.verify(), Frame.default(**expectation)],
+    )
+    with pytest.raises(AssertionError, match="resolve_frames"):
+        tx.rlp()
+    tx.resolve_frames(Bogota)
+    assert tx.frames is not None
+    assert all(frame.resolved for frame in tx.frames)
+    tx.rlp()
+
+
+def test_frame_tx_resolved_budget_is_signed() -> None:
+    """
+    A frame transaction encodes and signs its frames' resolved budgets, not
+    the placeholder a frame declaring a budget delta starts with.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    target = Address(0x1234)
+    resolved = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame.default(target=target, gas_limit_delta=0),
+        ],
+    ).resolve_frames(Bogota)
+    placeholder = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame.default(target=target, gas_limit=Frame().gas_limit),
+        ],
+    )
+    assert resolved.frames is not None
+    assert resolved.frames[2].gas_limit != Frame().gas_limit
+    assert resolved.rlp() != placeholder.rlp()
+    assert placeholder.frames is not None
+    assert resolved.frames[0].data != placeholder.frames[0].data
+
+
+def test_frame_receipt_requires_resolution() -> None:
+    """
+    The receipt of a frame setting expectation fields is only available
+    from its resolved copy in the transaction, not from the frame passed in.
+    """
+    frame = Frame.default(outcome=FrameOutcome.REVERT)
+    with pytest.raises(AssertionError, match="resolve_frames"):
+        frame.receipt(Bogota)
+    tx = Transaction(
+        sender=EOA(key=SIGNING_KEY), frames=[Frame.verify(), frame]
+    ).resolve_frames(Bogota)
+    assert tx.frames is not None
+    assert tx.frames[2].resolved
+    assert not frame.resolved
+    receipt = tx.frames[2].receipt(Bogota)
+    assert tx.expected_receipt is not None
+    assert tx.expected_receipt.frame_receipts is not None
+    assert receipt == tx.expected_receipt.frame_receipts[2]
+
+
+def test_expected_receipt_as_sent_adds_the_proof_receipt() -> None:
+    """
+    Frame receipts written by hand gain the receipt of the proof frame
+    the transaction added, and only then.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    written = [FrameReceipt(status=1, gas_used=7)]
+    tx = Transaction(
+        sender=sender,
+        frames=[Frame.verify()],
+        expected_receipt=TransactionReceipt(frame_receipts=written),
+    )
+    as_sent = tx.expected_receipt_as_sent()
+    assert tx.frames is not None and as_sent is not None
+    assert as_sent.frame_receipts == [tx.frames[0].receipt(Bogota), *written]
+    assert tx.with_signature_and_sender().expected_receipt_as_sent() == (
+        as_sent
+    )
+
+    assigned = Transaction(sender=sender, frames=[Frame.verify()])
+    assigned.expected_receipt = TransactionReceipt(frame_receipts=written)
+    assert assigned.expected_receipt_as_sent() == as_sent
+
+    for complete in (
+        Transaction(
+            sender=sender,
+            frames=[Frame.proof(sender), Frame.verify()],
+            expected_receipt=TransactionReceipt(frame_receipts=written * 2),
+        ),
+        Transaction(
+            sender=sender,
+            frames=[Frame.verify()],
+            prove_sender=False,
+            expected_receipt=TransactionReceipt(frame_receipts=written),
+        ),
+        Transaction(sender=sender, frames=[Frame.verify()]).resolve_frames(
+            Bogota
+        ),
+    ):
+        assert complete.expected_receipt is not None
+        assert complete.expected_receipt_as_sent() == complete.expected_receipt
+
+
+SIGNERS = [
+    pytest.param(EOA(key=SIGNING_KEY), id="eoa"),
+    pytest.param(P256Signer(1), id="p256"),
+]
+
+
+@pytest.mark.parametrize("signer", SIGNERS)
+def test_proof_frame_defaults_to_signer_verifier(signer: Any) -> None:
+    """
+    A proof frame built from a signer targets the signer's protocol
+    verifier, names the signer as its key, proves the canonical
+    signature hash, and budgets exactly what the verifier needs.
+    """
+    frame = Frame.proof(signer)
+    assert frame.mode == FrameMode.PROOF
+    assert frame.target == signer.proof_verifier
+    assert frame.data[:32] == bytes(signer).rjust(32, b"\x00")
+    assert frame.data[32:64] == bytes(32)
+    assert len(frame.proof_bytes) == signer.signature_length
+    assert int(frame.state_gas_limit) == 0
+    assert int(frame.gas_limit) == (
+        transaction_types.PROTOCOL_VERIFIER_ENTRY_GAS
+        + transaction_types.PROTOCOL_VERIFIER_GAS[signer.proof_verifier]
+    )
+    assert frame.signed_by is signer
+
+
+def test_proof_frame_gas_matches_fork() -> None:
+    """
+    The verifier costs and the entry charge `Frame.proof` budgets match
+    the fork's: each protocol verifier's fixed cost, and a warm access.
+    """
+    gas_costs = Bogota.gas_costs()
+    assert transaction_types.PROTOCOL_VERIFIER_GAS == {
+        SECP256K1_VERIFIER: gas_costs.PROTOCOL_VERIFIER_SECP256K1,
+        P256_VERIFIER: gas_costs.PROTOCOL_VERIFIER_P256,
+        LEANSPHINCS_VERIFIER: gas_costs.PROTOCOL_VERIFIER_LEANSPHINCS,
+    }
+    assert transaction_types.PROTOCOL_VERIFIER_ENTRY_GAS == (
+        Bogota.frame_entry_gas_calculator()(target_warm=True)
+    )
+
+
+@pytest.mark.parametrize("signer", SIGNERS)
+def test_proof_frame_explicit_msg_signed_at_once(signer: Any) -> None:
+    """
+    A proof frame over an explicit `msg` is signed as it is built, since
+    its proof does not depend on the transaction.
+    """
+    msg = Hash(b"\x5a" * 32)
+    frame = Frame.proof(signer, msg=msg)
+    assert frame.signed_by is None
+    assert frame.data[32:64] == msg
+    assert frame.proof_bytes == signer.sign_message(msg)
+
+
+@pytest.mark.parametrize("signer", SIGNERS)
+def test_proof_frame_rejects_zero_msg_to_sign(signer: Any) -> None:
+    """
+    A zero `msg` stands for the canonical signature hash, so the helper
+    refuses to sign the zero digest for it; an explicit proof is kept.
+    """
+    with pytest.raises(AssertionError, match="zero msg"):
+        Frame.proof(signer, msg=Hash(0))
+    proof = signer.sign_message(Hash(0))
+    assert Frame.proof(signer, proof=proof).proof_bytes == proof
+
+
+def test_proof_frame_signing_form() -> None:
+    """
+    The canonical signature hash includes a proof frame with its proof
+    elided to its claim and its length.
+    """
+    frame = Frame.proof(EOA(key=SIGNING_KEY), msg=Hash(b"\x01" * 32))
+    assert int(frame.flags) == 0
+    form = frame.signing_form()
+    assert isinstance(form, list)
+    assert form[-1] == [frame.proof_claim, len(frame.proof_bytes)]
+    other = Frame.default()
+    assert other.signing_form() is other
+
+
+def test_proof_frame_budgets_every_protocol_verifier() -> None:
+    """
+    A proof frame has a default budget for exactly the protocol verifiers
+    the forks list: one left out would get a generic frame's budget.
+    """
+    verifiers = {
+        verifier
+        for fork in ALL_FORKS
+        for verifier in fork.protocol_verifiers()
+    }
+    assert verifiers == set(transaction_types.PROTOCOL_VERIFIER_GAS)
+
+
+def test_p256_proof_frame_targets_p256_verifier() -> None:
+    """A P256 signer's proof frame targets the P-256 verifier."""
+    assert Frame.proof(P256Signer(1)).target == P256_VERIFIER
+
+
+def test_expiry_frame_target_fixed() -> None:
+    """An expiry frame always targets the expiry verifier."""
+    assert Frame.expiry().target is not None
+    with pytest.raises(AssertionError, match="not an expiry frame"):
+        Frame.expiry(target=Address(0x1234))
+
+
+# Warmth deduction
+
+STRANGER = Address(0x1234)
+"""An address outside the warm set a transaction starts with."""
+
+
+@pytest.mark.parametrize(
+    "target,warm",
+    [
+        pytest.param(None, True, id="no_target_resolves_to_sender"),
+        pytest.param("sender", True, id="sender"),
+        pytest.param(Address(0x01), True, id="precompile"),
+        pytest.param(SECP256K1_VERIFIER, False, id="protocol_verifier"),
+        pytest.param(STRANGER, False, id="stranger"),
+    ],
+)
+def test_frame_tx_deduces_target_warmth(target: Any, warm: bool) -> None:
+    """
+    A frame whose resolved target is in the warm set a transaction starts
+    with, the sender or a precompile, is warm unless it says otherwise.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    if isinstance(target, str):
+        target = sender
+    tx = Transaction(
+        sender=sender, frames=[Frame.verify(), Frame.default(target=target)]
+    ).resolve_frames(Bogota)
+    assert tx.frames is not None
+    assert tx.frames[2].warm is warm
+
+
+@pytest.mark.parametrize(
+    "target,warm",
+    [
+        pytest.param(SECP256K1_VERIFIER, True, id="protocol_verifier"),
+        pytest.param(Address(0x01), True, id="precompile"),
+        pytest.param("sender", False, id="sender"),
+        pytest.param(STRANGER, False, id="stranger"),
+    ],
+)
+def test_proof_frame_deduces_verifier_warmth(target: Any, warm: bool) -> None:
+    """
+    A proof frame's verifier is warm only when it is in the access sets
+    such a frame starts with: the precompiles and the protocol verifiers.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    if isinstance(target, str):
+        target = sender
+    tx = Transaction(
+        sender=sender,
+        frames=[Frame.proof(sender, target=target), Frame.verify()],
+    ).resolve_frames(Bogota)
+    assert tx.frames is not None
+    assert tx.frames[0].warm is warm
+
+
+@pytest.mark.parametrize(
+    "target,warm",
+    [
+        pytest.param(None, False, id="sender_declared_cold"),
+        pytest.param(STRANGER, True, id="stranger_declared_warm"),
+    ],
+)
+def test_frame_tx_keeps_declared_warmth(target: Any, warm: bool) -> None:
+    """
+    A frame that declares its warmth keeps it, such as a target an earlier
+    frame touched, whatever the deduction would give.
+    """
+    tx = Transaction(
+        sender=EOA(key=SIGNING_KEY),
+        frames=[Frame.verify(), Frame.default(target=target, warm=warm)],
+    ).resolve_frames(Bogota)
+    assert tx.frames is not None
+    assert tx.frames[2].warm is warm
+
+
+def test_frame_tx_warmth_prices_entry() -> None:
+    """A warm target is charged less at entry than a cold one."""
+    frames = [
+        Transaction(
+            sender=EOA(key=SIGNING_KEY),
+            frames=[Frame.verify(), Frame.default(target=target)],
+        ).resolve_frames(Bogota)
+        for target in (None, STRANGER)
+    ]
+    warm_frame, cold_frame = (tx.frames[2] for tx in frames if tx.frames)
+    assert warm_frame.entry_gas(Bogota) < cold_frame.entry_gas(Bogota)
+
+
+# Settlement
+
+
+def test_frame_settlement_arithmetic() -> None:
+    """
+    The settled amounts follow from the execution gas, state gas, calldata
+    floor and refund: the floor holds the refunded execution gas up, state
+    gas is never refunded or floored, and the header takes the larger
+    dimension.
+    """
+    settlement = FrameSettlement(
+        execution_gas=100,
+        state_gas=30,
+        calldata_floor=80,
+        effective_refund=40,
+    )
+    assert settlement.gas_before_refund == 130
+    assert settlement.floor_binds()
+    assert not settlement.floor_binds(after_refund=False)
+    assert settlement.payer_gas_used() == 80 + 30
+    assert settlement.block_gas_used() == 100 + 30
+    assert settlement.block_header_gas_used() == 100
+
+    state_heavy = FrameSettlement(
+        execution_gas=100, state_gas=300, calldata_floor=0, effective_refund=0
+    )
+    assert not state_heavy.floor_binds()
+    assert state_heavy.payer_gas_used() == 400
+    assert state_heavy.block_header_gas_used() == 300
+
+
+def resolved_frame_tx(**frame_fields: Any) -> Transaction:
+    """Return a resolved frame transaction with one `DEFAULT` frame."""
+    return Transaction(
+        sender=EOA(key=SIGNING_KEY),
+        frames=[Frame.verify(), Frame.default(**frame_fields)],
+    ).resolve_frames(Bogota)
+
+
+def test_frame_settlement_sums_receipts() -> None:
+    """
+    The settled execution and state gas grow by exactly what a frame's
+    receipt reports.
+    """
+    base = resolved_frame_tx(gas_used=0, state_gas_used=0).frame_settlement(
+        Bogota
+    )
+    more = resolved_frame_tx(
+        gas_used=1_000, state_gas_used=500
+    ).frame_settlement(Bogota)
+    assert more.execution_gas - base.execution_gas == 1_000
+    assert more.state_gas - base.state_gas == 500
+    assert more.calldata_floor == base.calldata_floor
+
+
+@pytest.mark.parametrize(
+    "refund,capped",
+    [
+        pytest.param(1, False, id="below_cap"),
+        pytest.param(10**9, True, id="above_cap"),
+    ],
+)
+def test_frame_settlement_caps_refund(refund: int, capped: bool) -> None:
+    """The refund survives up to the fork's share of the spent gas."""
+    tx = resolved_frame_tx(gas_used=50_000)
+    settlement = tx.frame_settlement(Bogota, refund=refund)
+    cap = settlement.gas_before_refund // Bogota.max_refund_quotient()
+    assert settlement.effective_refund == (cap if capped else refund)
+
+
+def test_frame_settlement_matches_expected_receipt() -> None:
+    """
+    The expected receipt charges the payer what the settlement gives, for
+    the refund the frames were resolved with.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    tx = Transaction(
+        sender=sender,
+        frames=[Frame.verify(), Frame.default(gas_used=50_000)],
+    ).resolve_frames(Bogota, refund=1_000)
+    assert tx.expected_receipt is not None
+    assert tx.expected_receipt.payer == sender
+    assert (
+        tx.expected_receipt.cumulative_gas_used
+        == tx.frame_settlement(Bogota, refund=1_000).payer_gas_used()
+    )
+
+
+def test_frame_settlement_unpinned_without_total() -> None:
+    """
+    A frame whose execution gas is unpinned leaves the receipt's total
+    unpinned too, since the total follows from every frame's gas.
+    """
+    tx = resolved_frame_tx(pin_gas=False)
+    assert tx.expected_receipt is not None
+    assert tx.expected_receipt.cumulative_gas_used is None
+
+
+# Proof frames signed by the sender
+
+
+def test_frame_tx_default_proof_from_sender() -> None:
+    """
+    A frame transaction without proof frames gets a leading proof frame
+    signed by its sender, and its `VERIFY` frame's data stays empty, as
+    the default code requires; a sender without a key, or one opting out,
+    gets none.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    tx = Transaction(sender=sender, frames=[Frame.verify()])
+    assert tx.frames is not None
+    assert len(tx.frames) == 2
+    assert tx.frames[0].mode == FrameMode.PROOF
+    assert tx.frames[0].signed_by is sender
+    assert tx.frames[1].data == Bytes(b"")
+
+    keyless = Transaction(sender=EOA(Address(0x1234)), frames=[Frame.verify()])
+    assert keyless.frames is not None and len(keyless.frames) == 1
+
+    opted_out = Transaction(
+        sender=sender, frames=[Frame.verify()], prove_sender=False
+    )
+    assert opted_out.frames is not None and len(opted_out.frames) == 1
+
+
+def test_frame_tx_proof_frames_signed() -> None:
+    """
+    Proof frames over the canonical signature hash are signed with their
+    signer's key when the transaction is.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    payer = EOA(key=OTHER_KEY)
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
+            Frame.proof(P256Signer(1)),
+            Frame.verify(flags=2),
+            Frame.verify(flags=1, target=payer),
+        ],
+    )
+    assert tx.frames is not None
+    sig_hash = tx.rlp_signing_bytes().keccak256()
+    tx.rlp()
+    signers: List[Signer] = [sender, payer, P256Signer(1)]
+    for frame, signer in zip(tx.frames[:3], signers, strict=True):
+        assert frame.signed_by is None
+        assert frame.proof_bytes == signer.sign_message(sig_hash)
+    # Signing fills in the proofs, which the hash elides.
+    assert tx.rlp_signing_bytes().keccak256() == sig_hash
+
+
+def test_frame_tx_proof_frames_copied() -> None:
+    """
+    Frames passed in are copied, so signing a transaction never modifies
+    a proof frame shared with the caller or another transaction.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    proof = Frame.proof(sender)
+    first = Transaction(sender=sender, frames=[proof, Frame.verify()])
+    second = Transaction(
+        sender=sender, frames=[proof, Frame.verify(), Frame.default()]
+    )
+    first.rlp()
+    second.rlp()
+    assert first.frames is not None and second.frames is not None
+    assert first.frames[0] is not proof
+    assert proof.signed_by is sender
+    assert proof.proof_bytes == bytes(65)
+    assert first.frames[0].data != second.frames[0].data
+
+
+@pytest.mark.parametrize(
+    "proofs",
+    [
+        pytest.param([], id="no_proofs"),
+        pytest.param([{}], id="over_signature_hash"),
+        pytest.param([{"msg": Hash(1)}], id="explicit_msg"),
+        pytest.param([{}, {"msg": Hash(1)}], id="mixed"),
+    ],
+)
+def test_frame_tx_hash_matches_spec(proofs: List[Dict[str, Any]]) -> None:
+    """
+    A frame transaction is identified as the spec identifies it: by its
+    canonical signature hash and the digests of its proofs, and not by
+    the hash of its encoding.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            *(Frame.proof(sender, **proof) for proof in proofs),
+            Frame.verify(),
+        ],
+        prove_sender=False,
+    )
+    encoded = tx.rlp()
+    assert tx.hash == get_transaction_hash(bytes(encoded))
+    assert tx.hash != encoded.keccak256()
+
+
+@pytest.mark.parametrize(
+    "nonce_keys",
+    [
+        pytest.param(None, id="default"),
+        pytest.param([0], id="zero_key"),
+        pytest.param([1, 2], id="two_keys"),
+        pytest.param([2**256 - 1], id="max_key"),
+    ],
+)
+def test_frame_tx_nonce_keys_match_spec(nonce_keys: List[int] | None) -> None:
+    """
+    A frame transaction encodes its nonce keys where the spec reads
+    them: an empty list by default, and the given keys otherwise.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    tx = Transaction(
+        sender=sender,
+        nonce_keys=nonce_keys,
+        frames=[Frame.proof(sender), Frame.verify()],
+    )
+    encoded = bytes(tx.rlp())
+    decoded = decode_transaction(encoded)
+    assert isinstance(decoded, FrameTransaction)
+    assert [int(key) for key in decoded.nonce_keys] == (nonce_keys or [])
+    assert tx.hash == get_transaction_hash(encoded)
+
+
+def test_nonce_keys_rejected_outside_frame_tx() -> None:
+    """Only a frame transaction encodes nonce keys."""
+    with pytest.raises(ValidationError, match="nonce_keys must be None"):
+        Transaction(nonce_keys=[1])
+
+
+def proof_frame_tx(*proofs: Frame) -> Transaction:
+    """Return a frame transaction carrying the given proof frames."""
+    return Transaction(
+        sender=EOA(key=SIGNING_KEY),
+        frames=[*proofs, Frame.verify()],
+        prove_sender=False,
+    )
+
+
+def raw_proof(proof: bytes) -> Frame:
+    """Return a proof frame carrying `proof` for one fixed claim."""
+    return Frame.proof(
+        target=Address(0x1234), key=b"\x01", msg=Hash(1), proof=proof
+    )
+
+
+@pytest.mark.parametrize(
+    "first,second,same_signature_hash",
+    [
+        pytest.param(
+            [raw_proof(b"\x01")],
+            [raw_proof(b"\x02")],
+            True,
+            id="replaced_proof",
+        ),
+        pytest.param(
+            [raw_proof(b"\x01"), raw_proof(b"\x02")],
+            [raw_proof(b"\x02"), raw_proof(b"\x01")],
+            True,
+            id="proof_order",
+        ),
+        pytest.param(
+            [raw_proof(b"\x01")],
+            [raw_proof(b"\x01"), raw_proof(b"\x01")],
+            False,
+            id="duplicated_proof",
+        ),
+    ],
+)
+def test_frame_tx_hash_covers_every_proof(
+    first: List[Frame], second: List[Frame], same_signature_hash: bool
+) -> None:
+    """
+    Frame transactions that differ in a proof, or in the order of their
+    proofs, are different transactions, also when the canonical signature
+    hash elides the difference.
+    """
+    one, other = proof_frame_tx(*first), proof_frame_tx(*second)
+    signature_hashes_match = (
+        one.rlp_signing_bytes().keccak256()
+        == other.rlp_signing_bytes().keccak256()
+    )
+    assert signature_hashes_match is same_signature_hash
+    assert one.hash != other.hash
+
+
+EIP_HASH_VECTORS = json.loads(
+    (
+        Path(__file__).resolve().parents[6]
+        / "tests"
+        / "bogota"
+        / "eip8141_frame_transactions"
+        / "transaction_hash_vectors.json"
+    ).read_text()
+)
+"""
+The transaction hash vectors of EIP-8141: the copy of the EIP's
+`assets/eip-8141/transaction-hash-vectors.json` kept with the EIP's tests,
+which read the same file.
+"""
+
+
+@pytest.mark.parametrize(
+    "vector", EIP_HASH_VECTORS, ids=lambda vector: vector["name"]
+)
+def test_frame_tx_hash_eip_vectors(vector: Dict[str, Any]) -> None:
+    """
+    The spec gives each of the EIP's example transactions the canonical
+    signature hash and the identifying hash that the EIP lists for it.
+    """
+    encoded = bytes(Bytes(vector["rawTransaction"]))
+    tx = decode_transaction(encoded)
+    assert isinstance(tx, FrameTransaction)
+    assert compute_frame_signature_hash(tx) == Hash(vector["sigHash"])
+    assert get_transaction_hash(encoded) == Hash(vector["txHash"])
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        pytest.param(Frame.sender(), id="no_expectation_fields"),
+        pytest.param(Frame.default(gas_used=0), id="expectation_fields"),
+    ],
+)
+def test_frame_settlement_requires_resolved_frames(frame: Frame) -> None:
+    """
+    Settling a frame transaction's gas requires `resolve_frames`
+    first, which deduces the frames' warmth: settled any earlier, a frame
+    targeting the sender would be priced as cold.
+    """
+    tx = Transaction(
+        sender=EOA(key=SIGNING_KEY), frames=[Frame.verify(), frame]
+    )
+    with pytest.raises(AssertionError, match="resolve_frames"):
+        tx.frame_settlement(Bogota)
+    tx.resolve_frames(Bogota)
+    tx.frame_settlement(Bogota)
+
+
+def test_frame_settlement_requires_pinned_gas() -> None:
+    """
+    A frame whose execution gas is unpinned leaves nothing to settle the
+    transaction's gas from, rather than counting as no gas.
+    """
+    tx = resolved_frame_tx(pin_gas=False)
+    with pytest.raises(AssertionError, match="unpinned"):
+        tx.frame_settlement(Bogota)

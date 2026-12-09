@@ -36,13 +36,13 @@ class ErigonExceptionMapper(ExceptionMapper):
         TransactionException.INSUFFICIENT_ACCOUNT_FUNDS: (
             "insufficient funds for gas * price + value"
         ),
+        TransactionException.GASLIMIT_PRICE_PRODUCT_OVERFLOW: (
+            "frame transaction gas cost overflow"
+        ),
         TransactionException.NONCE_IS_MAX: "nonce has max value",
         TransactionException.INTRINSIC_GAS_TOO_LOW: "intrinsic gas too low",
         TransactionException.INTRINSIC_GAS_BELOW_FLOOR_GAS_COST: (
             "intrinsic gas too low"
-        ),
-        TransactionException.INSUFFICIENT_MAX_FEE_PER_GAS: (
-            "fee cap less than block base fee"
         ),
         TransactionException.PRIORITY_GREATER_THAN_MAX_FEE_PER_GAS: (
             "tip higher than fee cap"
@@ -120,6 +120,13 @@ class ErigonExceptionMapper(ExceptionMapper):
         BlockException.GAS_USED_OVERFLOW: "block gas used overflow",
     }
     mapping_regex = {
+        TransactionException.INSUFFICIENT_MAX_FEE_PER_GAS: (
+            r"fee cap less than block base fee|"
+            r"frame fee budget below base fees"
+        ),
+        TransactionException.TYPE_3_TX_ZERO_BLOBS: (
+            r"blob txn must contain at least one blob versioned hash"
+        ),
         # In-range r that is not an x-coordinate on the curve: the range
         # check passes and libsecp256k1 recovery itself fails.
         TransactionException.INVALID_SIGNATURE_VRS: r"recovery failed",
@@ -134,7 +141,46 @@ class ErigonExceptionMapper(ExceptionMapper):
             r"block access list too large"
         ),
         TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM: (
-            r"gas limit too high"
+            r"gas limit too high|frame transaction exceeds execution gas cap"
+        ),
+        TransactionException.TYPE_3_TX_BLOB_COUNT_EXCEEDED: (
+            r"too many frame transaction blobs"
+        ),
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
+            r"invalid frame count"
+            r"|invalid frame \d+ mode or flags"
+            r"|frame \d+ value requires sender mode"
+            r"|frame \d+ execution approval requires sender target"
+            r"|invalid atomic batch at frame \d+"
+            r"|approval in atomic batch at frame \d+"
+            r"|invalid expiry verifier frame"
+            r"|frame gas limit overflow"
+            r"|blob fee without blobs"
+            r"|invalid frame signature \d+: (?:"
+            r"unknown scheme|invalid signer length"
+            r"|arbitrary signature has signer"
+            r"|invalid message length|zero message digest|signer mismatch)"
+            r"|rlp: input string too long for (?:\*uint256.Int|uint64), "
+            r"decoding into \(types\.frameTransactionRLP\)\.(?:"
+            r"Nonce|Frames\[\d+\]\.Limits\.(?:Execution|State))$"
+        ),
+        TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
+            r"verification frame \d+ failed:"
+            r"|frame transaction without payment approval"
+            r"|sender frame without execution approval"
+        ),
+        TransactionException.GASPRICE_OVERFLOW: (
+            r"rlp: input string too long for \*uint256.Int, "
+            r"decoding into \(types\.frameTransactionRLP\)"
+            r"\.Fees\.(?:FeeCap|MaxFee)$"
+        ),
+        TransactionException.PRIORITY_OVERFLOW: (
+            r"rlp: input string too long for \*uint256.Int, "
+            r"decoding into \(types\.frameTransactionRLP\)\.Fees\.TipCap$"
+        ),
+        BlockException.RLP_STRUCTURES_ENCODING: (
+            r"rlp: expected input string or byte for \*uint256.Int, "
+            r"decoding into \(types\.frameTransactionRLP\)\.ChainID$"
         ),
         BlockException.INCORRECT_BLOB_GAS_USED: (
             r"blobGasUsed by execution: \d+, in header: \d+"
@@ -167,7 +213,7 @@ class ErigonEvm(EthereumCLI):
     default_binary = Path("evm")
     # Cheap pre-filter shared with go-ethereum; the binary probe in
     # `detect_binary` is what actually confirms Erigon.
-    detect_binary_pattern = re.compile(r"^evm(\.exe)? version\b")
+    detect_binary_pattern = re.compile(r"^evm(\.exe)?\b")
     # Erigon-only subcommand, used as the disambiguating fingerprint.
     erigon_marker = "enginextest"
     cached_version: Optional[str] = None
@@ -219,8 +265,6 @@ class ErigonEvm(EthereumCLI):
                 stderr=subprocess.PIPE,
                 text=True,
             )
-        except subprocess.CalledProcessError as e:
-            raise Exception("Command failed with non-zero status.") from e
         except Exception as e:
             raise Exception("Unexpected exception calling evm tool.") from e
 

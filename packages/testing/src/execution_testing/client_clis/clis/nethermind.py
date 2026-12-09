@@ -29,9 +29,10 @@ class Nethtest(EthereumCLI):
     """Nethermind `nethtest` binary base class."""
 
     default_binary = Path("nethtest")
-    # new pattern allows e.g. '1.2.3', in the past that was denied
+    # The tool's name, as in `Nethermind nethtest 1.2.3+abc`, or the bare
+    # version that older builds print.
     detect_binary_pattern = re.compile(
-        r"^\d+\.\d+\.\d+(-[a-zA-Z0-9]+)?(\+[a-f0-9]{40})?$"
+        r"\bnethtest\b|^\d+\.\d+\.\d+(-[a-zA-Z0-9]+)?(\+[a-f0-9]{40})?$"
     )
     version_flag: str = "--version"
     cached_version: Optional[str] = None
@@ -56,8 +57,6 @@ class Nethtest(EthereumCLI):
                 stderr=subprocess.PIPE,
                 text=True,
             )
-        except subprocess.CalledProcessError as e:
-            raise Exception("Command failed with non-zero status.") from e
         except Exception as e:
             raise Exception("Unexpected exception calling evm tool.") from e
 
@@ -383,6 +382,10 @@ class NethermindExceptionMapper(ExceptionMapper):
             "HeaderBlobGasMismatch: "
             "Blob gas in header does not match calculated"
         ),
+        BlockException.INVALID_GAS_USED: (
+            "HeaderGasUsedMismatch: "
+            "Gas used in header does not match calculated"
+        ),
         BlockException.INVALID_REQUESTS: (
             "InvalidRequestsHash: Requests hash mismatch in block"
         ),
@@ -427,9 +430,12 @@ class NethermindExceptionMapper(ExceptionMapper):
     }
     mapping_regex = {
         # In-range r that is not an x-coordinate on the curve leaves the
-        # transaction without a recovered sender.
+        # transaction without a recovered sender. Nethermind decodes a legacy
+        # v as a 64-bit integer, so a v past that fails RLP decoding.
         TransactionException.INVALID_SIGNATURE_VRS: (
             r"failed with error sender not specified"
+            r"|Transaction \d+ is not valid: "
+            r"Unexpected length of integer value"
         ),
         TransactionException.INSUFFICIENT_ACCOUNT_FUNDS: (
             r"insufficient sender balance|"
@@ -439,6 +445,7 @@ class NethermindExceptionMapper(ExceptionMapper):
         ),
         TransactionException.INSUFFICIENT_MAX_FEE_PER_GAS: (
             r"max fee per gas less than block base fee"
+            r"|max fee less than required max fee"
         ),
         TransactionException.INSUFFICIENT_MAX_FEE_PER_BLOB_GAS: (
             r"max fee per blob gas less than block blob gas fee"
@@ -448,8 +455,84 @@ class NethermindExceptionMapper(ExceptionMapper):
         TransactionException.INVALID_CHAINID: (
             r"InvalidTxChainId|Signature is invalid."
         ),
+        # `Transaction \d+ is not valid: <cause>` is the wrapper the client
+        # puts around any payload transaction that fails to RLP-decode, so
+        # this entry alone cannot tell one decode failure from another. It is
+        # kept broad because the mapper is additive: a fixture passes when its
+        # expected exception is among those matched, and the entries below
+        # supply the discriminating labels for the causes that have one.
         TransactionException.TYPE_3_TX_WITH_FULL_BLOBS: (
             r"Transaction \d+ is not valid"
+        ),
+        # Frame transaction static constraints: frame count, mode, flags,
+        # value placement, atomic batch, expiry verifier, signature entry
+        # structure, nonce and blob fields.
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
+            r"frame transaction must contain between 1 and 64 frames"
+            r"|frame transaction sender must be set"
+            r"|frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF"
+            r"|POST_TX frames must form a trailing suffix of the frame list"
+            r"|POST_TX frames are not enabled"
+            r"|frame flags must not use reserved bits"
+            r"|frame value is only allowed in SENDER mode"
+            r"|frames allowed to approve execution must target the sender"
+            r"|the last frame must not have the atomic batch flag set"
+            r"|the atomic batch flag must not be set on a VERIFY frame"
+            r"|the atomic batch flag must not be set on a POST_TX frame"
+            r"|an atomic batch frame must not be followed by a VERIFY frame"
+            r"|an atomic batch frame must not be followed by a POST_TX frame"
+            r"|frames belonging to an atomic batch must not carry approval"
+            r" scope"
+            r"|total frame gas must not exceed 2\^64 - 1"
+            r"|expiry verifier frame must have zero flags, zero value, and"
+            r" 8-byte data"
+            r"|at most one expiry verifier frame is allowed"
+            r"|PROOF frames must precede every other frame"
+            r"|PROOF frames must have a zero state gas limit"
+            r"|PROOF frame data must start with a 64-byte claim"
+            r"|PROOF frame key must not be zero"
+            r"|a committed PROOF frame must name an explicit msg"
+            r"|unknown signature scheme"
+            r"|ARBITRARY signatures must not name a signer"
+            r"|signature msg must be empty or a 32-byte digest"
+            r"|explicit signature msg must not be the zero digest"
+            r"|max fee per blob gas must be 0 when there are no blob hashes"
+            r"|keyed nonces are not enabled"
+            r"|legacy nonce is not allowed"
+            r"|malformed nonce key set"
+            r"|at most 16 recent root references are allowed"
+            r"|frame transaction SECP256K1 signer does not match the"
+            r" recovered address"
+            r"|frame transaction P256 signer does not match the public key"
+            # Decode-time rejections of a frame field too wide or too long
+            # for its type, which the fixtures also file as format failures.
+            # Generic decoder wordings carrying no frame context, so they
+            # widen the label rather than pinpoint it.
+            r"|Expected a sequence prefix to be in the range of <192, 255>"
+            r"|Unexpected length of integer value"
+            r"|Unexpected RLP prefix"
+            r"|Collection count"
+            r"|An RLP limit exceeded"
+        ),
+        # A well-formed, correctly signed transaction that frame execution
+        # then invalidates. Never a bare "frame": that would also catch the
+        # format wordings above.
+        TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
+            r"VERIFY frame reverted"
+            r"|PROOF frame claim does not hold"
+            r"|validation prefix frame reverted"
+            r"|SENDER frame before execution approval"
+            r"|never set a payer"
+        ),
+        # A fee field wider than 32 bytes trips the decoder length guard,
+        # which names neither the field nor the transaction type, so both fee
+        # labels take the same pattern. The second wording is the same guard
+        # with the client trace logging enabled.
+        TransactionException.GASPRICE_OVERFLOW: (
+            r"Collection count|An RLP limit exceeded"
+        ),
+        TransactionException.PRIORITY_OVERFLOW: (
+            r"Collection count|An RLP limit exceeded"
         ),
         TransactionException.TYPE_3_TX_MAX_BLOB_GAS_ALLOWANCE_EXCEEDED: (
             r"BlockBlobGasExceeded: A block cannot have more than "
@@ -459,8 +542,17 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"BlobTxGasLimitExceeded: Transaction's totalDataGas=\d+ "
             r"exceeded MaxBlobGas per transaction=\d+"
         ),
+        # A frame transaction reports the per-transaction gas cap against its
+        # own reservation rather than through the shared prefix.
         TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM: (
-            r"TxGasLimitCapExceeded:"
+            r"TxGasLimitCapExceeded:|exceeds the transaction gas cap of"
+        ),
+        # Reached only when gas limit * price (+ value) overflows, never on a
+        # plain balance shortfall. The client composes this onto its
+        # insufficient-funds wording, so both labels match and the fixture
+        # picks the one it named.
+        TransactionException.GASLIMIT_PRICE_PRODUCT_OVERFLOW: (
+            r"required balance exceeds 256 bits"
         ),
         BlockException.INCORRECT_EXCESS_BLOB_GAS: (
             r"HeaderExcessBlobGasMismatch: Excess blob gas in header "
@@ -487,6 +579,9 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"InvalidBlockLevelAccessListHash:"
             r"|InvalidBlockLevelAccessList:"
             r"|BlockLevelAccessListIndexOutOfRange:"
+            # The BAL decoder refuses a slot listed in both storage reads
+            # and storage changes.
+            r"|Invalid storage read, already in storage changes"
             r"|could not be parsed as a block: "
             r"Error decoding block access list:"
             r"|Error decoding block access list:"

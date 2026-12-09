@@ -75,10 +75,41 @@ class InvalidJumpDestError(ExceptionalHalt):
     following criteria.
 
       * The jump destination is less than the length of the code.
-      * The jump destination should have the `JUMPDEST` opcode (0x5B).
+      * The jump destination should have the `JUMPDEST` opcode (0x5B), or
+        the `CALLDEST` opcode (0xBB, EIP-7979).
       * The jump destination shouldn't be part of the data corresponding to
         `PUSH-N` opcodes.
+
+    Also raised by `CALLSUB` (EIP-7979) when its destination is not a
+    `CALLDEST` meeting the same criteria.
     """
+
+
+class InvalidValidatedCode(ExceptionalHalt):
+    """
+    Raised at `CREATE` when code beginning with the `MAGIC` bytes fails
+    validation (EIP-8337).
+    """
+
+    pass
+
+
+class ReturnStackOverflowError(ExceptionalHalt):
+    """
+    Raised when `CALLSUB` would push a return address onto a return stack
+    that already holds `RETURN_STACK_LIMIT` (1024) items (EIP-7979).
+    """
+
+    pass
+
+
+class ReturnStackUnderflowError(ExceptionalHalt):
+    """
+    Raised when `RETURNSUB` is executed with an empty return stack
+    (EIP-7979).
+    """
+
+    pass
 
 
 class StackDepthLimitError(ExceptionalHalt):
@@ -134,6 +165,25 @@ class AddressCollision(ExceptionalHalt):
 class KZGProofError(ExceptionalHalt):
     """
     Raised when the point evaluation precompile can't verify a proof.
+    """
+
+    pass
+
+
+class CallToProtocolVerifier(ExceptionalHalt):
+    """
+    Raised when a message call targets a protocol verifier, a claim-only
+    address that is valid only as the verifier of a proof frame.
+    """
+
+    pass
+
+
+class InvalidInPureContext(ExceptionalHalt):
+    """
+    Raised when a proof frame's verifier, running in the pure context,
+    executes an instruction the pure context does not admit, or calls an
+    account other than an active precompile.
     """
 
     pass

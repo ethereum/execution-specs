@@ -1,6 +1,6 @@
 # Dependency Management and Packaging
 
-EELS uses [`uv`](https://docs.astral.sh/uv/) to manage and pin its dependencies, and a minimum `uv>=0.7.0` is required.
+EELS uses [`uv`](https://docs.astral.sh/uv/) to manage and pin its dependencies, and a minimum `uv>=0.13.4` is required. Older versions trust a root CA with a compromised intermediate ([GHSA-hq85-5cpj-mr62](https://github.com/astral-sh/uv/security/advisories/GHSA-hq85-5cpj-mr62)). Run `uv self update` to upgrade a standalone install, or upgrade `uv` with the package manager you installed it with.
 
 ## Workspace Layout
 
@@ -60,7 +60,7 @@ Development dependencies are grouped into `[dependency-groups]`, one group per c
 
 Groups defined by the specs package:
 
-- `test`, `lint`, `actionlint`, `doc`, `mkdocs`.
+- `test`, `lint`, `actionlint`, `doc` (spec reference via `docc`), `docs` (documentation site via Zensical).
 - `dev` includes all of the above.
 - `optimized` pulls in the `optimized` extra for the sync tool. It is not part of `dev` because `ethash` has no CPython 3.14 wheels and would require a C toolchain to install; enable it with `uv sync --group optimized` when needed.
 

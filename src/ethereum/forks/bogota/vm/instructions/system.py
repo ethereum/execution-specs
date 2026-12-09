@@ -35,24 +35,37 @@ from ...utils.address import (
     to_address_masked,
 )
 from ...vm.eoa_delegation import calculate_delegation_cost
-from .. import CALL_SUCCESS, Evm, emit_transfer_log, incorporate_child
-from ..exceptions import OutOfGasError, Revert, WriteInStaticContext
+from .. import (
+    CALL_SUCCESS,
+    Evm,
+    emit_transfer_log,
+    incorporate_child,
+    is_pure_context,
+)
+from ..exceptions import (
+    InvalidInPureContext,
+    OutOfGasError,
+    Revert,
+    WriteInStaticContext,
+)
 from ..gas import (
     GasCosts,
     GasMeter,
     StateGasCosts,
+    StateGasReservoir,
     calculate_gas_extend_memory,
     calculate_message_call_gas,
     charge_gas,
     charge_state_gas,
     check_gas,
-    credit_state_gas_refund,
     drain_state_gas_reservoir,
     init_code_cost,
+    refund_state_gas,
     restore_child_gas,
     withhold_create_gas,
 )
 from ..memory import memory_read_bytes, memory_write
+from ..precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
 from ..stack import pop, push
 
 
@@ -75,7 +88,7 @@ def generic_create(
     # These imports cause a circular import error
     # if they're not moved inside this method
     from ...vm.interpreter import STACK_DEPTH_LIMIT, process_create
-    from ...vm.runtime import get_valid_jump_destinations
+    from ...vm.runtime import get_valid_destinations
 
     tx_state = evm.tx_env.state
 
@@ -120,15 +133,28 @@ def generic_create(
         push(evm.stack, U256(0))
         return
 
-    # The whole state gas reservoir rides along (no 63/64 rule for
-    # state gas) and is restored when the child returns.
-    create_message_state_gas_reservoir = drain_state_gas_reservoir(
-        evm.gas_meter
-    )
+    # In the reservoir model the whole reservoir rides along (no 63/64
+    # rule for state gas) and is restored when the child returns. A
+    # frame transaction's state gas pool is frame-scoped on the frame
+    # context, so there is nothing to hand down: the child's meter
+    # carries no reservoir either.
+    if evm.gas_meter.reservoir is None:
+        child_reservoir = None
+    else:
+        create_message_state_gas_reservoir = drain_state_gas_reservoir(
+            evm.gas_meter
+        )
+        child_reservoir = StateGasReservoir(
+            state_gas_left=create_message_state_gas_reservoir,
+            state_gas_baseline=create_message_state_gas_reservoir,
+        )
 
     increment_nonce(tx_state, sender_address)
 
     # DISPATCH
+    valid_jump_destinations, valid_call_destinations = get_valid_destinations(
+        init_code
+    )
 
     child_evm = Evm(
         # Context
@@ -147,15 +173,16 @@ def generic_create(
         # Code
         code_address=None,
         code=init_code,
-        valid_jump_destinations=get_valid_jump_destinations(init_code),
+        valid_jump_destinations=valid_jump_destinations,
+        valid_call_destinations=valid_call_destinations,
         # Machine State
         gas_meter=GasMeter(
             gas_left=create_message_gas,
-            state_gas_left=create_message_state_gas_reservoir,
-            state_gas_baseline=create_message_state_gas_reservoir,
+            reservoir=child_reservoir,
         ),
         pc=Uint(0),
         stack=[],
+        return_stack=[],
         memory=bytearray(),
         return_data=b"",
         # Accrued Effects
@@ -173,11 +200,12 @@ def generic_create(
     # OUTCOME
     # The child settled its own gas; absorb it and resolve the
     # account-creation charge by the state's fate: it refills when a
-    # charged creation failed.
+    # charged creation died with the failed child — to the meter's
+    # reservoir, or to the executing frame that paid it.
     incorporate_child(evm, child_evm)
     if child_evm.error:
         if new_account_charged:
-            credit_state_gas_refund(evm.gas_meter, StateGasCosts.NEW_ACCOUNT)
+            refund_state_gas(evm, StateGasCosts.NEW_ACCOUNT)
         evm.return_data = child_evm.output
         push(evm.stack, U256(0))
     else:
@@ -212,6 +240,7 @@ def create(evm: Evm) -> None:
         evm.memory, [(memory_start_position, memory_size)]
     )
     init_code_gas = init_code_cost(Uint(memory_size))
+
     charge_gas(
         evm,
         GasCosts.CREATE_ACCESS + extend_memory.cost + init_code_gas,
@@ -345,7 +374,6 @@ class GenericCall:
     """
 
     gas: ExecutionGas
-    state_gas_reservoir: StateGas
     value: U256
     caller: Address
     to: Address
@@ -371,32 +399,53 @@ def generic_call(evm: Evm, params: GenericCall) -> None:
     Run the child-frame lifecycle for the `CALL*` family of opcodes.
 
     The opcode has already priced the call and withheld the child's
-    grant; this function only runs the lifecycle: preflight checks
-    that abort without spawning, the child frame itself, and the
-    resolution of its outcome back into the calling frame.
+    execution gas grant; this function only runs the lifecycle:
+    preflight checks that abort without spawning, the state dimension's
+    hand-down, the child frame itself, and the resolution of its
+    outcome back into the calling frame.
     """
     from ...vm.interpreter import STACK_DEPTH_LIMIT, process_call
-    from ...vm.runtime import get_valid_jump_destinations
+    from ...vm.runtime import get_valid_destinations
 
     evm.return_data = b""
 
     # PREFLIGHT
-    # Abort without spawning the child: both grants return untouched
-    # and any account-creation charge refills.
+    # Abort without spawning the child: the execution gas grant returns
+    # untouched and any account-creation charge refills — to the
+    # meter's reservoir, or to the executing frame that just paid it.
     if evm.depth + Uint(1) > STACK_DEPTH_LIMIT or params.insufficient_balance:
-        restore_child_gas(
-            evm.gas_meter, params.gas, params.state_gas_reservoir
-        )
+        restore_child_gas(evm.gas_meter, params.gas)
         if params.new_account_charged:
-            credit_state_gas_refund(evm.gas_meter, StateGasCosts.NEW_ACCOUNT)
+            refund_state_gas(evm, StateGasCosts.NEW_ACCOUNT)
         push(evm.stack, U256(0))
         return
+
+    # CHILD GRANT (STATE DIMENSION)
+    # In the reservoir model the whole reservoir rides along (no 63/64
+    # rule for state gas) and is restored when the child returns. A
+    # frame transaction's state gas pool is frame-scoped on the frame
+    # context, so there is nothing to hand down: the child's meter
+    # carries no reservoir either.
+    if evm.gas_meter.reservoir is None:
+        child_reservoir = None
+    else:
+        call_state_gas_reservoir = drain_state_gas_reservoir(evm.gas_meter)
+        child_reservoir = StateGasReservoir(
+            state_gas_left=call_state_gas_reservoir,
+            state_gas_baseline=call_state_gas_reservoir,
+        )
 
     # DISPATCH
     call_data = memory_read_bytes(
         evm.memory,
         params.memory_input_start_position,
         params.memory_input_size,
+    )
+
+    from ...vm.validation import code_entry_point
+
+    valid_jump_destinations, valid_call_destinations = get_valid_destinations(
+        params.code
     )
 
     child_evm = Evm(
@@ -416,15 +465,16 @@ def generic_call(evm: Evm, params: GenericCall) -> None:
         # Code
         code_address=params.code_address,
         code=params.code,
-        valid_jump_destinations=get_valid_jump_destinations(params.code),
+        valid_jump_destinations=valid_jump_destinations,
+        valid_call_destinations=valid_call_destinations,
         # Machine State
         gas_meter=GasMeter(
             gas_left=params.gas,
-            state_gas_left=params.state_gas_reservoir,
-            state_gas_baseline=params.state_gas_reservoir,
+            reservoir=child_reservoir,
         ),
-        pc=Uint(0),
+        pc=code_entry_point(params.code),
         stack=[],
+        return_stack=[],
         memory=bytearray(),
         return_data=b"",
         # Accrued Effects
@@ -442,12 +492,13 @@ def generic_call(evm: Evm, params: GenericCall) -> None:
 
     # OUTCOME
     # The child settled its own gas; absorb it and resolve the
-    # account-creation charge by the state's fate.
+    # account-creation charge by the state's fate: it refills when a
+    # charged creation died with the failed child.
     incorporate_child(evm, child_evm)
     evm.return_data = child_evm.output
     if child_evm.error:
         if params.new_account_charged:
-            credit_state_gas_refund(evm.gas_meter, StateGasCosts.NEW_ACCOUNT)
+            refund_state_gas(evm, StateGasCosts.NEW_ACCOUNT)
         push(evm.stack, U256(0))
     else:
         push(evm.stack, CALL_SUCCESS)
@@ -546,8 +597,8 @@ def call(evm: Evm) -> None:
 
     # CHILD GRANT
     # Computed after every charge above, so any state-gas spill has
-    # already thinned `gas_left`. The whole reservoir rides along (no
-    # 63/64 rule for state gas).
+    # already thinned `gas_left`. The state dimension is handed down
+    # in `generic_call`.
     message_call_gas = calculate_message_call_gas(
         value,
         gas,
@@ -556,18 +607,15 @@ def call(evm: Evm) -> None:
         extra_gas=GasCosts.ZERO,
     )
     charge_gas(evm, message_call_gas.cost)
-    call_state_gas_reservoir = drain_state_gas_reservoir(evm.gas_meter)
 
     # OPERATION
     evm.memory += b"\x00" * extend_memory.expand_by
-
     sender_balance = get_account(tx_state, evm.current_target).balance
 
     generic_call(
         evm,
         GenericCall(
             gas=message_call_gas.sub_call,
-            state_gas_reservoir=call_state_gas_reservoir,
             value=value,
             caller=evm.current_target,
             to=to,
@@ -661,8 +709,8 @@ def callcode(evm: Evm) -> None:
 
     # CHILD GRANT
     # Charge the call's cost and withhold the child's execution gas
-    # share in one step. The whole reservoir rides along (no 63/64
-    # rule for state gas).
+    # share in one step. The state dimension is handed down in
+    # `generic_call`.
     message_call_gas = calculate_message_call_gas(
         value,
         gas,
@@ -671,18 +719,15 @@ def callcode(evm: Evm) -> None:
         extra_gas,
     )
     charge_gas(evm, message_call_gas.cost + extend_memory.cost)
-    call_state_gas_reservoir = drain_state_gas_reservoir(evm.gas_meter)
 
     # OPERATION
     evm.memory += b"\x00" * extend_memory.expand_by
-
     sender_balance = get_account(tx_state, evm.current_target).balance
 
     generic_call(
         evm,
         GenericCall(
             gas=message_call_gas.sub_call,
-            state_gas_reservoir=call_state_gas_reservoir,
             value=value,
             caller=evm.current_target,
             to=to,
@@ -842,8 +887,8 @@ def delegatecall(evm: Evm) -> None:
 
     # CHILD GRANT
     # Charge the call's cost and withhold the child's execution gas
-    # share in one step. The whole reservoir rides along (no 63/64
-    # rule for state gas).
+    # share in one step. The state dimension is handed down in
+    # `generic_call`.
     message_call_gas = calculate_message_call_gas(
         U256(0),
         gas,
@@ -852,16 +897,13 @@ def delegatecall(evm: Evm) -> None:
         extra_gas,
     )
     charge_gas(evm, message_call_gas.cost + extend_memory.cost)
-    call_state_gas_reservoir = drain_state_gas_reservoir(evm.gas_meter)
 
     # OPERATION
     evm.memory += b"\x00" * extend_memory.expand_by
-
     generic_call(
         evm,
         GenericCall(
             gas=message_call_gas.sub_call,
-            state_gas_reservoir=call_state_gas_reservoir,
             value=evm.value,
             caller=evm.caller,
             to=evm.current_target,
@@ -898,6 +940,10 @@ def staticcall(evm: Evm) -> None:
     memory_input_size = pop(evm.stack)
     memory_output_start_position = pop(evm.stack)
     memory_output_size = pop(evm.stack)
+
+    # A verifier in the pure context may call nothing but a precompile.
+    if to not in PRE_COMPILED_CONTRACTS and is_pure_context(evm.tx_env):
+        raise InvalidInPureContext("call to a non-precompile")
 
     # GAS (STATE-INDEPENDENT)
     # Price what is computable without touching state, and check it is
@@ -945,8 +991,8 @@ def staticcall(evm: Evm) -> None:
 
     # CHILD GRANT
     # Charge the call's cost and withhold the child's execution gas
-    # share in one step. The whole reservoir rides along (no 63/64
-    # rule for state gas).
+    # share in one step. The state dimension is handed down in
+    # `generic_call`.
     message_call_gas = calculate_message_call_gas(
         U256(0),
         gas,
@@ -955,16 +1001,13 @@ def staticcall(evm: Evm) -> None:
         extra_gas,
     )
     charge_gas(evm, message_call_gas.cost + extend_memory.cost)
-    call_state_gas_reservoir = drain_state_gas_reservoir(evm.gas_meter)
 
     # OPERATION
     evm.memory += b"\x00" * extend_memory.expand_by
-
     generic_call(
         evm,
         GenericCall(
             gas=message_call_gas.sub_call,
-            state_gas_reservoir=call_state_gas_reservoir,
             value=U256(0),
             caller=evm.current_target,
             to=to,

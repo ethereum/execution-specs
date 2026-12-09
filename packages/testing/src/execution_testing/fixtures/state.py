@@ -25,6 +25,7 @@ from .base import BaseFixture
 from .common import (
     FixtureAuthorizationTuple,
     FixtureBlobSchedule,
+    FixtureFrame,
     FixtureTransactionReceipt,
 )
 
@@ -47,17 +48,19 @@ class FixtureTransaction(TransactionFixtureConverter):
     model_config = CamelModel.model_config | {"extra": "ignore"}
 
     chain_id: ZeroPaddedHexNumber | None = None
+    nonce_keys: List[ZeroPaddedHexNumber] | None = None
     nonce: ZeroPaddedHexNumber
     gas_price: ZeroPaddedHexNumber | None = None
     max_priority_fee_per_gas: ZeroPaddedHexNumber | None = None
     max_fee_per_gas: ZeroPaddedHexNumber | None = None
+    max_fee: ZeroPaddedHexNumber | None = None
     gas_limit: List[ZeroPaddedHexNumber]
     to: Address | None = None
     value: List[ZeroPaddedHexNumber]
     data: List[Bytes]
     access_lists: List[List[AccessList] | None] | None = None
     authorization_list: List[FixtureAuthorizationTuple] | None = None
-    initcodes: List[Bytes] | None = None
+    frames: List[FixtureFrame] | None = None
     max_fee_per_blob_gas: ZeroPaddedHexNumber | None = None
     blob_versioned_hashes: Sequence[Hash] | None = None
     sender: Address | None = None

@@ -1,6 +1,22 @@
 """Common definitions and types."""
 
-from .account_types import EOA, Alloc, AllocGroupHash
+from .account_types import (
+    EOA,
+    Account,
+    Alloc,
+    AllocGroupHash,
+    LeanSphincsKey,
+    P256Signer,
+)
+from .balance_expectations import (
+    BalanceExpression,
+    BlobFee,
+    BlockReward,
+    EmptyPostStateContext,
+    GasFee,
+    PostStateContext,
+    Tip,
+)
 from .blob_types import Blob
 from .block_access_list import (
     BalAccountAbsentValues,
@@ -32,8 +48,19 @@ from .helpers import (
     contract_address_from_hash,
     eoa_from_hash,
 )
+from .p256 import P256Signature, p256_sign
 from .phase_manager import TestPhase, TestPhaseManager
-from .receipt_types import TransactionLog, TransactionReceipt
+from .receipt_types import (
+    FrameReceipt,
+    LogMismatchError,
+    TransactionLog,
+    TransactionReceipt,
+    TransactionReceiptIncompleteError,
+    TransactionReceiptMismatchError,
+    verify_frame_transaction_receipt,
+    verify_log,
+    verify_transaction_receipt,
+)
 from .system_contract_interactions import (
     SystemContractInteractionBase,
     SystemContractInteractionContract,
@@ -43,7 +70,15 @@ from .system_contract_interactions import (
     relay_contract_code,
 )
 from .transaction_types import (
+    DEFAULT_FRAME_GAS_LIMIT,
+    DEFAULT_FRAME_STATE_GAS_LIMIT,
     AuthorizationTuple,
+    Frame,
+    FrameFlag,
+    FrameMode,
+    FrameOutcome,
+    FrameSettlement,
+    FrameStatus,
     NetworkWrappedTransaction,
     Transaction,
     TransactionDefaults,
@@ -55,9 +90,11 @@ from .utils import Removable, keccak256
 __all__ = (
     "DETERMINISTIC_FACTORY_BYTECODE",
     "DETERMINISTIC_FACTORY_ADDRESS",
+    "Account",
     "Alloc",
     "AllocGroupHash",
     "AuthorizationTuple",
+    "BalanceExpression",
     "BalAccountAbsentValues",
     "BalAccountChange",
     "BalAccountExpectation",
@@ -67,15 +104,32 @@ __all__ = (
     "BalStorageChange",
     "BalStorageSlot",
     "Blob",
+    "BlobFee",
     "BlockAccessList",
     "BlockAccessListExpectation",
     "ChainConfig",
     "ChainConfigDefaults",
+    "DEFAULT_FRAME_GAS_LIMIT",
+    "DEFAULT_FRAME_STATE_GAS_LIMIT",
     "Environment",
     "EnvironmentDefaults",
+    "EmptyPostStateContext",
     "EOA",
+    "LeanSphincsKey",
+    "P256Signer",
     "fee_increment_blocks",
+    "GasFee",
+    "Frame",
+    "FrameFlag",
+    "FrameMode",
+    "FrameOutcome",
+    "FrameSettlement",
+    "FrameReceipt",
+    "FrameStatus",
+    "LogMismatchError",
     "NetworkWrappedTransaction",
+    "P256Signature",
+    "PostStateContext",
     "Removable",
     "SystemContractInteractionBase",
     "SystemContractInteractionContract",
@@ -84,10 +138,14 @@ __all__ = (
     "TestParameterGroup",
     "TestPhase",
     "TestPhaseManager",
+    "Tip",
+    "BlockReward",
     "Transaction",
     "TransactionDefaults",
     "TransactionLog",
     "TransactionReceipt",
+    "TransactionReceiptIncompleteError",
+    "TransactionReceiptMismatchError",
     "TransactionTestMetadata",
     "TransactionType",
     "Withdrawal",
@@ -99,5 +157,9 @@ __all__ = (
     "contract_address_from_hash",
     "eoa_from_hash",
     "keccak256",
+    "p256_sign",
     "relay_contract_code",
+    "verify_frame_transaction_receipt",
+    "verify_log",
+    "verify_transaction_receipt",
 )

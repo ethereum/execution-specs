@@ -133,19 +133,6 @@ fixtures/
         └── benchmark/compute/...
 ```
 
-When filling with `--fixed-opcode-count`, the opcode count replaces the
-gas limit in the subdirectory name (`for_{fork}_at_opcount_{N}K`, where
-`{N}` is in thousands and may include decimals):
-
-```text
-fixtures/
-└── blockchain_tests/
-    ├── for_osaka_at_opcount_10K/     # 10K opcodes
-    │   └── benchmark/compute/...
-    └── for_osaka_at_opcount_20K/     # 20K opcodes
-        └── benchmark/compute/...
-```
-
 ## Pinning Guidance
 
 Mapped to a typical client CI setup:
@@ -157,6 +144,8 @@ Mapped to a typical client CI setup:
 - **Non-blocking gate (next fork)**: Use the current `<feat>-devnet@vX.Y.Z` release for the
   upcoming fork's active devnet (e.g. `bal-devnet@vX.Y.Z`). Treat it as advisory, since devnet
   coverage changes rapidly and should not block merges.
+
+Gates that run through Hive pin the same releases as [simulator image tags](#hive-simulator-images).
 
 !!! note "Devnet vs. tests overlap"
     Devnet releases are filled for all forks/tests, so they overlap with the `tests` release.
@@ -180,5 +169,22 @@ Raw tarballs can also be fetched directly with the GitHub CLI:
 ```bash
 gh release download tests-bal-devnet@v7.0.0 --repo ethereum/execution-specs --pattern '*.tar.gz'
 ```
+
+## Hive Simulator Images
+
+Mainnet and devnet releases are also published as ready-to-run images for the EELS Hive
+simulators, selected with `--sim.buildarg tag=<tag>`:
+
+| Release | Image tag | Changes |
+| --- | --- | --- |
+| `tests@v21.0.1` | `v21.0.1` | never: release tags are immutable |
+| `tests-glamsterdam-devnet@v8.1.4` | `glamsterdam-devnet-v8.1.4` | never |
+| highest `tests@` release | `latest` | with new releases and framework fixes |
+| highest release of `devnets/glamsterdam/8` | `glamsterdam-devnet-8` | with new devnet-8 releases and framework fixes |
+| nightly fill of the default branch | `nightly` | after each successful fill |
+
+Pin a release tag for a reproducible gate. Follow `latest` or a devnet channel to also pick up
+framework fixes, such as client exception mappings, between releases. See
+[Simulator Images](./hive/images/index.md).
 
 To create a release, see [Releasing Test Fixtures](../dev/releasing_tests.md).

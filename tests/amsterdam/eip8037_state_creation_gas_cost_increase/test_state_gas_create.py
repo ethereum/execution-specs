@@ -8,6 +8,8 @@ Tests for [EIP-8037: State Creation Gas Cost Increase]
 (https://eips.ethereum.org/EIPS/eip-8037).
 """
 
+from typing import List
+
 import pytest
 from execution_testing import (
     Account,
@@ -16,6 +18,7 @@ from execution_testing import (
     BlockchainTestFiller,
     Bytecode,
     Fork,
+    GasFee,
     Header,
     Initcode,
     Op,
@@ -218,7 +221,7 @@ def test_create_child_spill_not_double_charged(
     gas_limit = (
         fork.transaction_intrinsic_cost_calculator()()
         + factory_code.gas_cost(fork)
-        + child_gas * 64 // 63
+        + fork.min_gas_for_call_forward(child_gas)
     )
     if not enough_gas:
         gas_limit -= 1
@@ -818,17 +821,29 @@ def test_create_tx_intrinsic_gas_boundary(
     gas_limit = intrinsic_cost(
         contract_creation=True,
     )
+    standard_cost = intrinsic_cost(
+        contract_creation=True,
+        return_cost_deducted_prior_execution=True,
+    )
+    floor_cost = fork.transaction_data_floor_cost_calculator()(
+        data=b"", contract_creation=True
+    )
+    assert floor_cost == standard_cost
+
+    error: List[TransactionException] | None = None
+    if gas_delta < 0:
+        # The spec checks max(standard cost, floor), so either is valid.
+        error = [
+            TransactionException.INTRINSIC_GAS_TOO_LOW,
+            TransactionException.INTRINSIC_GAS_BELOW_FLOOR_GAS_COST,
+        ]
 
     sender = pre.fund_eoa()
     tx = Transaction(
         to=None,
         gas_limit=gas_limit + gas_delta,
         sender=sender,
-        error=(
-            TransactionException.INTRINSIC_GAS_TOO_LOW
-            if gas_delta < 0
-            else None
-        ),
+        error=error,
     )
 
     post = {
@@ -840,10 +855,14 @@ def test_create_tx_intrinsic_gas_boundary(
 @pytest.mark.inclusion_test
 @pytest.mark.exception_test
 @pytest.mark.parametrize(
-    "initcode",
+    "initcode,missed_threshold",
     [
-        pytest.param(Bytecode(), id="empty_initcode"),
-        pytest.param(Op.RETURN(0, 0), id="return_initcode"),
+        pytest.param(
+            Bytecode(),
+            "standard_cost_and_calldata_floor",
+            id="empty_initcode",
+        ),
+        pytest.param(Op.RETURN(0, 0), "calldata_floor", id="return_initcode"),
     ],
 )
 @pytest.mark.valid_from("EIP8037")
@@ -852,35 +871,51 @@ def test_create_tx_below_total_intrinsic(
     pre: Alloc,
     fork: Fork,
     initcode: Bytecode,
+    missed_threshold: str,
 ) -> None:
     """
     Reject a creation tx one gas below the (now execution-only) intrinsic.
 
     Under EIP-2780 the created account's ``NEW_ACCOUNT`` cost moved out
-    of the transaction intrinsic and into the top frame, so the creation
-    intrinsic is entirely execution:
-    ``fork.transaction_intrinsic_cost_calculator()(contract_creation=True,
-    calldata=initcode)``. Pinning ``gas_limit`` at ``intrinsic - 1`` must
-    be rejected as intrinsic-gas-too-low, mirroring the set_code case in
-    ``test_set_code_tx_below_total_intrinsic``.
-
-    This now overlaps ``test_create_tx_intrinsic_gas_boundary``
-    (``gas_delta=-1``), but additionally sweeps the initcode so the
-    per-word init-code cost folded into the execution intrinsic is
-    exercised.
+    of the transaction intrinsic and into the top frame. Empty initcode
+    ties the standard cost and the calldata floor, so the gas limit misses
+    both; any initcode raises the floor above the standard cost, so it
+    misses only the floor.
     """
-    intrinsic = fork.transaction_intrinsic_cost_calculator()(
+    intrinsic_cost_calculator = fork.transaction_intrinsic_cost_calculator()
+    gas_limit = (
+        intrinsic_cost_calculator(contract_creation=True, calldata=initcode)
+        - 1
+    )
+    standard_cost = intrinsic_cost_calculator(
         contract_creation=True,
         calldata=initcode,
+        return_cost_deducted_prior_execution=True,
     )
+    floor_cost = fork.transaction_data_floor_cost_calculator()(
+        data=initcode, contract_creation=True
+    )
+    error: List[TransactionException] | TransactionException
+    if missed_threshold == "standard_cost_and_calldata_floor":
+        assert floor_cost == standard_cost
+        # The spec checks max(standard cost, floor), so either is valid.
+        error = [
+            TransactionException.INTRINSIC_GAS_TOO_LOW,
+            TransactionException.INTRINSIC_GAS_BELOW_FLOOR_GAS_COST,
+        ]
+    elif missed_threshold == "calldata_floor":
+        assert floor_cost > standard_cost
+        error = TransactionException.INTRINSIC_GAS_BELOW_FLOOR_GAS_COST
+    else:
+        raise ValueError(f"Unknown threshold: {missed_threshold}")
 
     sender = pre.fund_eoa()
     tx = Transaction(
         to=None,
         data=initcode,
-        gas_limit=intrinsic - 1,
+        gas_limit=gas_limit,
         sender=sender,
-        error=TransactionException.INTRINSIC_GAS_TOO_LOW,
+        error=error,
     )
 
     post = {
@@ -943,7 +978,7 @@ def test_code_deposit_oog_preserves_parent_reservoir(
     gas_before_create_child = child_gas - factory_create_code.execution_cost(
         fork
     )
-    create_child_gas = gas_before_create_child - gas_before_create_child // 64
+    create_child_gas = fork.max_call_gas_forwarded(gas_before_create_child)
     code_deposit = Op.RETURN(code_deposit_size=deploy_size)
     child_pre_deposit_execution = init_code.execution_cost(
         fork
@@ -1038,7 +1073,7 @@ def test_code_deposit_regular_gas_with_covering_reservoir(
 
     # Invert the CREATE 63/64 withholding to land the grant on target.
     initcode_grant = init_code.execution_cost(fork) + deposit_gas_left
-    gas_at_create = initcode_grant * 64 // 63
+    gas_at_create = fork.min_gas_for_call_forward(initcode_grant)
     child_gas = gas_at_create + factory_code.execution_cost(fork)
 
     caller_code = Op.CALL(gas=child_gas, address=factory)
@@ -1190,8 +1225,8 @@ def test_parent_state_gas_after_child_failure(
         #     remainder forms the state reservoir.
         #  2. CREATE charges new_account state gas, reservoir first
         #     then spilled to gas_left and tracked.
-        #  3. 63/64 retention: parent keeps gas_left // 64. The
-        #     reservoir is forwarded to the child frame.
+        #  3. 63/64 retention: parent keeps what it cannot forward.
+        #     The reservoir is forwarded to the child frame.
         #  4. Child initcode SSTORE charges sstore_state_gas, child
         #     reservoir first then spilled to child gas_left.
         #  5. INVALID refills the child frame LIFO then burns its
@@ -1217,10 +1252,10 @@ def test_parent_state_gas_after_child_failure(
         sim_state_gas_left -= new_account_from_reservoir
         sim_gas_left -= new_account_spill
 
-        # 63/64 retention: parent keeps gas_left // 64. The reservoir
-        # is forwarded to the child frame and survives on halt.
+        # The parent keeps only what the CREATE cannot forward. The
+        # reservoir is forwarded to the child frame and survives on halt.
         child_reservoir = sim_state_gas_left
-        sim_gas_left = sim_gas_left // 64
+        sim_gas_left -= fork.max_call_gas_forwarded(sim_gas_left)
 
         # INVALID burns child gas_left, including any spilled SSTORE
         # state gas. Only the forwarded reservoir survives.
@@ -1318,7 +1353,7 @@ def test_nested_create_code_deposit_cannot_borrow_parent_gas(
     # Everything is funded by the execution gas, so we can apply the 1/64th
     # rule directly.
     factory_gas = factory_code.gas_cost(fork) + (
-        init_code.gas_cost(fork) * 64 // 63
+        fork.min_gas_for_call_forward(init_code.gas_cost(fork))
     )
     if not enough_gas:
         factory_gas -= 1
@@ -1975,7 +2010,9 @@ def test_failed_create_header_gas_used(
         gas_left_before_child = (
             gas_limit_cap - intrinsic_cost - factory_code.execution_cost(fork)
         )
-        parent_gas_left = gas_left_before_child // 64
+        parent_gas_left = gas_left_before_child - fork.max_call_gas_forwarded(
+            gas_left_before_child
+        )
         expected_gas_used = gas_limit_cap - parent_gas_left
 
     blockchain_test(
@@ -2442,8 +2479,8 @@ def test_create2_failed_deposit_refunds_storage_state_gas(
     # refills there when the create fails.
     new_account_state_gas = create_call.state_cost(fork)
     sim_gas_left -= new_account_state_gas
-    # 63/64 retention: the factory keeps gas_left // 64.
-    sim_gas_left = sim_gas_left // 64
+    # The factory keeps only what the CREATE2 cannot forward.
+    sim_gas_left -= fork.max_call_gas_forwarded(sim_gas_left)
     sim_gas_left += new_account_state_gas
     sim_gas_left -= factory_post_create_code.execution_cost(fork)
     expected_cumulative = gas_limit_cap - sim_gas_left
@@ -2502,9 +2539,9 @@ def test_create_account_charge_reduces_child_gas(
     # NEW_ACCOUNT gives a wide discrimination window and a large
     # absolute child share.
     gas_at_charge = 3 * new_account
-    full_share = gas_at_charge - gas_at_charge // 64
+    full_share = fork.max_call_gas_forwarded(gas_at_charge)
     spilled = gas_at_charge - new_account
-    reduced_share = spilled - spilled // 64
+    reduced_share = fork.max_call_gas_forwarded(spilled)
     # Burn the middle of `(reduced_share, full_share]` for robustness.
     target_burn = (full_share + reduced_share) // 2
 
@@ -2723,7 +2760,6 @@ def test_create_tx_collision_has_no_net_new_account_charge(
 
 
 @pytest.mark.pre_alloc_mutable()
-@pytest.mark.execute(pytest.mark.skip(reason="Requires specific gas price"))
 @pytest.mark.valid_from("EIP8037")
 def test_create_tx_collision_refunds_reservoir(
     blockchain_test: BlockchainTestFiller,
@@ -2748,19 +2784,16 @@ def test_create_tx_collision_refunds_reservoir(
     # +1 above intrinsic_state_gas (= create_state_gas(code_size=0)
     # for empty-code CREATE-tx) makes message.state_gas_reservoir > 0.
     reservoir = fork.create_state_gas(code_size=0) + 1
-    initial_fund = 10**18
 
-    sender = pre.fund_eoa(initial_fund)
+    sender = pre.fund_eoa()
     collision_target = compute_create_address(address=sender, nonce=0)
     pre[collision_target] = Account(nonce=1)
 
-    tx_gas_price = 7
     tx = Transaction(
         to=None,
         data=init_code,
         state_gas_reservoir=reservoir,
         sender=sender,
-        gas_price=tx_gas_price,
     )
 
     blockchain_test(
@@ -2773,7 +2806,7 @@ def test_create_tx_collision_refunds_reservoir(
         ],
         post={
             sender: Account(
-                balance=initial_fund - gas_limit_cap * tx_gas_price,
+                balance_change=-GasFee(tx, gas=gas_limit_cap),
                 nonce=1,
             ),
             collision_target: Account(nonce=1, code=b"", storage={}),
@@ -3188,7 +3221,7 @@ def test_nested_create_failure_refunds_state_gas_before_parent_exit(
         gas_before_child = factory_gas - factory_before_child.execution_cost(
             fork
         )
-        child_gas = gas_before_child - gas_before_child // 64
+        child_gas = fork.max_call_gas_forwarded(gas_before_child)
         expected_execution = (
             intrinsic_execution
             + caller_code.execution_cost(fork)
@@ -3390,7 +3423,7 @@ def test_create_collision_burned_gas_counted_in_block_execution(
     # retains 1/64. Post-CREATE consumes from the retained pool. A
     # mutation that drops the burned forwarded gas from execution
     # accounting would reduce this baseline.
-    retained = gas_at_create // 64
+    retained = gas_at_create - fork.max_call_gas_forwarded(gas_at_create)
     gas_post_create = factory_post_create_code.gas_cost(fork)
     assert retained >= gas_post_create
     baseline_gas_used = gas_limit - retained + gas_post_create

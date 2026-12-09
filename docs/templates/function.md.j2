@@ -1,14 +1,25 @@
 {% extends "base.md.j2" %}
-{% block title %}
----
+{% block front_matter %}
+title: "{{ title }}"
+social:
+  cards_layout_options:
+    title: "{{ title | replace('_', '_ ') }}"
+{#
+    The navigation entry of a function page is wrapped in <code>; without a
+    title here that markup ends up in the social card and og:title.
+
+    The social card only wraps a title at spaces and cuts off a word that
+    is longer than a line, so its copy of the name gets a space after each
+    underscore. The card ends a title of more than three lines with "...".
+#}
 search:
   exclude: true
----
 {#
-    don't include function pages in the mkdocs-material site search index
+    don't include function pages in the site search index
     see https://github.com/ethereum/execution-spec-tests/issues/1291
 #}
-
+{% endblock %}
+{% block title %}
 # `{{ title }}()`
 {% endblock %}
 {% block additional_content %}
@@ -17,6 +28,14 @@ search:
     options:
         filters: ["^[tT]est*|^Spec*"]
 
+{% if reorg_section %}
+## Scenario
+
+Generated from the fixture{{ "s" if test_case_count > 1 else "" }} filled for {{ reorg_fork }}: the block DAG, then each step with the outcomes it accepts and, beside or below it, the DAG as the fixture expects the client to see it after the step. Hashes and most fork-specific values are left out, and the script can differ on other forks; the [fixture format]({{ "../" * (path.parts | length) }}running_tests/test_formats/blockchain_test_engine_reorg.md) explains the steps and outcomes.
+
+{{ reorg_section }}
+
+{% endif %}
 ## Parametrized Test Cases
 
 This test generates {{ test_case_count }} parametrized test case{{ "s" if test_case_count > 1 else "" }} across {{ cases | map(attribute='fork') | unique | list | length }} fork{{ "s" if cases | map(attribute='fork') | unique | list | length > 1 else "" }}.

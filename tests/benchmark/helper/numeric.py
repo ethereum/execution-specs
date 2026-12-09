@@ -40,7 +40,7 @@ def shr(x: int, s: int) -> int:
 
 def shl(x: int, s: int) -> int:
     """Shift left."""
-    return x << s
+    return (x << s) % 2**256
 
 
 def sar(x: int, s: int) -> int:
