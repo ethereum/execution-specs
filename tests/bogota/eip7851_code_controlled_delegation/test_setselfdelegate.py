@@ -285,16 +285,11 @@ def test_failed_frame_drops_the_pending_delegation(
     transaction's own frame. The same frame ending with `STOP` writes
     it, unless its caller then reverts.
     """
-    wallet = pre.deploy_contract(
-        code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + ENDINGS[ending]
-    )
+    code = Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
     if frame == "sub_call_whose_caller_reverts":
         # A store the caller's revert undoes with the indicator.
-        wallet = pre.deploy_contract(
-            code=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
-            + Op.SSTORE(1, 1)
-            + ENDINGS[ending]
-        )
+        code += Op.SSTORE(1, 1)
+    wallet = pre.deploy_contract(code=code + ENDINGS[ending])
     new_delegate = pre.deploy_contract(code=Op.STOP)
     account = pre.fund_eoa(delegation=wallet)
     post = {}
@@ -2751,7 +2746,6 @@ def test_halts_in_a_call_made_under_a_static_call(
         + Op.SSTORE(
             storage.store_next(1, "outer call succeeds"),
             call_opcode(
-                gas=300_000,
                 address=inner,
                 args_size=32,
                 ret_offset=0,
