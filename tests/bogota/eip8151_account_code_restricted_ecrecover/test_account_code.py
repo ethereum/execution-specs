@@ -208,6 +208,16 @@ def test_delegation_target_stays_cold(
             bytes.fromhex("ef0101") + b"\x11" * MARKER_PAYLOAD,
             id="ef0101-23-bytes",
         ),
+        # An EIP-7851 designation is 23 bytes too, so a predicate that
+        # takes these for one has no length check of its own.
+        pytest.param(
+            bytes.fromhex("ef0101") + b"\x11" * (MARKER_PAYLOAD - 1),
+            id="ef0101-22-bytes",
+        ),
+        pytest.param(
+            bytes.fromhex("ef0101") + b"\x11" * (MARKER_PAYLOAD + 1),
+            id="ef0101-24-bytes",
+        ),
         pytest.param(
             bytes.fromhex("ee0100") + b"\x11" * MARKER_PAYLOAD,
             id="non-ef-23-bytes",
