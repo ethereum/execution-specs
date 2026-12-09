@@ -1717,6 +1717,7 @@ def test_the_delegate_stays_warm_in_the_next_frame(
         "first_disable",
         "new_delegate",
         "same_delegate",
+        "away_and_back",
         "halted",
         "reverted",
         "two_frames",
@@ -1728,7 +1729,8 @@ def test_block_access_list_holds_the_write(
     """
     Record the write in the block access list as one code change of the
     account, at the index of its transaction, and none for an instruction
-    that leaves the code as it was. The first disable changes the code
+    that leaves the code as it was or for two frames that redelegate
+    away and back. The first disable changes the code
     even for the delegate the account already has. The old delegate
     and the instruction's argument are read, also by an instruction
     that halts or whose frame reverts.
@@ -1761,6 +1763,26 @@ def test_block_access_list_holds_the_write(
         read.append(new_delegate)
     elif shape == "same_delegate":
         tx = disable_ecdsa(relayer, account, wallet)
+    elif shape == "away_and_back":
+        # The second frame runs the code the first one delegated to.
+        tx = Transaction(
+            sender=relayer,
+            frames=[
+                Frame.proof(relayer),
+                Frame.verify(gas_limit=60_000),
+                Frame.sender(
+                    target=account,
+                    data=Hash(next_wallet, left_padding=True),
+                    **budget,
+                ),
+                Frame.sender(
+                    target=account,
+                    data=Hash(wallet, left_padding=True),
+                    **budget,
+                ),
+            ],
+        )
+        read.append(next_wallet)
     elif shape == "halted":
         tx = disable_ecdsa(relayer, account, Address(0))
         read.append(Address(0))
