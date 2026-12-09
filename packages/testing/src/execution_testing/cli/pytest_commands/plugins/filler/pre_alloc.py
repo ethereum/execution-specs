@@ -333,6 +333,17 @@ class Alloc(SharedAlloc):
         """
         del label
 
+        # Everything is funded at genesis, hence `transitions_from`
+        fork = self._fork.transitions_from()
+        if (
+            delegation is not None
+            and delegation_designation not in fork.delegation_designations()
+        ):
+            raise ValueError(
+                f"delegation designation {delegation_designation} is not "
+                f"recognized by {fork.name()}"
+            )
+
         if amount is None:
             amount = self._eoa_fund_amount_default
         if (
