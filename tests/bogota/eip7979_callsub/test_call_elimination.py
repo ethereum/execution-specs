@@ -64,6 +64,35 @@ def test_jump_to_calldest(
     state_test(pre=pre, post=post, tx=tx)
 
 
+@pytest.mark.parametrize(
+    "immediate_holder",
+    [
+        pytest.param(Op.DUPN[76], id="dupn"),
+        pytest.param(Op.SWAPN[76], id="swapn"),
+        pytest.param(Op.EXCHANGE[4, 5], id="exchange"),
+    ],
+)
+def test_jump_into_immediate_calldest_byte(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    immediate_holder: Bytecode,
+) -> None:
+    """
+    A JUMP to a 0xBB byte inside an EIP-8024 immediate is invalid: the
+    scan that finds CALLDEST skips the immediate, so the byte is data. The
+    destination 5 is the immediate of the instruction at 4.
+    """
+    callee = pre.deploy_contract(
+        Op.PUSH1[0x05] + Op.JUMP + Op.STOP + immediate_holder + Op.STOP
+    )
+    caller = pre.deploy_contract(
+        caller_recording_success(callee, gas=CALLEE_GAS)
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=caller, gas_limit=TX_GAS_LIMIT)
+    post = {caller: Account(storage={SLOT_CALL_SUCCESS: 0})}
+    state_test(pre=pre, post=post, tx=tx)
+
+
 def test_tail_call(
     state_test: StateTestFiller,
     pre: Alloc,
