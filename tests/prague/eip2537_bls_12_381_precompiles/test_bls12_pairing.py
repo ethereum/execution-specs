@@ -131,13 +131,21 @@ pytestmark = [
             None,
             id="many_pairs_cancellation",
         ),
-        pytest.param(  # e(P, Q)^9 · e(P, −Q)^8 · e(inf, −Q) == e(P, Q)
+        pytest.param(  # e(P, Q)^9 · e(P, −Q)^9 · e(inf, −Q) == 1
             (Spec.G1 + Spec.G2) * 9
-            + (Spec.G1 + (-Spec.G2)) * 8
+            + (Spec.G1 + (-Spec.G2)) * 9
             + (Spec.INF_G1 + (-Spec.G2)),
-            Spec.PAIRING_FALSE,
+            Spec.PAIRING_TRUE,
             None,
             id="many_pairs_cancellation_last_g1_inf",
+        ),
+        pytest.param(  # e(P, Q)^9 · e(inf, Q) · e(P, −Q)^9 == 1
+            (Spec.G1 + Spec.G2) * 9
+            + (Spec.INF_G1 + Spec.G2)
+            + (Spec.G1 + (-Spec.G2)) * 9,
+            Spec.PAIRING_TRUE,
+            None,
+            id="many_pairs_cancellation_middle_g1_inf",
         ),
     ],
 )
