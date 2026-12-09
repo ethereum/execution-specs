@@ -7,9 +7,10 @@ EIP-7685 requests. A registration carries a leanXMSS proof of possession,
 which the contracts verify before they queue it.
 
 The contracts are the ones of sys-asm, which are ahead of the EIP's text:
-they take leanXMSS with one tree, so a proof is 1556 bytes where the EIP
-still has 2404, and a request is that much shorter. See
-`contracts/README.md`.
+they take leanVM's one-tree leanXMSS (`bindings-v0.23.0-beta.2`), with a
+36-byte public key (so `pq_data` is 68 bytes for validators and 36 for
+builders, where the EIP still has 64 and 32) and a 1894-byte proof (where
+the EIP still has 2404). See `contracts/README.md`.
 
 https://eips.ethereum.org/EIPS/eip-8483
 """
@@ -22,7 +23,6 @@ from execution_testing.base_types import (
     Address,
     BLSPublicKey,
     FixedSizeBytes,
-    Hash,
 )
 
 from ....base_fork import BaseFork, SystemCallPhase
@@ -34,14 +34,14 @@ from ....requests import FeeSystemContractRequest, SystemContractRequest
 # the provisional salts in `*_factory_deploy.json`, so they change whenever
 # the init code does.
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x0000CB477FCDAFCE22307A89F990BFF8F87795AA
+    0x00001D5A7FEFED30F9D0C889BC8C7936B6A96258
 )
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "pq_validator_registrations.bin"
 )
 
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x000018973C6ADDCD2ABDDE521F97BC7BC5F4B9A3
+    0x00001D225E8C1148B8F9C412A514727F9808EE20
 )
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "pq_builder_registrations.bin"
@@ -54,22 +54,28 @@ EXCESS_PRE_FORK = 2**256 - 2
 PRE_FORK_PQ_REGISTRATION_REQUEST_FEE = 500_000_000_000_000
 
 
-class ValidatorPQData(FixedSizeBytes[64]):  # type: ignore
+class LeanXmssPublicKey(FixedSizeBytes[36]):  # type: ignore
+    """A leanXMSS public key: 18-byte root followed by 18-byte parameter."""
+
+    pass
+
+
+class ValidatorPQData(FixedSizeBytes[68]):  # type: ignore
     """
-    Post-quantum material of a validator: a leanXMSS public key followed by
-    32 bytes that the proof of possession does not sign.
+    Post-quantum material of a validator: a 36-byte leanXMSS public key
+    followed by 32 bytes that the proof of possession does not sign.
     """
 
     pass
 
 
-class LeanXmssSignature(FixedSizeBytes[1556]):  # type: ignore
+class LeanXmssSignature(FixedSizeBytes[1894]):  # type: ignore
     """A leanXMSS signature, which carries its leaf index."""
 
     pass
 
 
-_Proof = Tuple[BLSPublicKey, Hash, LeanXmssSignature]
+_Proof = Tuple[BLSPublicKey, LeanXmssPublicKey, LeanXmssSignature]
 
 
 def _load_proofs(filename: str) -> Tuple[_Proof, ...]:
@@ -82,7 +88,7 @@ def _load_proofs(filename: str) -> Tuple[_Proof, ...]:
     return tuple(
         (
             BLSPublicKey(entry["blsPubkey"]),
-            Hash(entry["xmssPubkey"]),
+            LeanXmssPublicKey(entry["xmssPubkey"]),
             LeanXmssSignature(entry["signature"]),
         )
         for entry in vectors["proofs"]
@@ -97,7 +103,7 @@ class PQValidatorRegistrationRequest(FeeSystemContractRequest):
     Post-quantum registration request of a validator (EIP-8483).
 
     Authorized by the caller's address (recorded as `source_address`). The
-    first 32 bytes of `pq_data` are a leanXMSS public key, and `signature`
+    first 36 bytes of `pq_data` are a leanXMSS public key, and `signature`
     is its proof of possession for `validator_pubkey`. The last 32 bytes of
     `pq_data` are not signed, so one proof can register many of them.
     """
@@ -125,7 +131,7 @@ class PQValidatorRegistrationRequest(FeeSystemContractRequest):
     excess_fee_processing: ClassVar[Literal["block", "call"]] = "call"
     excess_pre_fork: ClassVar[int] = EXCESS_PRE_FORK
     pre_fork_fee: ClassVar[int] = PRE_FORK_PQ_REGISTRATION_REQUEST_FEE
-    # Source address, then the 48-byte validator pubkey and 64-byte pq_data.
+    # Source address, then the 48-byte validator pubkey and 68-byte pq_data.
     slots_per_request: ClassVar[int] = 5
 
     def __bytes__(self) -> bytes:
@@ -139,7 +145,7 @@ class PQValidatorRegistrationRequest(FeeSystemContractRequest):
     @property
     def calldata(self) -> bytes:
         """
-        Return the 1668-byte input: `validator_pubkey ++ pq_data ++
+        Return the 2010-byte input: `validator_pubkey ++ pq_data ++
         signature`.
         """
         return self.calldata_modifier(
@@ -183,7 +189,7 @@ class PQBuilderRegistrationRequest(FeeSystemContractRequest):
     """
     builder_pubkey: BLSPublicKey
     """The public key of the builder."""
-    pq_data: Hash
+    pq_data: LeanXmssPublicKey
     """The post-quantum material registered for the builder."""
     signature: LeanXmssSignature
     """The proof of possession, which is not part of the request."""
@@ -200,7 +206,7 @@ class PQBuilderRegistrationRequest(FeeSystemContractRequest):
     excess_fee_processing: ClassVar[Literal["block", "call"]] = "call"
     excess_pre_fork: ClassVar[int] = EXCESS_PRE_FORK
     pre_fork_fee: ClassVar[int] = PRE_FORK_PQ_REGISTRATION_REQUEST_FEE
-    # Source address, then the 48-byte builder pubkey and 32-byte pq_data.
+    # Source address, then the 48-byte builder pubkey and 36-byte pq_data.
     slots_per_request: ClassVar[int] = 4
 
     def __bytes__(self) -> bytes:
@@ -214,7 +220,7 @@ class PQBuilderRegistrationRequest(FeeSystemContractRequest):
     @property
     def calldata(self) -> bytes:
         """
-        Return the 1636-byte input: `builder_pubkey ++ pq_data ++ signature`.
+        Return the 1978-byte input: `builder_pubkey ++ pq_data ++ signature`.
         """
         return self.calldata_modifier(
             bytes(self.builder_pubkey)

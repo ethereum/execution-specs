@@ -129,7 +129,7 @@ BUILDER_EXIT_CONTRACT_ADDRESS = hex_to_address(
     "0x000064D678505AD48F8CCB093BC65613800E8282"
 )
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = hex_to_address(
-    "0x0000cb477fCdAFcE22307A89f990BFF8f87795Aa"
+    "0x00001d5A7FefeD30F9D0C889bC8C7936b6a96258"
 )
 """
 Address of the system contract that queues the post-quantum registration
@@ -142,7 +142,7 @@ whenever that code does.
 [EIP-7997]: https://eips.ethereum.org/EIPS/eip-7997
 """
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = hex_to_address(
-    "0x000018973c6adDcd2AbdDE521F97BC7Bc5F4B9a3"
+    "0x00001d225e8c1148b8f9C412a514727f9808ee20"
 )
 """
 Address of the system contract that queues the post-quantum registration
