@@ -2990,6 +2990,83 @@ def test_an_authority_with_a_near_miss_indicator_is_skipped(
     state_test(pre=pre, tx=tx, post={authority: after})
 
 
+@pytest.mark.pre_alloc_mutable()
+@pytest.mark.parametrize("shape", [*NEAR_MISSES, "ef0100_23_bytes"])
+@pytest.mark.parametrize("sent_in", ["transaction", "frame"])
+def test_a_transaction_runs_a_near_miss_indicator_as_code(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    shape: str,
+    sent_in: str,
+) -> None:
+    """
+    Halt in a transaction, or in a `SENDER` frame, sent to an account
+    whose code resembles a delegation indicator: it is no delegation to
+    follow, so it runs as code, whose first byte is invalid, which burns
+    the gas and leaves the account none of the value. The same
+    transaction runs the delegate of an account with an EIP-7702
+    delegation indicator.
+    """
+    # Enough for the delegate's store, as the control shows, so that
+    # following the code would succeed.
+    given = 1_000_000
+    delegate_code = Op.SSTORE(1, 1)
+    delegate = pre.deploy_contract(code=delegate_code)
+    if shape == "ef0100_23_bytes":
+        halts = False
+        code = DelegationDesignation.ECDSA_ENABLED.designate(delegate)
+        after = Account(balance_change=1, storage={1: 1})
+    else:
+        halts = True
+        code = near_miss(shape, delegate)
+        after = Account(balance_change=0, storage={})
+    account = pre.fund_eoa(code=code)
+    sender = pre.fund_eoa()
+    access_list = None
+    if halts:
+        # The address the code spells is not read.
+        access_list = BlockAccessListExpectation(
+            account_expectations={
+                account: BalAccountExpectation.empty(),
+                delegate: None,
+            }
+        )
+    if sent_in == "transaction":
+        tx = Transaction(sender=sender, to=account, value=1, gas_limit=given)
+        if halts:
+            tx = tx.copy(expected_receipt=TransactionReceipt(gas_used=given))
+    elif sent_in == "frame":
+        if halts:
+            frame = Frame.sender(
+                target=account,
+                value=1,
+                gas_limit=given,
+                outcome=FrameOutcome.HALT,
+            )
+        else:
+            frame = Frame.sender(
+                target=account,
+                value=1,
+                gas_limit=given,
+                outcome=FrameOutcome.SUCCESS,
+                code=delegate_code,
+                delegated=True,
+            )
+        tx = Transaction(
+            sender=sender,
+            frames=[Frame.proof(sender), Frame.verify(), frame],
+        ).resolve_frames(fork)
+    else:
+        raise ValueError(sent_in)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={account: after},
+        expected_block_access_list=access_list,
+    )
+
+
 def test_a_frame_that_approves_also_writes(
     state_test: StateTestFiller, pre: Alloc
 ) -> None:
