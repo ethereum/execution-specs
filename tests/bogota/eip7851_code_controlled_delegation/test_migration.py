@@ -20,8 +20,10 @@ from execution_testing import (
     Bytes,
     Conditional,
     DelegationDesignation,
+    Fork,
     Frame,
     FrameFlag,
+    FrameOutcome,
     Hash,
     LeanSphincsKey,
     Op,
@@ -501,7 +503,7 @@ def test_post_quantum_key_controls_the_account(
 
 @pytest.mark.parametrize("signers", ["every_account", "all_but_the_last"])
 def test_one_transaction_retires_several_accounts(
-    blockchain_test: BlockchainTestFiller, pre: Alloc, signers: str
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, signers: str
 ) -> None:
     """
     Disable the keys of three accounts from one frame transaction of a
@@ -517,51 +519,57 @@ def test_one_transaction_retires_several_accounts(
             if_true=require(
                 Op.HASCLAIM(SECP256K1_VERIFIER, Op.ADDRESS, SIG_HASH)
             )
-            + Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
-            + Op.STOP,
+            + Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)),
             if_false=Op.REVERT(0, 0),
         )
     )
     new_wallet = pre.deploy_contract(code=Op.STOP)
     accounts = [pre.fund_eoa(delegation=custodial) for _ in range(3)]
     custodian = pre.fund_eoa()
-    budget = {"gas_limit": 300_000, "state_gas_limit": 500_000}
     if signers == "every_account":
         proving = accounts
+        outcomes = [FrameOutcome.SUCCESS] * 3
         code = DelegationDesignation.ECDSA_DISABLED.designate(new_wallet)
         code_changes = [BalCodeChange(block_access_index=1, new_code=code)]
     elif signers == "all_but_the_last":
         proving = accounts[:2]
+        outcomes = [
+            FrameOutcome.UNROLLED,
+            FrameOutcome.UNROLLED,
+            FrameOutcome.REVERT,
+        ]
         code = DelegationDesignation.ECDSA_ENABLED.designate(custodial)
         code_changes = []
     else:
         raise ValueError(signers)
+    batch = [FrameFlag.ATOMIC_BATCH, FrameFlag.ATOMIC_BATCH, FrameFlag(0)]
     frames = [Frame.proof(custodian), *(Frame.proof(a) for a in proving)]
-    frames.append(Frame.verify(gas_limit=60_000))
-    for i, account in enumerate(accounts):
+    frames.append(Frame.verify())
+    for account, flags, outcome in zip(accounts, batch, outcomes, strict=True):
         frames.append(
             Frame.default(
                 target=account,
                 data=Hash(new_wallet, left_padding=True),
-                flags=FrameFlag.ATOMIC_BATCH if i < 2 else FrameFlag(0),
-                **budget,
+                flags=flags,
+                outcome=outcome,
+                # The receipts pin how each frame ends, not what it costs.
+                pin_gas=False,
+                gas_limit=200_000,
+                state_gas_limit=200_000,
             )
         )
-    tx = Transaction(sender=custodian, frames=frames)
-    blockchain_test(
+    tx = Transaction(sender=custodian, frames=frames).resolve_frames(
+        fork, pin_total_gas=False
+    )
+    state_test(
         pre=pre,
-        blocks=[
-            Block(
-                txs=[tx],
-                expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations=dict.fromkeys(
-                        accounts,
-                        BalAccountExpectation(code_changes=code_changes),
-                    )
-                ),
-            )
-        ],
+        tx=tx,
         post=dict.fromkeys(accounts, Account(code=code)),
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations=dict.fromkeys(
+                accounts, BalAccountExpectation(code_changes=code_changes)
+            )
+        ),
     )
 
 
@@ -638,7 +646,7 @@ def test_the_secp256k1_claim_of_a_disabled_account_still_holds(
                 Frame.sender(target=recorder, **budget),
             ],
         )
-        paid_by_another = {sender: Account(nonce=1, balance_change=0)}
+        paid_by_another = {sender: Account(nonce_change=1, balance_change=0)}
     else:
         raise ValueError(tested_by)
     blockchain_test(
