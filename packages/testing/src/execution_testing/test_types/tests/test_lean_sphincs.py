@@ -1,10 +1,12 @@
 """
 Test leanSPHINCS keys against EthLib's known answer.
 
-EIP-8141 pins the scheme to the `Cryptography/Sphincs` module of
-ethereum/EthLib at commit `f0e41b61ed6349f7ae35e8a4528c7da847bf27a8`. Its
-`key_gen` and `sign` known-answer cases are rebuilt from the key's output
-and checked against EthLib's `tests/cryptography/sphincs/SHA256SUMS`.
+EIP-8141 pins the scheme to the `lean_sphincs` crate of leanEthereum/leanVM
+at commit `f26be5b12a353776deca4bd44c5834c9bc773691`. The crate keeps the
+test cases of ethereum/EthLib's former `Cryptography/Sphincs` module under
+`crates/lean_sphincs/tests/lean_sphincs/ethlib`. The `key_gen` and `sign`
+known-answer cases are rebuilt from the key's output and checked against
+the `SHA256SUMS` of that directory.
 """
 
 import copy
