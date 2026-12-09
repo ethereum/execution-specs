@@ -10,11 +10,17 @@ Supported Opcodes:
 - ISZERO
 """
 
+import random
+
 import pytest
 from execution_testing import (
+    Alloc,
     BenchmarkTestFiller,
+    Bytecode,
+    Fork,
     JumpLoopGenerator,
     Op,
+    Transaction,
 )
 
 
@@ -24,10 +30,6 @@ from execution_testing import (
     [
         (
             Op.LT,  # Keeps getting result 1.
-            (0, 1),
-        ),
-        (
-            Op.GT,  # Keeps getting result 0.
             (0, 1),
         ),
         (
@@ -43,6 +45,19 @@ from execution_testing import (
                 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF,
                 1,
             ),
+        ),
+        # Operands of the same sign: with different signs the result is the
+        # sign of the first operand, which implementations take without
+        # comparing the words.
+        pytest.param(
+            Op.SLT,  # Keeps getting result 1.
+            (0, 1),
+            id="opcode_SLT-same_sign",
+        ),
+        pytest.param(
+            Op.SGT,  # Keeps getting result 0.
+            (0, 1),
+            id="opcode_SGT-same_sign",
         ),
         (
             # The worst case is if the arguments are equal (no early return),
@@ -77,6 +92,54 @@ def test_comparison(
             attack_block=attack_block,
             cleanup=cleanup,
             tx_kwargs={"data": tx_data},
+        ),
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize("operand", [Op.DUP1, Op.PUSH1, Op.PUSH3, Op.PUSH31])
+def test_gt(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    operand: Op,
+) -> None:
+    """
+    Benchmark GT instruction with unpredictable results.
+
+    Each GT compares a value from the operand instruction with the previous
+    result. The values make the results a random sequence of zeros and ones.
+    """
+    rng = random.Random(1)  # Use random with a fixed seed.
+    if operand == Op.DUP1:
+        # 0, 1 and 2 stay on the stack under the previous result.
+        setup = Op.PUSH1(0) + Op.PUSH1(1) + Op.PUSH1(2) + Op.PUSH1(1)
+        dups = [Op.DUP4, Op.DUP3, Op.DUP2]
+    else:
+        setup = Op.PUSH1(1)
+    loop_back = Op.JUMP(len(setup))
+    room = fork.max_code_size() - len(setup + Op.JUMPDEST + loop_back)
+    count = room // (len(operand + Op.GT) + operand.data_portion_length)
+    # The last result is 1, as the setup's, so every loop pass is the same.
+    results = [rng.getrandbits(1) for _ in range(count - 1)] + [1]
+
+    body = Bytecode(Op.JUMPDEST)
+    previous = 1
+    for result in results:
+        # GT(previous + result, previous) is result.
+        body += (
+            dups[previous + result]
+            if operand == Op.DUP1
+            else operand[previous + result]
+        )
+        body += Op.GT
+        previous = result
+
+    code = setup + body + loop_back
+    benchmark_test(
+        target_opcode=Op.GT,
+        tx=Transaction(
+            to=pre.deploy_contract(code=code), sender=pre.fund_eoa()
         ),
     )
 

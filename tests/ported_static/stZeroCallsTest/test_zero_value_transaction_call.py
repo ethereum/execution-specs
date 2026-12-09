@@ -1,19 +1,28 @@
 """
-Test_zero_value_transaction_call.
+Zero-value transaction, with and without data, to different kinds of
+recipient.
 
 Ported from:
 state_tests/stZeroCallsTest/ZeroValue_TransactionCALLFiller.json
+state_tests/stZeroCallsTest/ZeroValue_TransactionCALL_ToEmpty_ParisFiller.json
+state_tests/stZeroCallsTest/ZeroValue_TransactionCALL_ToNonZeroBalanceFiller.json
+state_tests/stZeroCallsTest/ZeroValue_TransactionCALL_ToOneStorageKey_ParisFiller.json
+state_tests/stZeroCallsTest/ZeroValue_TransactionCALLwithDataFiller.json
+state_tests/stZeroCallsTest/ZeroValue_TransactionCALLwithData_ToEmpty_ParisFiller.json
+state_tests/stZeroCallsTest/ZeroValue_TransactionCALLwithData_ToNonZeroBalanceFiller.json
+state_tests/stZeroCallsTest/ZeroValue_TransactionCALLwithData_ToOneStorageKey_ParisFiller.json
+
+@manually-enhanced: Do not overwrite. Eight fillers parametrized by data and
+recipient.
 """
 
 import pytest
 from execution_testing import (
-    EOA,
     Account,
-    Address,
     Alloc,
     Bytes,
-    Environment,
     StateTestFiller,
+    Storage,
     Transaction,
 )
 
@@ -22,43 +31,62 @@ REFERENCE_SPEC_VERSION = "N/A"
 
 
 @pytest.mark.ported_from(
-    ["state_tests/stZeroCallsTest/ZeroValue_TransactionCALLFiller.json"],
+    [
+        "state_tests/stZeroCallsTest/ZeroValue_TransactionCALLFiller.json",
+        "state_tests/stZeroCallsTest/ZeroValue_TransactionCALL_ToEmpty_ParisFiller.json",  # noqa: E501
+        "state_tests/stZeroCallsTest/ZeroValue_TransactionCALL_ToNonZeroBalanceFiller.json",  # noqa: E501
+        "state_tests/stZeroCallsTest/ZeroValue_TransactionCALL_ToOneStorageKey_ParisFiller.json",  # noqa: E501
+        "state_tests/stZeroCallsTest/ZeroValue_TransactionCALLwithDataFiller.json",  # noqa: E501
+        "state_tests/stZeroCallsTest/ZeroValue_TransactionCALLwithData_ToEmpty_ParisFiller.json",  # noqa: E501
+        "state_tests/stZeroCallsTest/ZeroValue_TransactionCALLwithData_ToNonZeroBalanceFiller.json",  # noqa: E501
+        "state_tests/stZeroCallsTest/ZeroValue_TransactionCALLwithData_ToOneStorageKey_ParisFiller.json",  # noqa: E501
+    ],
 )
 @pytest.mark.valid_from("Cancun")
-@pytest.mark.pre_alloc_mutable
+@pytest.mark.parametrize(
+    "recipient",
+    [
+        "nonexistent",
+        "funded_eoa",
+        "eoa_with_storage",
+    ],
+)
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(Bytes(), id="no_data"),
+        pytest.param(
+            Bytes("0x1122334455667788991011121314151617181920"),
+            id="with_data",
+        ),
+    ],
+)
 def test_zero_value_transaction_call(
     state_test: StateTestFiller,
     pre: Alloc,
+    data: Bytes,
+    recipient: str,
 ) -> None:
-    """Test_zero_value_transaction_call."""
-    coinbase = Address(0x2ADC25665018AA1FE0E6BC666DAC8FC2697FF9BA)
-    sender = EOA(
-        key=0x45A915E4D060149EB4365960E6A7A45F334393093061116B197E3240065FF2D8
-    )
+    """Send a zero-value transaction carrying `data` to `recipient`."""
+    sender = pre.fund_eoa()
+    storage = Storage()
 
-    env = Environment(
-        fee_recipient=coinbase,
-        number=1,
-        timestamp=1000,
-        prev_randao=0x20000,
-        base_fee_per_gas=10,
-        gas_limit=10000000,
-    )
+    if recipient == "nonexistent":
+        to = pre.nonexistent_account()
+        expected = Account.NONEXISTENT
+    elif recipient == "funded_eoa":
+        to = pre.fund_eoa(amount=1)
+        expected = Account(balance_change=0)
+    else:
+        storage[0] = 1
+        to = pre.fund_eoa(amount=1, storage=storage)
+        expected = Account(storage=storage, balance_change=0)
 
-    pre[sender] = Account(balance=0xE8D4A51000)
-
-    tx = Transaction(
-        sender=sender,
-        to=Address(0xB94F5374FCE5EDBC8E2A8697C15331677E6EBF0B),
-        data=Bytes(""),
-        gas_limit=600000,
-    )
+    tx = Transaction(sender=sender, to=to, data=data)
 
     post = {
-        Address(
-            0xB94F5374FCE5EDBC8E2A8697C15331677E6EBF0B
-        ): Account.NONEXISTENT,
         sender: Account(nonce=1),
+        to: expected,
     }
 
-    state_test(env=env, pre=pre, post=post, tx=tx)
+    state_test(pre=pre, post=post, tx=tx)

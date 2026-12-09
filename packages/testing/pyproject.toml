@@ -32,8 +32,10 @@ dependencies = [
     "pytest-custom-report>=1.0.1,<2",
     "pytest-html>=4.1.0,<5",
     "pytest-metadata>=3,<4",
-    "pytest-xdist>=3.3.1,<4",
+    "pytest-xdist>=3.8.0,<4",
     "spec256k1>=0.2.3,<0.3",
+    "pycryptodome>=3.22,<4",
+    "cryptography>=45.0.1,<46",
     "trie>=3.1.0,<4",
     "semver>=3.0.1,<4",
     "pydantic>=2.12.3,<3",
@@ -101,7 +103,6 @@ eest = "execution_testing.cli.eest.cli:eest"
 groupstats = "execution_testing.cli.show_pre_alloc_group_stats:main"
 extract_config = "execution_testing.cli.extract_config:extract_config"
 compare_fixtures = "execution_testing.cli.compare_fixtures:main"
-benchmark_parser = "execution_testing.cli.benchmark_parser:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -146,7 +147,9 @@ markers = [
 ]
 
 [tool.uv]
-required-version = ">=0.7.0"
+# Older uv versions trust a root CA with a compromised intermediate:
+# https://github.com/astral-sh/uv/security/advisories/GHSA-hq85-5cpj-mr62
+required-version = ">=0.13.4"
 
 [tool.uv.sources]
 ethereum-execution = { workspace = true }

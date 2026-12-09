@@ -130,135 +130,71 @@ def test_calldataload(
     )
     benchmark_test(
         target_opcode=Op.CALLDATALOAD,
-        code_generator=JumpLoopGenerator(
+        code_generator=ExtCallGenerator(
             attack_block=Op.CALLDATALOAD(Op.PUSH0),
             tx_kwargs={"data": calldata},
         ),
     )
 
 
-@pytest.mark.repricing(fixed_src_dst=True)
+@pytest.mark.repricing(calldata_size=31)
+@pytest.mark.parametrize("calldata_size", [0, 31, 32])
+def test_calldataload_chained(
+    benchmark_test: BenchmarkTestFiller, calldata_size: int
+) -> None:
+    """
+    Benchmark CALLDATALOAD taking its offset from the previous load.
+
+    The calldata is all zeros, so every load reads offset 0. An input of 1
+    to 31 bytes makes every load a partial, zero-padded word.
+    """
+    benchmark_test(
+        target_opcode=Op.CALLDATALOAD,
+        code_generator=JumpLoopGenerator(
+            setup=Op.PUSH0,
+            attack_block=Op.CALLDATALOAD,
+            tx_kwargs={"data": b"\x00" * calldata_size},
+        ),
+    )
+
+
+@pytest.mark.repricing
 @pytest.mark.parametrize(
-    "mem_size",
-    [0, 32, 256, 1024, 10 * 1024, 1024 * 1024],
-)
-@pytest.mark.parametrize(
-    "fixed_src_dst",
-    [
-        True,
-        False,
-    ],
-)
-@pytest.mark.parametrize(
-    "calldata_size",
-    [0, 32, 256, 1024],
+    "calldata_size,src_offset",
+    [(0, 0), (32, 0), (32, 1), (256, 0), (256, 1), (1024, 0), (1024, 1)],
 )
 def test_calldatacopy_from_origin(
     benchmark_test: BenchmarkTestFiller,
-    fork: Fork,
-    mem_size: int,
-    fixed_src_dst: bool,
     calldata_size: int,
-    tx_gas_limit: int,
+    src_offset: int,
 ) -> None:
-    """Benchmark CALLDATACOPY instruction."""
-    # Generate calldata of the specified size with deterministic data.
-    data = Bytes([i % 256 for i in range(calldata_size)])
-
-    intrinsic_gas_calculator = fork.transaction_intrinsic_cost_calculator()
-    min_gas = intrinsic_gas_calculator(calldata=data)
-    if min_gas > tx_gas_limit:
-        pytest.skip(
-            f"Minimum gas required for calldata ({min_gas}) is greater "
-            "than the gas limit"
-        )
-
-    # Setup pushes the memory size to copy onto the stack.
-    # The attack block uses DUP1 to reuse this value for the copy length.
-    setup = Op.PUSH3(mem_size) if mem_size > 0 else Op.PUSH0
-    src_dst = 0 if fixed_src_dst else Op.AND(Op.GAS, 7)
-    attack_block = Op.CALLDATACOPY(
-        src_dst,
-        src_dst,
-        Op.CALLDATASIZE,
-    )
-
+    """Benchmark CALLDATACOPY copying the whole calldata to memory."""
+    # Source offset 1 reads one byte past the calldata end.
     benchmark_test(
         target_opcode=Op.CALLDATACOPY,
         code_generator=JumpLoopGenerator(
-            setup=setup,
-            attack_block=attack_block,
-            tx_kwargs={"data": data},
+            attack_block=Op.CALLDATACOPY(0, src_offset, Op.CALLDATASIZE),
+            tx_kwargs={"data": Bytes([i % 256 for i in range(calldata_size)])},
         ),
     )
 
 
 @pytest.mark.parametrize(
-    "fixed_src_dst",
-    [
-        True,
-        False,
-    ],
-)
-@pytest.mark.parametrize(
-    "calldata_size,non_zero_data",
-    [
-        (size, nzd)
-        for size in [0, 32, 256, 1024]
-        for nzd in [True, False]
-        if not (size == 0 and nzd)
-    ],
+    "calldata_size,src_offset",
+    [(0, 0), (32, 0), (32, 1), (256, 0), (256, 1), (1024, 0), (1024, 1)],
 )
 def test_calldatacopy_from_call(
     benchmark_test: BenchmarkTestFiller,
-    fork: Fork,
     calldata_size: int,
-    fixed_src_dst: bool,
-    non_zero_data: bool,
-    tx_gas_limit: int,
+    src_offset: int,
 ) -> None:
-    """Benchmark CALLDATACOPY instruction."""
-    # If `non_zero_data` is True, we fill the calldata with deterministic
-    # random data.
-    data = (
-        Bytes([i % 256 for i in range(calldata_size)])
-        if non_zero_data
-        else Bytes()
-    )
-
-    intrinsic_gas_calculator = fork.transaction_intrinsic_cost_calculator()
-    min_gas = intrinsic_gas_calculator(calldata=data)
-    if min_gas > tx_gas_limit:
-        pytest.skip(
-            f"Intrinsic gas for calldata ({min_gas}) exceeds "
-            f"tx gas limit ({tx_gas_limit})"
-        )
-
-    # We create the contract that will be doing the CALLDATACOPY multiple
-    # times.
-    #
-    # If `non_zero_data` is True, we leverage CALLDATASIZE for the copy
-    # length. Otherwise, since we
-    # don't send zero data explicitly via calldata, PUSH the target size and
-    # use DUP1 to copy it.
-    setup = (
-        Bytecode()
-        if non_zero_data or calldata_size == 0
-        else Op.PUSH3(calldata_size)
-    )
-    src_dst = 0 if fixed_src_dst else Op.AND(Op.GAS, 7)
-    attack_block = Op.CALLDATACOPY(
-        src_dst,
-        src_dst,
-        Op.CALLDATASIZE if non_zero_data or calldata_size == 0 else Op.DUP1,
-    )
-
+    """Benchmark CALLDATACOPY copying the whole calldata of a call."""
+    # Source offset 1 reads one byte past the calldata end.
     benchmark_test(
         target_opcode=Op.CALLDATACOPY,
         code_generator=ExtCallGenerator(
-            setup=setup,
-            attack_block=attack_block,
-            tx_kwargs={"data": data},
+            attack_block=Op.CALLDATACOPY(0, src_offset, Op.CALLDATASIZE),
+            tx_kwargs={"data": Bytes([i % 256 for i in range(calldata_size)])},
         ),
     )
 
@@ -320,62 +256,38 @@ def test_returndatasize_zero(
     )
 
 
-@pytest.mark.repricing(fixed_dst=True)
-@pytest.mark.parametrize("mem_size", [0, 32, 256, 1024])
+@pytest.mark.repricing
 @pytest.mark.parametrize(
-    "return_size",
-    [0, 32, 256, 1024, 10 * 1024, 1024 * 1024],
-)
-@pytest.mark.parametrize(
-    "fixed_dst",
-    [
-        True,
-        False,
-    ],
+    "return_size,dst_offset",
+    [(0, 0), (32, 0), (32, 1), (256, 0), (256, 1), (1024, 0), (1024, 1)],
 )
 def test_returndatacopy(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
-    mem_size: int,
     return_size: int,
-    fixed_dst: bool,
+    dst_offset: int,
 ) -> None:
-    """Benchmark RETURNDATACOPY instruction."""
-    # Create the contract that will RETURN the data that will be used for
-    # RETURNDATACOPY.
-    # Random-ish data is injected at different points in memory to avoid
-    # making the content
-    # predictable. If `size` is 0, this helper contract won't be used.
-    code = (
-        Op.MSTORE8(0, Op.GAS)
-        + Op.MSTORE8(return_size // 2, Op.GAS)
-        + Op.MSTORE8(return_size - 1, Op.GAS)
-        + Op.RETURN(0, return_size)
-    )
-    helper_contract = pre.deploy_contract(code=code)
-
-    setup = Bytecode()
-    setup += Op.MSTORE8(mem_size - 1, 0xFF) if mem_size > 0 else Bytecode()
-    setup += (
-        Op.STATICCALL(address=helper_contract)
-        if return_size > 0
-        else Bytecode()
-    )
-
-    cleanup = (
-        Op.STATICCALL(address=helper_contract)
-        if return_size > 0
-        else Bytecode()
-    )
-    dst = 0 if fixed_dst else Op.MOD(Op.GAS, 7)
-
-    attack_block = Op.RETURNDATACOPY(dst, Op.PUSH0, Op.RETURNDATASIZE)
+    """Benchmark RETURNDATACOPY copying the whole return data to memory."""
+    # Size 0 makes no call, leaving the return data empty.
+    call = Bytecode()
+    if return_size > 0:
+        # GAS writes different bytes at the start, middle and end.
+        call = Op.STATICCALL(
+            address=pre.deploy_contract(
+                code=Op.MSTORE8(0, Op.GAS)
+                + Op.MSTORE8(return_size // 2, Op.GAS)
+                + Op.MSTORE8(return_size - 1, Op.GAS)
+                + Op.RETURN(0, return_size)
+            )
+        )
 
     benchmark_test(
         target_opcode=Op.RETURNDATACOPY,
         code_generator=JumpLoopGenerator(
-            setup=setup,
-            attack_block=attack_block,
-            cleanup=cleanup,
+            setup=call,
+            attack_block=Op.RETURNDATACOPY(
+                dst_offset, Op.PUSH0, Op.RETURNDATASIZE
+            ),
+            cleanup=call,
         ),
     )

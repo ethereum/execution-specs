@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 class ExecutionSpecsTransitionTool(TransitionTool):
     """Implementation of the EELS T8N for execution-spec-tests."""
 
-    supports_opcode_count: ClassVar[bool] = True
+    supports_opcode_count = True
     supports_blob_params: ClassVar[bool] = True
 
     def __init__(
@@ -72,11 +72,14 @@ class ExecutionSpecsTransitionTool(TransitionTool):
 
     def version(self) -> str:
         """Version of the t8n tool."""
-        # Use package metadata rather than `ethereum.__version__` to avoid
-        # importing `ethereum` here (see `__init__` for why it must stay lazy).
-        from importlib.metadata import version
+        if self.cached_version is None:
+            # Use package metadata rather than `ethereum.__version__` to
+            # avoid importing `ethereum` here (see `__init__` for why it must
+            # stay lazy).
+            from importlib.metadata import version
 
-        return version("ethereum-execution")
+            self.cached_version = version("ethereum-execution")
+        return self.cached_version
 
     def is_fork_supported(self, fork: Fork) -> bool:
         """Return True if the fork is supported by the tool."""
@@ -101,6 +104,9 @@ class ExecutionSpecsTransitionTool(TransitionTool):
         directly.
         """
         from execution_testing.evm_tools.t8n import T8N
+        from execution_testing.evm_tools.t8n.evm_trace.bal_witness import (
+            BalWitnessTracer,
+        )
         from execution_testing.evm_tools.t8n.evm_trace.count import (
             CountTracer,
         )
@@ -113,10 +119,10 @@ class ExecutionSpecsTransitionTool(TransitionTool):
 
         del slow_request, profiler
 
-        temp_dir = tempfile.TemporaryDirectory()
-
+        temp_dir: tempfile.TemporaryDirectory[str] | None = None
         tracers = None
         if self.trace:
+            temp_dir = tempfile.TemporaryDirectory()
             # TODO: Eip3155 traces still round-trip through tempfile
             # JSON — the tracer writes one ``trace-<i>.jsonl`` per tx
             # to ``output_basedir`` and ``collect_traces`` reads them
@@ -134,12 +140,35 @@ class ExecutionSpecsTransitionTool(TransitionTool):
                 )
             )
 
+        fork = transition_tool_data.fork
         count_tracer = None
-        if self.supports_opcode_count:
+        # The invariant checks excuse an ether or nonce shortfall only
+        # when SELFDESTRUCT ran, and only on forks where it can cause one.
+        if self.supports_opcode_count and (
+            self.opcode_count is not None
+            or (
+                self.invariant_checks
+                and (
+                    fork.selfdestruct_burns_balance()
+                    or fork.selfdestruct_deletes_existing_accounts()
+                )
+            )
+        ):
             count_tracer = CountTracer()
             if tracers is None:
                 tracers = GroupTracer()
             tracers.add(count_tracer)
+
+        bal_tracer = None
+        if (
+            self.invariant_checks
+            and not transition_tool_data.state_test
+            and fork.header_bal_hash_required()
+        ):
+            bal_tracer = BalWitnessTracer()
+            if tracers is None:
+                tracers = GroupTracer()
+            tracers.add(bal_tracer)
 
         t8n = T8N(
             transition_tool_data,
@@ -153,6 +182,9 @@ class ExecutionSpecsTransitionTool(TransitionTool):
             output.result.opcode_count = OpcodeCount.model_validate(
                 count_tracer.results()
             )
+
+        if bal_tracer is not None:
+            output.bal_witness = bal_tracer.witness()
 
         if debug_output_path:
             dump_files_to_directory(
@@ -175,11 +207,11 @@ class ExecutionSpecsTransitionTool(TransitionTool):
                 },
             )
 
-        if self.trace:
+        if temp_dir is not None:
             self.collect_traces(
                 output.result.receipts, temp_dir, debug_output_path
             )
-        temp_dir.cleanup()
+            temp_dir.cleanup()
 
         return output
 
@@ -223,6 +255,9 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
             "BlobCountExceededError"
         ),
         TransactionException.TYPE_3_TX_ZERO_BLOBS: "NoBlobDataError",
+        TransactionException.INSUFFICIENT_MAX_FEE_PER_GAS: (
+            "InsufficientMaxFeePerGasError"
+        ),
         TransactionException.INTRINSIC_GAS_TOO_LOW: (
             "InsufficientTransactionGasError"
         ),
@@ -236,6 +271,12 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         TransactionException.INITCODE_SIZE_EXCEEDED: "InitCodeTooLargeError",
         TransactionException.PRIORITY_GREATER_THAN_MAX_FEE_PER_GAS: (
             "PriorityFeeGreaterThanMaxFeeError"
+        ),
+        TransactionException.PRIORITY_OVERFLOW: (
+            "FeeOverflowError('Max priority fee per gas too high')"
+        ),
+        TransactionException.GASLIMIT_PRICE_PRODUCT_OVERFLOW: (
+            "MaxCostOverflowError"
         ),
         TransactionException.NONCE_MISMATCH_TOO_HIGH: (
             "NonceMismatchError('nonce too high')"
@@ -262,6 +303,12 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
             "Block access list exceeds gas limit"
         ),
         TransactionException.LOG_MISMATCH: "LogMismatchError",
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
+            "InvalidFrameError"
+        ),
+        TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
+            "FrameTransactionExecutionError"
+        ),
     }
     mapping_regex: ClassVar[Dict[ExceptionBase, str]] = {
         # An in-range r that is not the x-coordinate of any secp256k1 point:
@@ -272,9 +319,15 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         TransactionException.INVALID_SIGNATURE_VRS: (
             r"InvalidSignatureError\('r is not the x-coordinate"
         ),
-        # Temporary solution for issue #1981.
+        # A frame transaction's `max_fee` budget falling short raises
+        # its own error, next to the per-gas one in mapping_substring.
         TransactionException.INSUFFICIENT_MAX_FEE_PER_GAS: (
-            r"InsufficientMaxFeePerGasError|InvalidBlock"
+            r"InsufficientMaxFeeError"
+        ),
+        # The per-gas fee cap of the regular types and the `max_fee`
+        # budget of frame transactions overflow alike.
+        TransactionException.GASPRICE_OVERFLOW: (
+            r"FeeOverflowError\('Max fee (per gas )?too high'\)"
         ),
         TransactionException.TYPE_1_TX_PRE_FORK: (
             r"module '.*transactions' has no attribute "
@@ -292,5 +345,15 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_4_TX_PRE_FORK: (
             r"'.*transactions' has no attribute 'SetCodeTransaction'|"
             r"transaction type 4 is not supported in .*"
+        ),
+        # Frame-count violations are static frame transaction format
+        # errors, but ExecutionSpecs raises them as a dedicated
+        # exception class rather than InvalidFrameError.
+        # The "invalid frame ... field" messages come from the t8n
+        # transaction loader for field values the transaction types
+        # reject as they are constructed (undefined modes, flags, or
+        # schemes), which on a real client fail to decode.
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
+            r"FrameCountError|invalid frame (signature )?field"
         ),
     }

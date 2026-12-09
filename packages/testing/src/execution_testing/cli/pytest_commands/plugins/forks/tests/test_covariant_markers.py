@@ -2,6 +2,8 @@
 
 import pytest
 
+from execution_testing.forks import Bogota
+
 
 @pytest.mark.parametrize(
     "test_function,outcomes,error_string",
@@ -513,6 +515,124 @@ def test_fork_covariant_markers(
     if outcomes.get("errors"):
         assert error_string is not None
         assert error_string in "\n".join(result.stdout.lines)
+
+
+def test_with_all_protocol_verifiers(pytester: pytest.Pytester) -> None:
+    """
+    Test that `with_all_protocol_verifiers` yields one case for each
+    protocol verifier of the fork, and none of the fork's precompiles.
+    """
+    pytester.makepyfile(
+        """
+        import pytest
+        @pytest.mark.with_all_protocol_verifiers()
+        @pytest.mark.valid_from("Bogota")
+        @pytest.mark.valid_until("Bogota")
+        @pytest.mark.state_test_only
+        def test_case(state_test, fork, protocol_verifier):
+            assert protocol_verifier in fork.protocol_verifiers()
+            assert protocol_verifier not in fork.precompiles()
+        """
+    )
+    pytester.copy_example(
+        name="src/execution_testing/cli/pytest_commands/pytest_ini_files/pytest-fill.ini"
+    )
+    result = pytester.runpytest("-c", "pytest-fill.ini", "--fork", "Bogota")
+    # `--fork Bogota` also selects the transition fork into Bogota, which
+    # is parametrized with the same verifiers.
+    result.assert_outcomes(passed=2 * len(Bogota.protocol_verifiers()))
+
+
+def test_with_all_delegation_designations_sets_the_pre_default(
+    pytester: pytest.Pytester,
+) -> None:
+    """
+    Test that `with_all_delegation_designations` makes each designation of
+    the fork the default of `pre.fund_eoa` in its own case, that an
+    explicit designation overrides it, and that an unmarked test keeps the
+    EIP-7702 designation.
+    """
+    # A second designation for Prague, standing in for one a future fork
+    # adds: with only one, every case would write the default anyway.
+    pytester.makeconftest(
+        """
+        from execution_testing import Bytes
+        from execution_testing.forks import Prague
+
+
+        class OtherDesignation(Bytes):
+            def designate(self, address):
+                return Bytes(self + address)
+
+            def __str__(self):
+                return "other"
+
+
+        OTHER = OtherDesignation(b"\\xef\\x01\\x7f")
+        _designations = Prague.delegation_designations.__func__
+        Prague.delegation_designations = classmethod(
+            lambda cls: _designations(cls) + [OTHER]
+        )
+        """
+    )
+    pytester.makepyfile(
+        """
+        import pytest
+        from execution_testing import Address, DelegationDesignation
+
+        DELEGATE = Address(0x1234)
+
+
+        @pytest.mark.with_all_delegation_designations()
+        @pytest.mark.valid_from("Prague")
+        @pytest.mark.valid_until("Prague")
+        @pytest.mark.state_test_only
+        def test_marked(state_test, pre, fork, delegation_designation):
+            assert delegation_designation in fork.delegation_designations()
+            eoa = pre.fund_eoa(delegation=DELEGATE)
+            assert pre[eoa].code == delegation_designation.designate(DELEGATE)
+            own = pre.fund_eoa(delegation="Self")
+            assert pre[own].code == delegation_designation.designate(own)
+            # A designation without a delegation has nothing to designate.
+            with pytest.raises(ValueError):
+                pre.fund_eoa(delegation_designation=delegation_designation)
+            # An explicit designation overrides the parametrized default.
+            explicit = pre.fund_eoa(
+                delegation=DELEGATE,
+                delegation_designation=DelegationDesignation.ECDSA_ENABLED,
+            )
+            assert pre[explicit].code == (
+                DelegationDesignation.ECDSA_ENABLED.designate(DELEGATE)
+            )
+
+
+        @pytest.mark.valid_from("Prague")
+        @pytest.mark.valid_until("Prague")
+        @pytest.mark.state_test_only
+        def test_unmarked(state_test, pre):
+            eoa = pre.fund_eoa(delegation=DELEGATE)
+            assert pre[eoa].code == (
+                DelegationDesignation.ECDSA_ENABLED.designate(DELEGATE)
+            )
+        """
+    )
+    pytester.copy_example(
+        name="src/execution_testing/cli/pytest_commands/pytest_ini_files/pytest-fill.ini"
+    )
+    # In a subprocess: the conftest patches the `Prague` class, which would
+    # otherwise leak into the rest of this session.
+    result = pytester.runpytest_subprocess(
+        "-c", "pytest-fill.ini", "--fork", "Prague", "-v"
+    )
+    result.assert_outcomes(passed=3)
+    # The marker filled a case for the stand-in designation too.
+    result.stdout.fnmatch_lines(
+        [
+            "*::test_marked?*delegation_designation_ecdsa_enabled*",
+            "*::test_marked?*delegation_designation_other*",
+            "*::test_unmarked?*",
+        ]
+    )
 
 
 # -- filter_combinations marker tests --

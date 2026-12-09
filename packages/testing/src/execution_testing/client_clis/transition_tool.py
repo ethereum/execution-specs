@@ -203,8 +203,16 @@ class TransitionTool(EthereumCLI):
     call_counter: int = 0
     opcode_count: OpcodeCount | None = None
     opcode_count_per_block: List[OpcodeCount] | None = None
+    count_opcodes: bool = True
+    """Whether `reset_opcode_count` turns on opcode counting for a test."""
+    supports_opcode_count: bool = False
+    """Whether the tool counts opcodes, which can depend on its binary."""
 
-    supports_opcode_count: ClassVar[bool] = False
+    invariant_checks: bool = False
+    """Collect what `fill --invariant-checks` needs: the storage accesses
+    behind `TransitionToolOutput.bal_witness` on forks with block access
+    lists, and opcode counts on forks where a SELFDESTRUCT can excuse an
+    ether or nonce shortfall. Only the EELS transition tool honors it."""
     supports_xdist: ClassVar[bool] = True
     supports_blob_params: ClassVar[bool] = False
     attests_block_access_list_hash: ClassVar[bool] = True
@@ -313,10 +321,15 @@ class TransitionTool(EthereumCLI):
 
     def reset_opcode_count(self) -> None:
         """
-        Reset the opcode count to zero.
+        Reset the opcode count to zero, or to `None` (no counting) when
+        `count_opcodes` is off.
         """
-        self.opcode_count = OpcodeCount({})
-        self.opcode_count_per_block = []
+        if self.count_opcodes:
+            self.opcode_count = OpcodeCount({})
+            self.opcode_count_per_block = []
+        else:
+            self.opcode_count = None
+            self.opcode_count_per_block = None
 
     @dataclass
     class TransitionToolData:
@@ -330,6 +343,9 @@ class TransitionTool(EthereumCLI):
         reward: int
         blob_schedule: BlobSchedule | None
         state_test: bool = False
+        # The test corrupts the built block, so a backend that imports
+        # what it builds (``ClientBackend``) must leave this block out.
+        expect_invalid: bool = False
 
         @property
         def fork_name(self) -> str:
@@ -758,7 +774,7 @@ class TransitionTool(EthereumCLI):
                     if src.exists():
                         shutil.copyfile(src, debug_output_dir / name)
 
-        if self.supports_opcode_count:
+        if self.supports_opcode_count and self.opcode_count is not None:
             opcode_count_file_path = Path(temp_dir.name) / "opcodes.json"
             if opcode_count_file_path.exists():
                 opcode_count = OpcodeCount.model_validate_json(
@@ -855,7 +871,7 @@ class TransitionTool(EthereumCLI):
 
         if self.trace:
             args.append(trace_flag)
-        if self.supports_opcode_count:
+        if self.supports_opcode_count and self.opcode_count is not None:
             args.extend(["--opcode.count", "opcodes.json"])
 
         return args

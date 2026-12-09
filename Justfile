@@ -17,9 +17,20 @@ xdist_workers := env("PYTEST_XDIST_AUTO_NUM_WORKERS", "6")
 export PYTEST_XDIST_AUTO_NUM_WORKERS := ""
 evm_bin := env("EVM_BIN", "evm")
 latest_fork := "Bogota"
+# Fork the benchmark recipes fill for. Keep in sync with the benchmark
+# entries in .github/configs/feature.yaml (checked by test-ci-scripts).
+benchmark_fork := "Amsterdam"
+# PyPy 8 (pypy3.11.16+) uses the pp80 ABI tag, and our compiled dependencies
+# ship no pp80 wheels yet. Keep in sync with the PyPy pins in .github.
+pypy := "pypy3.11.15"
 
 # Use the faster sys.monitoring coverage core (default on 3.14, opt-in below).
 export COVERAGE_CORE := "sysmon"
+
+# Test files that use the `eels_base_coverage` marker. Recipes that select
+# the marker collect only these, which takes a third of the time and a
+# quarter of the memory of collecting all of `tests`.
+eels_base_coverage_files := "$(grep -rlI --include='test_*.py' --exclude-dir=ported_static eels_base_coverage tests)"
 
 # --- Helpers ---
 
@@ -191,10 +202,13 @@ fill-release *args:
 # --- Integration Tests ---
 
 # Fill the base coverage consensus tests using EELS with PyPy
-# Four workers leave room for the CI job's 3G heap per worker.
+# Skip the synthetic BPO scenarios: EELS has no spec fork for them, so each
+# worker builds a patched clone of the parent fork. The clone runs from a
+# temporary directory, so it adds no coverage of `src/ethereum`.
 [group('integration tests')]
 fill-pypy *args: (_tmp-logs "fill-pypy")
-    uv run --python pypy3.11 --no-dev --group test fill \
+    uv run --python {{ pypy }} --no-dev --group test fill \
+        -k "not BPOIncrease and not BPODecrease" \
         --skip-index \
         --output="{{ output_dir }}/fill-pypy/fixtures" \
         --no-html \
@@ -202,37 +216,35 @@ fill-pypy *args: (_tmp-logs "fill-pypy")
         -ra \
         --show-capture=no \
         --disable-warnings \
-        -m "eels_base_coverage and primary_format" \
-        -n auto --maxprocesses 4 \
+        -m eels_base_coverage \
+        --primary-format-only \
+        -n auto --maxprocesses 8 \
         --dist=loadgroup \
         --basetemp="{{ output_dir }}/fill-pypy/tmp" \
         --log-to "{{ output_dir }}/fill-pypy/logs" \
         --clean \
         --until "{{ latest_fork }}" \
-        --ignore=tests/ported_static \
         "$@" \
-        tests
+        {{ eels_base_coverage_files }}
 
 # Fill the base coverage consensus tests and run EELS against the fixtures
-# Eight fill workers: collecting through Bogota with sixteen exhausts the
-# CI runner's memory (workers die during collection, then xdist's
-# scheduler fails on the replacements).
 [group('integration tests')]
 json-loader *args: (_tmp "json-loader")
     uv run fill \
-        -m "eels_base_coverage and primary_format" \
+        -m eels_base_coverage \
+        --primary-format-only \
         --until "{{ latest_fork }}" \
-        -n auto --maxprocesses 8 --dist=loadgroup \
+        -n {{ xdist_workers }} --dist=loadgroup \
         --skip-index \
         --clean \
-        --ignore=tests/ported_static \
         --output="tests/json_loader/fixtures" \
         --cov-config=pyproject.toml \
         --cov=ethereum \
         --cov-branch \
         --cov-report=term \
         --durations=50 \
-        --cov-fail-under=85
+        --cov-fail-under=85 \
+        {{ eels_base_coverage_files }}
     uv run pytest \
         -m "not slow" \
         -n {{ xdist_workers }} --dist=loadfile \
@@ -319,7 +331,7 @@ test-tests *args: (_tmp "test-tests")
 # Run the testing package unit tests (with PyPy)
 [group('unit tests')]
 test-tests-pypy *args: (_tmp "test-tests-pypy")
-    cd packages/testing && uv run --python pypy3.11 --no-dev --group test pytest \
+    cd packages/testing && uv run --python {{ pypy }} --no-dev --group test pytest \
         -n auto --maxprocesses 6 \
         --basetemp="{{ output_dir }}/test-tests-pypy/tmp" \
         --ignore=src/execution_testing/cli/pytest_commands/plugins/filler/tests/test_benchmarking.py \
@@ -398,8 +410,9 @@ test-packaging: check-testing-imports build-wheels
 fill-benchmark *args: (_tmp-logs "fill-benchmark")
     uv run fill \
         --gas-benchmark-values 1 \
-        --fork "{{ latest_fork }}" \
-        -m "not slow and primary_format" \
+        --fork "{{ benchmark_fork }}" \
+        -m "not slow" \
+        --primary-format-only \
         -k "not test_return_revert" \
         -n {{ xdist_workers }} --dist=loadgroup \
         --skip-index \
@@ -419,7 +432,7 @@ bench-gas *args: (_tmp-logs "bench-gas")
         --generate-pre-alloc-groups \
         --evm-bin="{{ evm_bin }}" \
         --gas-benchmark-values 1 \
-        --fork Amsterdam \
+        --fork "{{ benchmark_fork }}" \
         -m "not slow" \
         -n auto --maxprocesses 10 --dist=loadgroup \
         --output="{{ output_dir }}/bench-gas/pre-alloc" \
@@ -432,8 +445,9 @@ bench-gas *args: (_tmp-logs "bench-gas")
     uv run fill \
         --evm-bin="{{ evm_bin }}" \
         --gas-benchmark-values 1 \
-        --fork Amsterdam \
-        -m "blockchain_test and primary_format and (not slow)" \
+        --fork "{{ benchmark_fork }}" \
+        -m "blockchain_test and not slow" \
+        --primary-format-only \
         -n auto --maxprocesses 10 --dist=loadgroup \
         --durations=20 \
         --output="{{ output_dir }}/bench-gas/fixtures" \
@@ -445,89 +459,72 @@ bench-gas *args: (_tmp-logs "bench-gas")
     @echo "==> Step 3/3: Running filled fixtures against EELS via json_loader"
     @rm -rf tests/json_loader/bench_gas_fixtures
     ln -sfn "{{ output_dir }}/bench-gas/fixtures" tests/json_loader/bench_gas_fixtures
-    cd tests/json_loader && uv run --python pypy3.11 --no-dev --group test pytest \
-        --fork Amsterdam \
+    cd tests/json_loader && uv run --python {{ pypy }} --no-dev --group test pytest \
+        --fork "{{ benchmark_fork }}" \
         --allow-post-state-hash \
         -n auto --maxprocesses 10 --dist=loadfile \
         --durations=20 \
         --basetemp="{{ output_dir }}/bench-gas/json-loader-tmp" \
         bench_gas_fixtures
 
-# Fill benchmark tests with --fixed-opcode-count 1
+# Smoke-test fill-stateful against a running hive --dev (needs HIVE_SIMULATOR)
 [group('benchmark tests')]
-bench-opcode *args: (_tmp-logs "bench-opcode")
-    uv run fill \
-        --evm-bin="{{ evm_bin }}" \
-        --fixed-opcode-count 1 \
-        --fork Amsterdam \
-        -m "repricing and not slow" \
-        -n auto --maxprocesses 10 --dist=loadgroup \
-        -k "not test_alt_bn128 and not test_bls12_381 and not test_modexp and not uncachable" \
-        --output="{{ output_dir }}/bench-opcode/fixtures" \
-        --basetemp="{{ output_dir }}/bench-opcode/tmp" \
-        --log-to "{{ output_dir }}/bench-opcode/logs" \
+fill-stateful-smoke *args: (_tmp "fill-stateful-smoke")
+    uv run fill-stateful \
+        --hive-mode \
+        --fork "{{ benchmark_fork }}" \
+        --gas-benchmark-values 1 \
+        --output="{{ output_dir }}/fill-stateful-smoke/fixtures" \
+        --basetemp="{{ output_dir }}/fill-stateful-smoke/tmp" \
         --clean \
         "$@" \
-        tests/benchmark/compute
-
-# Run benchmark_parser, then fill benchmark tests using its config
-[group('benchmark tests')]
-bench-opcode-config *args: (_tmp-logs "bench-opcode-config")
-    uv run benchmark_parser
-    uv run fill \
-        --evm-bin="{{ evm_bin }}" \
-        --fixed-opcode-count \
-        --fork Amsterdam \
-        -m "repricing and not slow" \
-        -n auto --maxprocesses 10 --dist=loadgroup \
-        -k "not test_alt_bn128 and not test_bls12_381 and not test_modexp and not uncachable" \
-        --output="{{ output_dir }}/bench-opcode-config/fixtures" \
-        --basetemp="{{ output_dir }}/bench-opcode-config/tmp" \
-        --log-to "{{ output_dir }}/bench-opcode-config/logs" \
-        --clean \
-        "$@" \
-        tests/benchmark/compute
+        tests/benchmark/compute/instruction/test_arithmetic.py \
+        tests/benchmark/compute/eip7928_block_level_access_lists/test_block_access_list.py
 
 # --- Docs ---
 
-export GEN_TEST_DOC_VERSION := "local"
 export DYLD_FALLBACK_LIBRARY_PATH := if os() == "macos" { "/opt/homebrew/lib" } else { "" }
 
-# Generate documentation for EELS using docc
+# rdocc (Rust port of docc) command. Defaults to `uv run rdocc`: the
+# binary-only wheel from the ethspecs/rdocc GitHub release, locked in the `doc`
+# dependency group. Override with RDOCC, e.g. a local build:
+#   RDOCC=../rdocc/target/release/rdocc just docs-spec
+rdocc := env("RDOCC", "uv run rdocc")
+
+# Generate documentation for EELS with rdocc (reads [tool.docc])
 [group('docs')]
 docs-spec $DOCC_SKIP_DIFFS=env_var_or_default("DOCC_SKIP_DIFFS", ""):
-    uv run docc --output "{{ output_dir }}/docs-spec"
-    uv run python -c 'import pathlib; print("documentation available under file://{0}".format(pathlib.Path(r"{{ output_dir }}") / "docs-spec" / "index.html"))'
+    {{ rdocc }} --output "{{ output_dir }}/docs-spec"
+    @echo "documentation available under file://{{ output_dir }}/docs-spec/index.html"
 
-# Generate documentation for EELS using docc, skipping the slow per-fork diff render
+# Generate documentation for EELS, skipping the per-fork diff pages
 [group('docs')]
 docs-spec-fast: (docs-spec "1")
 
-# Build spec docs in parallel shards for fast PR validation
+# Generate the untracked docs pages (test case reference, fill --help, ...)
 [group('docs')]
-docs-spec-parallel shards="4":
-    uv run python -m ethereum_spec_tools.docc_shards \
-        -n {{ shards }} -o "{{ output_dir }}/docs-spec-parallel"
+docs-gen *args:
+    uv run python docs/scripts/gen_docs.py "$@"
 
-# Build HTML site documentation with mkdocs
+# Build HTML site documentation with Zensical (output: .just/docs/site)
 [group('docs')]
-docs *args:
-    uv run mkdocs build --strict -d "{{ output_dir }}/docs/site" "$@"
+docs *args: docs-gen
+    uv run zensical build --strict "$@"
 
-# Build HTML site documentation with mkdocs (skip test case reference)
+# Build HTML site documentation with Zensical (partial test case reference)
 [group('docs')]
-docs-fast *args:
-    FAST_DOCS=True uv run mkdocs build --strict -d "{{ output_dir }}/docs/site" "$@"
+docs-fast *args: (docs-gen "--fast")
+    uv run zensical build --strict "$@"
 
-# Serve site documentation locally with mkdocs (live reload)
+# Serve site documentation locally with Zensical (live reload; pages are not regenerated)
 [group('docs')]
-docs-serve *args:
-    uv run mkdocs serve "$@"
+docs-serve *args: docs-gen
+    uv run zensical serve "$@"
 
-# Serve site documentation locally with mkdocs (skip test case reference)
+# Serve site documentation locally with Zensical (partial test case reference)
 [group('docs')]
-docs-serve-fast *args:
-    FAST_DOCS=True uv run mkdocs serve "$@"
+docs-serve-fast *args: (docs-gen "--fast")
+    uv run zensical serve "$@"
 
 # Lint markdown files (markdownlint)
 [group('docs')]

@@ -4,7 +4,7 @@ relevant transaction.
 """
 
 from dataclasses import fields
-from typing import Any, List
+from typing import Any, List, Tuple
 
 from ethereum_rlp import rlp
 from ethereum_types.bytes import Bytes, Bytes0, Bytes32
@@ -45,6 +45,20 @@ class TransactionLoad:
     def json_to_chain_id(self) -> U64:
         """Get chain ID for the transaction."""
         return hex_to_u64(self.raw.get("chainId", "0x01"))
+
+    def json_to_nonce_keys(self) -> Tuple[U256, ...]:
+        """Get the reserved nonce keys of a frame transaction."""
+        try:
+            return tuple(
+                hex_to_u256(nonce_key)
+                for nonce_key in self.raw.get("nonceKeys", [])
+            )
+        except (ValueError, OverflowError) as e:
+            # A key wider than 256 bits never decodes, so reject the
+            # transaction instead of crashing.
+            raise UnsupportedTxError(
+                None, "invalid frame field: nonce key out of range"
+            ) from e
 
     def json_to_nonce(self) -> U256:
         """Get the nonce for the transaction."""
@@ -127,6 +141,59 @@ class TransactionLoad:
             for blob_hash in self.raw.get("blobVersionedHashes")
         ]
 
+    def json_to_sender(self) -> Any:
+        """Get the explicit sender address of a frame transaction."""
+        return self.fork.hex_to_address(self.raw.get("sender"))
+
+    def json_to_fees(self) -> Any:
+        """Get the nested fee parameters of a frame transaction."""
+        return self.fork.TransactionFees(
+            max_fee=hex_to_uint(self.raw.get("maxFee")),
+            max_priority_fee_per_gas=hex_to_uint(
+                self.raw.get("maxPriorityFeePerGas")
+            ),
+        )
+
+    def json_to_frames(self) -> Any:
+        """Get the frames of a frame transaction."""
+        frames = []
+        for frame_data in self.raw.get("frames", []):
+            target_raw = frame_data.get("target")
+            if target_raw is None or target_raw in ("", "0x"):
+                to: Any = Bytes0(b"")
+            else:
+                to = self.fork.hex_to_address(target_raw)
+            try:
+                frame = self.fork.Frame(
+                    mode=self.fork.FrameMode(
+                        parse_hex_or_int(frame_data.get("mode", 0), Uint)
+                    ),
+                    flags=self.fork.FrameFlag(
+                        parse_hex_or_int(frame_data.get("flags", 0), Uint)
+                    ),
+                    to=to,
+                    gas_limits=self.fork.GasLimits(
+                        execution=parse_hex_or_int(
+                            frame_data.get("gasLimit", 0), U64
+                        ),
+                        state=parse_hex_or_int(
+                            frame_data.get("stateGasLimit", 0), U64
+                        ),
+                    ),
+                    value=parse_hex_or_int(frame_data.get("value", 0), U256),
+                    data=hex_to_bytes(frame_data.get("data", "0x")),
+                )
+            except (ValueError, OverflowError) as e:
+                # A field value the transaction types reject as they
+                # are constructed — an undefined mode, a reserved flag
+                # bit, an overflowing gas limit. Such a transaction
+                # never decodes, so reject it instead of crashing.
+                raise UnsupportedTxError(
+                    None, f"invalid frame field: {e}"
+                ) from e
+            frames.append(frame)
+        return tuple(frames)
+
     def json_to_v(self) -> U256:
         """Get the v value of the transaction."""
         return hex_to_u256(
@@ -177,7 +244,12 @@ class TransactionLoad:
         """Convert json transaction data to a transaction object."""
         if "type" in self.raw:
             tx_type = parse_hex_or_int(self.raw.get("type"), Uint)
-            if tx_type == Uint(4):
+            if tx_type == Uint(6):
+                if not self.fork.supports_tx_type(6):
+                    raise self.unsupported_tx_type(6)
+                tx_cls = self.fork.FrameTransaction
+                tx_byte_prefix = b"\x06"
+            elif tx_type == Uint(4):
                 if not self.fork.supports_tx_type(4):
                     raise self.unsupported_tx_type(4)
                 tx_cls = self.fork.SetCodeTransaction
@@ -203,7 +275,14 @@ class TransactionLoad:
             else:
                 raise ValueError(f"Unknown transaction type: {tx_type}")
         else:
-            if "authorizationList" in self.raw:
+            if "frames" in self.raw:
+                # Checked first: the frames identify the type before
+                # any field it shares with the other types.
+                if not self.fork.supports_tx_type(6):
+                    raise self.unsupported_tx_type(6)
+                tx_cls = self.fork.FrameTransaction
+                tx_byte_prefix = b"\x06"
+            elif "authorizationList" in self.raw:
                 if not self.fork.supports_tx_type(4):
                     raise self.unsupported_tx_type(4)
                 tx_cls = self.fork.SetCodeTransaction

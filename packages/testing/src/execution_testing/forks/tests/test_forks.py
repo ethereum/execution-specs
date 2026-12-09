@@ -4,12 +4,20 @@ import dataclasses
 from typing import Any, Dict, Iterator, List, Tuple, Type
 
 import pytest
+from ethereum.forks.bogota.vm.protocol_verifiers.mapping import (
+    PROTOCOL_VERIFIERS,
+)
 from pydantic import BaseModel
 
-from execution_testing.base_types import BlobSchedule
+from execution_testing.base_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    SECP256K1_VERIFIER,
+    BlobSchedule,
+)
 from execution_testing.vm import Opcodes
 
-from ..base_fork import BaseFork, BaseForkMeta, SystemCallPhase
+from ..base_fork import BaseFork, BaseForkMeta, GasDimension, SystemCallPhase
 from ..forks.eips.paris.eip_3675 import EIP3675
 from ..forks.forks import (
     BPO1,
@@ -17,6 +25,7 @@ from ..forks.forks import (
     BPO3,
     BPO4,
     BPO5,
+    BPO_SCENARIOS,
     Amsterdam,
     Berlin,
     Bogota,
@@ -29,6 +38,9 @@ from ..forks.forks import (
     Paris,
     Prague,
     Shanghai,
+    TangerineWhistle,
+    add_bpo_scenarios,
+    first_free_bpo_slot,
 )
 from ..forks.transition import (
     AmsterdamToBogotaAtTime15k,
@@ -45,6 +57,7 @@ from ..forks.transition import (
 )
 from ..helpers import (
     ALL_FORKS,
+    BPO_SCENARIO_FORKS,
     Fork,
     ForkAdapter,
     ForkOrNoneAdapter,
@@ -76,6 +89,9 @@ def test_transition_forks() -> None:
         transition_fork_from_to(Amsterdam, Bogota)
         == AmsterdamToBogotaAtTime15k
     )
+    assert transition_fork_from_to(BPO2, Amsterdam) == BPO2ToAmsterdamAtTime15k
+    assert transition_fork_to(BPO3) == {BPO2ToBPO3AtTime15k}
+    assert transition_fork_to(BPO4) == {BPO3ToBPO4AtTime15k}
 
     # Test forks transitioned to and from
     assert BerlinToLondonAt5.transitions_to() == London
@@ -405,6 +421,38 @@ def test_precompiles() -> None:  # noqa: D103
     assert sorted(Cancun.precompiles()) == list(range(1, 11))
 
 
+def test_protocol_verifiers() -> None:
+    """
+    The protocol verifiers arrive with EIP-8141, and none of them is a
+    precompile.
+    """
+    assert Amsterdam.protocol_verifiers() == []
+    assert Bogota.protocol_verifiers() == [
+        SECP256K1_VERIFIER,
+        P256_VERIFIER,
+        LEANSPHINCS_VERIFIER,
+    ]
+    assert not set(Bogota.protocol_verifiers()) & set(Bogota.precompiles())
+
+
+def test_protocol_verifier_addresses() -> None:
+    """
+    Each protocol verifier has an address of its own where EIP-8141 says
+    the final addresses must lie: inside the range EIP-1352 reserves for
+    precompiles and outside the range EIP-7587 reserves for RIPs. The
+    fork lists the verifiers that the specification evaluates.
+    """
+    verifiers = Bogota.protocol_verifiers()
+    assert len(set(verifiers)) == len(verifiers)
+    for verifier in verifiers:
+        address = int.from_bytes(verifier, "big")
+        assert 0 < address <= 0xFFFF
+        assert address not in range(0x100, 0x200)
+    assert {bytes(verifier) for verifier in verifiers} == {
+        bytes(verifier) for verifier in PROTOCOL_VERIFIERS
+    }
+
+
 @pytest.mark.parametrize("fork", sorted(ALL_FORKS, key=str), ids=str)
 def test_system_contract_request_types(fork: Fork) -> None:
     """
@@ -628,6 +676,101 @@ def test_blob_schedules(
         )
 
 
+@pytest.mark.parametrize("fork", [London, Amsterdam])
+@pytest.mark.parametrize(
+    "parent_base_fee_per_gas", [20, 7 * 10**8, 10**9, 10**9 + 7]
+)
+def test_base_fee_change_calculator_round_trip(
+    fork: Fork, parent_base_fee_per_gas: int
+) -> None:
+    """
+    Test that the gas returned for a reachable base fee yields that base
+    fee, for increases and decreases, including exact divisions.
+    """
+    gas_limit = 30_000_000
+    base_fee_per_gas = fork.base_fee_per_gas_calculator()
+    gas_for_base_fee = fork.base_fee_change_calculator()
+    for parent_gas_used in range(0, gas_limit + 1, 250_000):
+        required = base_fee_per_gas(
+            parent_base_fee_per_gas=parent_base_fee_per_gas,
+            parent_gas_used=parent_gas_used,
+            parent_gas_limit=gas_limit,
+        )
+        gas_used = gas_for_base_fee(
+            parent_base_fee_per_gas=parent_base_fee_per_gas,
+            parent_gas_limit=gas_limit,
+            required_base_fee_per_gas=required,
+        )
+        assert (
+            base_fee_per_gas(
+                parent_base_fee_per_gas=parent_base_fee_per_gas,
+                parent_gas_used=gas_used,
+                parent_gas_limit=gas_limit,
+            )
+            == required
+        )
+
+
+@pytest.mark.parametrize("fork", [London, Amsterdam])
+@pytest.mark.parametrize("parent_base_fee_per_gas", [1, 7, 8])
+def test_base_fee_change_calculator_minimum_increase(
+    fork: Fork, parent_base_fee_per_gas: int
+) -> None:
+    """
+    Test that the gas returned for the minimum base fee increase fits in
+    the parent gas limit, including base fees too small for the regular
+    increase to reach one wei.
+    """
+    gas_limit = 30_000_000
+    base_fee_per_gas = fork.base_fee_per_gas_calculator()
+    gas_for_base_fee = fork.base_fee_change_calculator()
+    required = parent_base_fee_per_gas + 1
+    gas_used = gas_for_base_fee(
+        parent_base_fee_per_gas=parent_base_fee_per_gas,
+        parent_gas_limit=gas_limit,
+        required_base_fee_per_gas=required,
+    )
+    assert gas_used <= gas_limit
+    assert (
+        base_fee_per_gas(
+            parent_base_fee_per_gas=parent_base_fee_per_gas,
+            parent_gas_used=gas_used,
+            parent_gas_limit=gas_limit,
+        )
+        == required
+    )
+
+
+@pytest.mark.parametrize("fork", [London, Amsterdam])
+@pytest.mark.parametrize("parent_base_fee_per_gas", [7, 100])
+@pytest.mark.parametrize(
+    "full_block", [False, True], ids=["decrease", "increase"]
+)
+def test_base_fee_change_calculator_unreachable(
+    fork: Fork, parent_base_fee_per_gas: int, full_block: bool
+) -> None:
+    """
+    Test that a base fee one step past what an empty or full block reaches
+    raises instead of returning gas outside the block.
+    """
+    gas_limit = 30_000_000
+    base_fee_per_gas = fork.base_fee_per_gas_calculator()
+    gas_for_base_fee = fork.base_fee_change_calculator()
+    reachable = base_fee_per_gas(
+        parent_base_fee_per_gas=parent_base_fee_per_gas,
+        parent_gas_used=gas_limit if full_block else 0,
+        parent_gas_limit=gas_limit,
+    )
+    with pytest.raises(AssertionError):
+        gas_for_base_fee(
+            parent_base_fee_per_gas=parent_base_fee_per_gas,
+            parent_gas_limit=gas_limit,
+            required_base_fee_per_gas=(
+                reachable + 1 if full_block else reachable - 1
+            ),
+        )
+
+
 def test_bpo_fork() -> None:  # noqa: D103
     assert Osaka.bpo_fork() is False
     assert BPO1.bpo_fork() is True
@@ -638,6 +781,65 @@ def test_bpo_fork() -> None:  # noqa: D103
     assert BPO1ToBPO2AtTime15k.fork_at().bpo_fork() is True
     assert BPO2ToBPO3AtTime15k.fork_at().bpo_fork() is True
     assert BPO3ToBPO4AtTime15k.fork_at().bpo_fork() is True
+
+
+def test_selfdestruct_burns_balance() -> None:
+    """SELFDESTRUCT can burn ether until EIP-8246."""
+    assert Frontier.selfdestruct_burns_balance() is True
+    assert BPO2.selfdestruct_burns_balance() is True
+    assert Amsterdam.selfdestruct_burns_balance() is False
+    assert Bogota.selfdestruct_burns_balance() is False
+    transition = BPO2ToAmsterdamAtTime15k
+    assert transition.fork_at(timestamp=14_999).selfdestruct_burns_balance()
+    assert not transition.fork_at(
+        timestamp=15_000
+    ).selfdestruct_burns_balance()
+
+
+def test_selfdestruct_deletes_existing_accounts() -> None:
+    """SELFDESTRUCT deletes any account until EIP-6780."""
+    assert Frontier.selfdestruct_deletes_existing_accounts() is True
+    assert Shanghai.selfdestruct_deletes_existing_accounts() is True
+    assert Cancun.selfdestruct_deletes_existing_accounts() is False
+    assert BPO2.selfdestruct_deletes_existing_accounts() is False
+    assert Amsterdam.selfdestruct_deletes_existing_accounts() is False
+    transition = ShanghaiToCancunAtTime15k
+    assert transition.fork_at(
+        timestamp=14_999
+    ).selfdestruct_deletes_existing_accounts()
+    assert not transition.fork_at(
+        timestamp=15_000
+    ).selfdestruct_deletes_existing_accounts()
+
+
+def test_block_gas_used_includes_refunds() -> None:
+    """The header's gas used counts refunds from EIP-7778."""
+    assert Frontier.block_gas_used_includes_refunds() is False
+    assert BPO2.block_gas_used_includes_refunds() is False
+    assert Amsterdam.block_gas_used_includes_refunds() is True
+    assert Bogota.block_gas_used_includes_refunds() is True
+    transition = BPO2ToAmsterdamAtTime15k
+    assert not transition.fork_at(
+        timestamp=14_999
+    ).block_gas_used_includes_refunds()
+    assert transition.fork_at(
+        timestamp=15_000
+    ).block_gas_used_includes_refunds()
+
+
+def test_block_gas_dimensions() -> None:
+    """EIP-8037 meters state gas apart from execution gas."""
+    execution = frozenset({GasDimension.EXECUTION})
+    both = frozenset({GasDimension.EXECUTION, GasDimension.STATE})
+    assert Frontier.block_gas_dimensions() == execution
+    assert BPO2.block_gas_dimensions() == execution
+    assert Amsterdam.block_gas_dimensions() == both
+    assert Bogota.block_gas_dimensions() == both
+    transition = BPO2ToAmsterdamAtTime15k
+    before = transition.fork_at(timestamp=14_999)
+    after = transition.fork_at(timestamp=15_000)
+    assert before.block_gas_dimensions() == execution
+    assert after.block_gas_dimensions() == both
 
 
 def test_fork_adapters() -> None:  # noqa: D103
@@ -727,20 +929,32 @@ class TestSelectedForkSetWithTransitionBoundaries:
         assert BPO1ToBPO2AtTime15k in result
         assert BPO2ToAmsterdamAtTime15k not in result
 
-    def test_until_amsterdam_includes_bpo_siblings(self) -> None:
-        """`--until=Amsterdam` pulls in the parallel BPO branch."""
+    def test_until_amsterdam_excludes_bpo_siblings(self) -> None:
+        """Keep speculative BPO siblings out of Amsterdam generation."""
         result = get_selected_fork_set(
             single_fork=set(),
             forks_from=set(),
             forks_until={Amsterdam},
         )
         normal = self._normal_forks(result)
-        assert {BPO1, BPO2, BPO3, BPO4, BPO5, Amsterdam} <= normal
-        assert BPO2ToBPO3AtTime15k in result
-        assert BPO3ToBPO4AtTime15k in result
+        assert {BPO1, BPO2, Amsterdam} <= normal
+        assert not ({BPO3, BPO4, BPO5} & normal)
+        increase, decrease = BPO_SCENARIOS[Amsterdam]
+        assert {
+            fork
+            for fork in self._transition_forks(result)
+            if fork.transitions_from() >= BPO2
+        } == {
+            BPO2ToAmsterdamAtTime15k,
+            transition_fork_from_to(Amsterdam, increase),
+            transition_fork_from_to(Amsterdam, decrease),
+        }
 
-    def test_from_osaka_until_amsterdam_spans_bpo_branch(self) -> None:
-        """`--from=Osaka --until=Amsterdam` spans the full BPO branch."""
+    def test_from_osaka_until_amsterdam_follows_ancestry(self) -> None:
+        """
+        Include only BPO ancestors and Amsterdam's own BPO scenarios in the
+        Osaka-to-Amsterdam range.
+        """
         result = get_selected_fork_set(
             single_fork=set(),
             forks_from={Osaka},
@@ -750,23 +964,19 @@ class TestSelectedForkSetWithTransitionBoundaries:
             Osaka,
             BPO1,
             BPO2,
-            BPO3,
-            BPO4,
-            BPO5,
             Amsterdam,
+            *BPO_SCENARIOS[Amsterdam],
         }
 
-    def test_until_amsterdam_bpo_siblings_disabled(self) -> None:
-        """`bpo_siblings=False` keeps the parallel BPO branch out."""
+    @pytest.mark.parametrize("fork", [BPO3, BPO4, BPO5])
+    def test_explicit_bpo_selection(self, fork: Fork) -> None:
+        """Retain explicit selection of speculative BPO forks."""
         result = get_selected_fork_set(
-            single_fork=set(),
+            single_fork={fork},
             forks_from=set(),
-            forks_until={Amsterdam},
-            bpo_siblings=False,
+            forks_until=set(),
         )
-        normal = self._normal_forks(result)
-        assert {BPO1, BPO2, Amsterdam} <= normal
-        assert not ({BPO3, BPO4, BPO5} & normal)
+        assert self._normal_forks(result) == {fork}
 
     def test_until_bpo2_excludes_later_bpo_siblings(self) -> None:
         """`--until=BPO2` must not pull in the later BPO branch."""
@@ -780,13 +990,19 @@ class TestSelectedForkSetWithTransitionBoundaries:
         assert not ({BPO3, BPO4, BPO5} & normal)
 
     def test_from_amsterdam_until_amsterdam_excludes_bpos(self) -> None:
-        """`--from=Amsterdam --until=Amsterdam` stays Amsterdam-only."""
+        """
+        `--from=Amsterdam --until=Amsterdam` adds only Amsterdam's own BPO
+        scenarios.
+        """
         result = get_selected_fork_set(
             single_fork=set(),
             forks_from={Amsterdam},
             forks_until={Amsterdam},
         )
-        assert self._normal_forks(result) == {Amsterdam}
+        assert self._normal_forks(result) == {
+            Amsterdam,
+            *BPO_SCENARIOS[Amsterdam],
+        }
 
 
 def test_blob_constants() -> None:  # noqa: D103
@@ -967,3 +1183,234 @@ def test_abstract_memoized_declarations_are_left_alone() -> None:
         declaration = BaseFork.__dict__[method_name]
         assert getattr(declaration, "__isabstractmethod__", False)
         assert not hasattr(declaration.__func__, "cache_info")
+
+
+def blob_schedule_of(fork: Type[BaseFork]) -> Tuple[int, int, int]:
+    """Return the target, max and update fraction of `fork`."""
+    return (
+        fork.target_blobs_per_block(),
+        fork.max_blobs_per_block(),
+        fork.blob_base_fee_update_fraction(),
+    )
+
+
+def assert_bpo_scenarios_fit(
+    fork: Type[BaseFork],
+    increase: Type[BaseFork],
+    decrease: Type[BaseFork],
+    slot: int,
+) -> None:
+    """Check the BPO increase and decrease generated for `fork`."""
+    target, max_blobs, fraction = blob_schedule_of(fork)
+    for scenario in (increase, decrease):
+        assert scenario.parent() is fork
+        assert scenario.bpo_fork()
+        assert not scenario.is_deployed()
+        assert scenario.ruleset_name() == f"BPO{slot}"
+        # Keep the rules of `fork`, only the blob schedule changes.
+        assert scenario.non_bpo_ancestor() is fork.non_bpo_ancestor()
+        assert scenario.transition_tool_name() == fork.transition_tool_name()
+        assert (
+            scenario.engine_new_payload_version()
+            == fork.engine_new_payload_version()
+        )
+        scenario_target, scenario_max, scenario_fraction = blob_schedule_of(
+            scenario
+        )
+        # Keep the ratio of max to target, rounded up.
+        assert scenario_max * target >= max_blobs * scenario_target
+        assert (scenario_max - 1) * target < max_blobs * scenario_target
+        # Scale the update fraction with the target, as on mainnet.
+        remainder = fraction * scenario_target - scenario_fraction * target
+        assert 0 <= remainder < target
+    assert all(
+        raised > value
+        for raised, value in zip(
+            blob_schedule_of(increase), blob_schedule_of(fork), strict=True
+        )
+    )
+    assert all(
+        lowered < value
+        for lowered, value in zip(
+            blob_schedule_of(decrease), blob_schedule_of(fork), strict=True
+        )
+    )
+    # A full blob transaction still fits a block after the decrease.
+    assert decrease.max_blobs_per_block() >= fork.max_blobs_per_tx()
+
+
+def test_every_fork_from_amsterdam_has_bpo_scenarios() -> None:
+    """Give each fork from Amsterdam on, and only those, BPO scenarios."""
+    assert set(BPO_SCENARIOS) == {
+        fork
+        for fork in ALL_FORKS
+        if fork >= Amsterdam and fork not in BPO_SCENARIO_FORKS
+    }
+    assert {Amsterdam, Bogota} <= set(BPO_SCENARIOS)
+
+
+@pytest.mark.parametrize(
+    "fork", list(BPO_SCENARIOS), ids=lambda fork: fork.name()
+)
+def test_bpo_scenarios_follow_their_fork(fork: Type[BaseFork]) -> None:
+    """Derive each BPO increase and decrease from the fork they follow."""
+    increase, decrease = BPO_SCENARIOS[fork]
+    assert increase.name() == f"{fork.name()}BPOIncrease"
+    assert decrease.name() == f"{fork.name()}BPODecrease"
+    assert_bpo_scenarios_fit(
+        fork, increase, decrease, slot=first_free_bpo_slot(fork)
+    )
+    for scenario, kind in ((increase, "Increase"), (decrease, "Decrease")):
+        transition = transition_fork_from_to(fork, scenario)
+        assert transition is not None
+        assert transition.name() == f"{fork.name()}ToBPO{kind}AtTime15k"
+        assert transition.fork_at(timestamp=14_999) is fork
+        assert transition.fork_at(timestamp=15_000) is scenario
+
+
+def test_amsterdam_bpo_scenarios() -> None:
+    """Raise Amsterdam's blob schedule by half, or lower it below."""
+    increase, decrease = BPO_SCENARIOS[Amsterdam]
+    assert blob_schedule_of(Amsterdam) == (14, 21, 11684671)
+    assert blob_schedule_of(increase) == (21, 32, 17527006)
+    assert blob_schedule_of(decrease) == (9, 14, 7511574)
+    # BPO1 and BPO2 already take the first two client slots, so both
+    # scenarios use the third.
+    assert first_free_bpo_slot(Amsterdam) == 3
+
+
+def test_bpo_scenarios_follow_a_new_fork() -> None:
+    """Derive the scenarios of a new fork from its own blob schedule."""
+
+    class NewFork(
+        Bogota,
+        deployed=False,
+        update_blob_constants={
+            "TARGET_BLOBS_PER_BLOCK": 12,
+            "MAX_BLOBS_PER_BLOCK": 18,
+            "BLOB_BASE_FEE_UPDATE_FRACTION": 12018519,
+        },
+    ):
+        """Change the blob schedule at a new named fork."""
+
+    try:
+        increase, decrease = add_bpo_scenarios(NewFork)
+        # A named fork with its own blob schedule takes no client BPO slot.
+        slot = first_free_bpo_slot(Bogota)
+        assert_bpo_scenarios_fit(NewFork, increase, decrease, slot=slot)
+        assert blob_schedule_of(increase) == (18, 27, 18027778)
+        assert blob_schedule_of(decrease) == (8, 12, 8012346)
+    finally:
+        Bogota._children.discard(NewFork)
+
+
+def test_bpo_scenarios_follow_a_new_bpo_fork() -> None:
+    """Move the scenarios of a new BPO fork onto the next client slots."""
+
+    class NewBPO(
+        Amsterdam,
+        bpo_fork=True,
+        deployed=False,
+        update_blob_constants={
+            "TARGET_BLOBS_PER_BLOCK": 16,
+            "MAX_BLOBS_PER_BLOCK": 24,
+            "BLOB_BASE_FEE_UPDATE_FRACTION": 13353910,
+        },
+    ):
+        """Raise the blob schedule after Amsterdam."""
+
+    try:
+        increase, decrease = add_bpo_scenarios(NewBPO)
+        # The new BPO fork takes the slot its parent left free, so its
+        # scenarios use the next one.
+        slot = first_free_bpo_slot(Amsterdam) + 1
+        assert_bpo_scenarios_fit(NewBPO, increase, decrease, slot=slot)
+        assert blob_schedule_of(increase) == (24, 36, 20030865)
+        assert blob_schedule_of(decrease) == (10, 15, 8346193)
+    finally:
+        Amsterdam._children.discard(NewBPO)
+
+
+@pytest.mark.parametrize("forks_until", [Amsterdam, Bogota])
+def test_bpo_scenarios_are_selected_with_their_fork(
+    forks_until: Type[BaseFork],
+) -> None:
+    """Select the scenarios of each fork in a range, not for a single fork."""
+    expected: set = set()
+    for fork in BPO_SCENARIOS:
+        if not Amsterdam <= fork <= forks_until:
+            continue
+        increase, decrease = BPO_SCENARIOS[fork]
+        expected |= {
+            increase,
+            decrease,
+            transition_fork_from_to(fork, increase),
+            transition_fork_from_to(fork, decrease),
+        }
+
+    def scenarios_in(selected: set) -> set:
+        return {
+            fork
+            for fork in selected
+            if (
+                fork.transitions_to()
+                if issubclass(fork, TransitionBaseClass)
+                else fork
+            )
+            in BPO_SCENARIO_FORKS
+        }
+
+    selected = get_selected_fork_set(
+        single_fork=set(),
+        forks_from={Amsterdam},
+        forks_until={forks_until},
+    )
+    assert scenarios_in(selected) == expected
+    single = get_selected_fork_set(
+        single_fork={forks_until}, forks_from=set(), forks_until=set()
+    )
+    assert scenarios_in(single) == set()
+
+
+@pytest.mark.parametrize("fork", [Frontier, Homestead], ids=str)
+@pytest.mark.parametrize("available_gas", [0, 63, 64, 100_000])
+def test_max_call_gas_forwarded_before_eip150(
+    fork: Type[BaseFork], available_gas: int
+) -> None:
+    """Test that a call can forward all the available gas before EIP-150."""
+    assert fork.max_call_gas_forwarded(available_gas) == available_gas
+
+
+@pytest.mark.parametrize(
+    "fork", [TangerineWhistle, Berlin, Osaka, Bogota], ids=str
+)
+@pytest.mark.parametrize(
+    "available_gas, forwarded",
+    [
+        (0, 0),
+        (63, 63),
+        (64, 63),
+        (127, 126),
+        (128, 126),
+        # `available - available // 64`, not `available * 63 // 64`, which
+        # is one less whenever `available` is not a multiple of 64.
+        (100_000, 98_438),
+    ],
+)
+def test_max_call_gas_forwarded_from_eip150(
+    fork: Type[BaseFork], available_gas: int, forwarded: int
+) -> None:
+    """Test that a call withholds one 64th of the gas from EIP-150 on."""
+    assert fork.max_call_gas_forwarded(available_gas) == forwarded
+
+
+@pytest.mark.parametrize(
+    "fork", [Frontier, Homestead, TangerineWhistle, Berlin, Bogota], ids=str
+)
+@pytest.mark.parametrize("gas", [0, 1, 62, 63, 64, 2300, 98_438, 1_000_003])
+def test_min_gas_for_call_forward(fork: Type[BaseFork], gas: int) -> None:
+    """Test that the least gas forwarding `gas` is exactly the boundary."""
+    available_gas = fork.min_gas_for_call_forward(gas)
+    assert fork.max_call_gas_forwarded(available_gas) >= gas
+    if available_gas > 0:
+        assert fork.max_call_gas_forwarded(available_gas - 1) < gas

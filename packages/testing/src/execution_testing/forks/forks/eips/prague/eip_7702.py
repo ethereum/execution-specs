@@ -19,6 +19,7 @@ from ....base_fork import (
     RefundTypes,
     TransactionIntrinsicCostCalculator,
 )
+from ....delegation_designation import DelegationDesignation
 from ....gas_costs import GasCosts
 
 
@@ -29,6 +30,13 @@ class EIP7702(BaseFork):
     def tx_types(cls) -> List[int]:
         """Set-code type transactions are introduced."""
         return [4] + super(EIP7702, cls).tx_types()
+
+    @classmethod
+    def delegation_designations(cls) -> List[DelegationDesignation]:
+        """The designation that an authorization sets is introduced."""
+        return [DelegationDesignation.ECDSA_ENABLED] + super(
+            EIP7702, cls
+        ).delegation_designations()
 
     @classmethod
     def gas_costs(cls) -> GasCosts:

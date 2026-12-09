@@ -1,5 +1,6 @@
 """Ethereum blockchain test spec definition and filler."""
 
+from hashlib import sha256
 from pprint import pprint
 from typing import (
     Any,
@@ -8,6 +9,7 @@ from typing import (
     Dict,
     Generator,
     List,
+    Mapping,
     Sequence,
     Tuple,
     Type,
@@ -30,6 +32,7 @@ from execution_testing.base_types import (
     HeaderNonce,
     HexNumber,
     Number,
+    Wei,
     ZeroPaddedHexNumber,
 )
 from execution_testing.client_clis import (
@@ -41,7 +44,6 @@ from execution_testing.client_clis import (
     TransitionTool,
 )
 from execution_testing.client_clis.cli_types import (
-    EnginePayloadMetadata,
     OpcodeCount,
 )
 from execution_testing.exceptions import (
@@ -72,6 +74,7 @@ from execution_testing.fixtures.blockchain import (
     FixtureBlockBase,
     FixtureConfig,
     FixtureEngineNewPayload,
+    FixtureExecutionPayload,
     FixtureExecutionPayloadModifier,
     FixtureHeader,
     FixtureTransaction,
@@ -84,10 +87,13 @@ from execution_testing.fixtures.common import (
     FixtureTransactionReceipt,
 )
 from execution_testing.fixtures.post_verifications import PostVerifications
-from execution_testing.forks import Fork, Requests
+from execution_testing.forks import Fork, Requests, TransitionFork
+from execution_testing.logging import get_logger
 from execution_testing.test_types import (
+    Account,
     Alloc,
     Environment,
+    PostStateContext,
     Removable,
     TestPhase,
     Transaction,
@@ -101,7 +107,111 @@ from execution_testing.test_types.chain_config_types import ChainConfigDefaults
 
 from .base import BaseTest, FillResult, OpMode, verify_result
 from .debugging import print_traces
-from .helpers import verify_block, verify_transactions
+from .helpers import (
+    RecordedPostStateContext,
+    verify_block,
+    verify_transactions,
+)
+from .invariants import BlockTotals, check_block_invariants
+
+logger = get_logger(__name__)
+
+DEFAULT_BLOCK_TIMESTAMP_INCREMENT = 12
+"""
+Seconds between a block and its parent when the block does not pin a
+timestamp of its own (see ``Block.set_environment``).
+"""
+
+MAX_SYNC_BLOCK_BLOB_PRICE_STEPS = 1024
+"""
+Steps of the blob price's Taylor series the appended sync block's fee
+context may need (see ``sync_block_context_unavailable``).
+
+Any value between a few hundred and a few million serves equally well:
+a uint256 cannot hold a price past about 177 steps, while the excess
+blob gas an expected-invalid header can pin needs on the order of a
+trillion.
+"""
+
+
+def sync_block_context_unavailable(
+    head: "FixtureHeader", test_fork: Fork | TransitionFork
+) -> str | None:
+    """
+    Return why no block can be built above ``head``, or ``None`` when
+    one can be.
+
+    These conditions are decided by the filler rather than declared by
+    the test, because each is a fact of arithmetic the fill can check
+    directly; asking authors to record them would mean re-deriving
+    spec constants inside test parametrizations, which goes stale
+    whenever a fork changes one. A client is no better off than the
+    filler in any of these cases: it cannot derive or parse a child of
+    such a header either.
+
+    The fork-arithmetic clauses judge the head under the fork the
+    appended block *itself* would be built under, resolved from
+    ``test_fork`` at that block's own number and timestamp. On a
+    transition chain this need not be the fork the head was built
+    under: the appended block sits one block later, and a timestamp
+    transition can fall between the two. Judging against the head's
+    fork, or against the chain's final fork, gets the wrong answer on
+    either side of that boundary.
+    """
+    # Type ceilings first: the fork of a block that cannot exist is
+    # not well-defined. Engine payload block numbers, timestamps, gas
+    # limits and slot numbers must fit uint64. The appended block takes
+    # its parent's block number plus one and its timestamp plus a fixed
+    # step; it inherits the parent's gas limit and takes its slot number
+    # plus one. Python integers do not wrap and `t8n` accepts some of the
+    # values, so unguarded these heads would not fill bare: the typed
+    # payload model rejects the overflowing child and fails the whole
+    # fill. The fields are semantic and never
+    # clamped or shifted; the fill declines the block instead.
+    if int(head.number) + 1 > 2**64 - 1:
+        return "the head's block number has no successor in uint64"
+    if int(head.gas_limit) > 2**64 - 1:
+        return "the head's gas limit does not fit uint64"
+    if int(head.timestamp) + DEFAULT_BLOCK_TIMESTAMP_INCREMENT > 2**64 - 1:
+        return "the head's timestamp leaves no uint64 room for a child"
+    if head.slot_number is not None and int(head.slot_number) + 1 > 2**64 - 1:
+        return "the head's slot number has no successor in uint64"
+    fork = test_fork.fork_at(
+        block_number=int(head.number) + 1,
+        timestamp=int(head.timestamp) + DEFAULT_BLOCK_TIMESTAMP_INCREMENT,
+    )
+    # The appended block inherits its parent's gas limit, and the
+    # fork's floor is not a constant: from Amsterdam on it is the
+    # budget an empty block's own access list needs.
+    if int(head.gas_limit) < fork.minimum_block_gas_limit():
+        return (
+            "the head's gas limit is below the fork's minimum, and the "
+            "appended block inherits it"
+        )
+    if head.excess_blob_gas is None or head.blob_gas_used is None:
+        return None
+    excess_blob_gas = int(head.excess_blob_gas)
+    # A child's excess blob gas is EIP-4844's calc_excess_blob_gas of
+    # the head: the two blob fields are summed, then the target is
+    # subtracted. The EIP writes this in unbounded integers, but the
+    # fill derives the field through EELS, which adds the two uint64
+    # fields as uint64 and raises when the sum does not fit. So the sum
+    # itself must fit, not just the result. Nothing is lost: a head
+    # whose fields sum past uint64 already fails validate_block in the
+    # EIP (blob_gas_used above the maximum, or an excess that does not
+    # derive from its own parent), and clients disagree on its child
+    # anyway (geth wraps the sum).
+    parent_blob_gas = excess_blob_gas + int(head.blob_gas_used)
+    if parent_blob_gas > 2**64 - 1:
+        return "the head's blob gas fields do not sum within uint64"
+    # From Osaka on (EIP-7918) a child's excess blob gas needs its
+    # parent's blob gas price, whose Taylor series takes one step per
+    # update fraction of that excess on an integer that grows at every
+    # step, so a head pinning an excess near 2**64 never finishes.
+    update_fraction = fork.blob_base_fee_update_fraction()
+    if excess_blob_gas > MAX_SYNC_BLOCK_BLOB_PRICE_STEPS * update_fraction:
+        return "the head's excess blob gas admits no evaluable blob price"
+    return None
 
 
 def environment_from_parent_header(parent: "FixtureHeader") -> "Environment":
@@ -150,37 +260,25 @@ def count_blobs(txs: List[Transaction]) -> int:
     )
 
 
-def payload_metadata_to_fixture(
-    meta: EnginePayloadMetadata,
-    *,
-    phase: TestPhase | None = None,
-) -> FixtureEngineNewPayload:
+def rejected_transactions_accessed_addresses(
+    txs: List[Transaction], rejected_indices: List[int]
+) -> List[Address]:
     """
-    Materialise an ``EnginePayloadMetadata`` into a fixture payload.
-
-    The client's ``execution_payload`` is forwarded verbatim — rebuilding
-    from fill's ``FixtureHeader`` would disagree on client-chosen fields
-    (``gas_limit``, etc.) and produce a mismatched ``block_hash``.
+    Return the sender, recipient and authorization authorities of each
+    rejected transaction, skipping authorities whose signer cannot be
+    recovered.
     """
-    version = meta.new_payload_version
-    response = meta.payload_response
-    params: List[Any] = [response.execution_payload]
-    if version >= 3:
-        blob_hashes = (
-            response.blobs_bundle.blob_versioned_hashes()
-            if response.blobs_bundle is not None
-            else []
-        )
-        params.append(blob_hashes)
-        params.append(meta.parent_beacon_block_root)
-    if version >= 4 and response.execution_requests is not None:
-        params.append(response.execution_requests)
-    return FixtureEngineNewPayload(
-        params=tuple(params),
-        new_payload_version=version,
-        forkchoice_updated_version=meta.forkchoice_updated_version,
-        phase=phase,
-    )
+    addresses: List[Address] = []
+    for index in rejected_indices:
+        tx = txs[index]
+        if tx.sender is not None:
+            addresses.append(Address(tx.sender))
+        if tx.to is not None:
+            addresses.append(tx.to)
+        for authorization in tx.authorization_list or []:
+            if authorization.signer is not None:
+                addresses.append(Address(authorization.signer))
+    return addresses
 
 
 class Header(CamelModel):
@@ -351,6 +449,10 @@ class Block(Header):
     """EIP-7928: override only the engine newPayload blockAccessList field."""
     engine_new_payload_slot_number: HexNumber | None = None
     """EIP-7843: override only the engine payload slotNumber field."""
+    engine_new_payload_block_hash: Hash | None = None
+    """Override only the engine payload blockHash (a hash mismatch)."""
+    engine_new_payload_parent_hash: Hash | None = None
+    """Override only the engine payload parentHash."""
     expected_gas_used: int | None = None
     """Expected gas used for the block."""
 
@@ -388,12 +490,33 @@ class Block(Header):
             overrides.append("engine_new_payload_block_access_list")
         if self.engine_new_payload_slot_number is not None:
             overrides.append("engine_new_payload_slot_number")
+        if self.engine_new_payload_block_hash is not None:
+            overrides.append("engine_new_payload_block_hash")
+        if self.engine_new_payload_parent_hash is not None:
+            overrides.append("engine_new_payload_parent_hash")
         if (
             self.expected_block_access_list is not None
             and self.expected_block_access_list.has_rlp_modifier
         ):
             overrides.append("expected_block_access_list.modify_rlp")
         return overrides
+
+    def sets_block_access_list(self) -> bool:
+        """
+        Return whether the test sets the block access list or its hash
+        instead of taking the one the transition tool builds.
+        """
+        return (
+            (
+                self.expected_block_access_list is not None
+                and self.expected_block_access_list.has_modifier
+            )
+            or self.engine_new_payload_block_access_list is not None
+            or (
+                self.rlp_modifier is not None
+                and self.rlp_modifier.block_access_list_hash is not None
+            )
+        )
 
     def set_environment(self, env: Environment) -> Environment:
         """
@@ -462,7 +585,8 @@ class Block(Header):
         else:
             assert env.parent_timestamp is not None
             new_env_values["timestamp"] = int(
-                Number(env.parent_timestamp) + 12
+                Number(env.parent_timestamp)
+                + DEFAULT_BLOCK_TIMESTAMP_INCREMENT
             )
 
         return env.copy(**new_env_values)
@@ -487,6 +611,19 @@ class BuiltBlock(CamelModel):
     block_access_list: BlockAccessList | None
     engine_new_payload_block_access_list: Bytes | None = None
     engine_new_payload_slot_number: HexNumber | None = None
+    engine_new_payload_block_hash: Hash | None = None
+    engine_new_payload_parent_hash: Hash | None = None
+
+    def record_landings(self, context: RecordedPostStateContext) -> None:
+        """Record in `context` that this block's transactions landed."""
+        context.record_block(
+            txs=self.txs,
+            fork=self.fork,
+            base_fee_per_gas=self.header.base_fee_per_gas,
+            excess_blob_gas=self.header.excess_blob_gas,
+            fee_recipient=self.header.fee_recipient,
+            block_reward=self.fork.get_reward(),
+        )
 
     def cumulative_gas_used(self) -> int:
         """Return the last receipt's cumulative gas used."""
@@ -507,6 +644,14 @@ class BuiltBlock(CamelModel):
         combined sum.
         """
         return int(self.result.gas_used)
+
+    def benchmark_gas_used(self) -> int:
+        """
+        Return the gas a benchmark records for this block.
+        """
+        if self.expected_exception is not None:
+            return self.block_gas_used()
+        return self.cumulative_gas_used()
 
     def get_fixture_block(
         self, *, include_receipts: bool = True
@@ -563,37 +708,45 @@ class BuiltBlock(CamelModel):
         """
         Propagate header changes and explicit overrides to the engine payload.
 
-        The engine ``ExecutionPayload`` schema does not carry
+        Every explicit ``engine_new_payload_*`` override is applied. The
+        engine ``ExecutionPayload`` schema does not carry
         ``block_access_list_hash`` directly; the corresponding payload
         field is the ``block_access_list`` body. Removing the header hash
         therefore removes the payload field. Adding or changing the hash
         is reflected in ``blockHash`` without synthesizing a BAL body.
         """
-        if self.engine_new_payload_slot_number is not None:
-            return FixtureExecutionPayloadModifier(
-                slot_number=self.engine_new_payload_slot_number,
-            )
-        if self.engine_new_payload_block_access_list is not None:
-            return FixtureExecutionPayloadModifier(
-                block_access_list=self.engine_new_payload_block_access_list,
-            )
-        if self.rlp_modifier is None:
-            return None
-        bal_hash_override = self.rlp_modifier.block_access_list_hash
-        if bal_hash_override is None:
-            return None
-        if bal_hash_override is Header.REMOVE_FIELD:
-            return FixtureExecutionPayloadModifier(
-                block_access_list=(
-                    FixtureExecutionPayloadModifier.REMOVE_FIELD
+        overrides: Dict[str, Any] = {
+            name: value
+            for name, value in (
+                ("slot_number", self.engine_new_payload_slot_number),
+                (
+                    "block_access_list",
+                    self.engine_new_payload_block_access_list,
                 ),
+                ("block_hash", self.engine_new_payload_block_hash),
+                ("parent_hash", self.engine_new_payload_parent_hash),
             )
-        # Do not introduce an unsupported pre-fork payload field when the
-        # intended defect is the header hash. API field-presence tests use
-        # an explicit engine_new_payload_block_access_list override.
-        return None
+            if value is not None
+        }
+        # Only a removed header hash changes the payload: a changed hash shows
+        # in blockHash, and synthesizing a body would add an unsupported
+        # pre-fork payload field. API field-presence tests use an explicit
+        # engine_new_payload_block_access_list override.
+        if (
+            "block_access_list" not in overrides
+            and self.rlp_modifier is not None
+            and self.rlp_modifier.block_access_list_hash is Header.REMOVE_FIELD
+        ):
+            overrides["block_access_list"] = (
+                FixtureExecutionPayloadModifier.REMOVE_FIELD
+            )
+        if not overrides:
+            return None
+        return FixtureExecutionPayloadModifier(**overrides)
 
-    def get_fixture_engine_new_payload(self) -> FixtureEngineNewPayload:
+    def get_fixture_engine_new_payload(
+        self, *, phase: TestPhase | None = None
+    ) -> FixtureEngineNewPayload:
         """Get a FixtureEngineNewPayload from the built block."""
         return FixtureEngineNewPayload.from_fixture_header(
             fork=self.fork,
@@ -607,6 +760,8 @@ class BuiltBlock(CamelModel):
             execution_payload_modifier=self.engine_payload_modifier(),
             validation_error=self.expected_exception,
             error_code=self.engine_api_error_code,
+            # Left out when unset, so the phase is derived from the txs.
+            **({} if phase is None else {"phase": phase}),
         )
 
     def verify_transactions(
@@ -668,17 +823,10 @@ class BuiltBlock(CamelModel):
         )
 
 
-class TestingBuildBlock(BuiltBlock):
-    """
-    ``BuiltBlock`` from a live-client backend; carries the engine payload
-    so ``make_stateful_fixture`` can record what the client built.
-    """
-
-    __test__ = False  # "Test" prefix; keep pytest from collecting it
-
-    model_config = CamelModel.model_config | {"arbitrary_types_allowed": True}
-
-    engine_payload: EnginePayloadMetadata
+PAYLOAD_HEADER_FIELDS = frozenset(FixtureHeader.model_fields) & frozenset(
+    FixtureExecutionPayload.model_fields
+)
+"""Header fields that the engine ``ExecutionPayload`` carries by name."""
 
 
 GENESIS_ENVIRONMENT_DEFAULTS: Dict[str, Any] = {
@@ -761,6 +909,96 @@ def _split_blocks_by_phase(blocks: List[Block]) -> List[Block]:
     return out
 
 
+def _unsupported_stateful_reasons(block: Block) -> List[str]:
+    """
+    Return the reasons ``fill-stateful`` cannot fill ``block``.
+
+    The client builds every block, so it only ever seals a valid one. An
+    invalid block is that block with header fields overridden by
+    ``rlp_modifier``, or with its block access list rewritten by
+    ``expected_block_access_list.modify``; anything else that must change
+    the block body, or that the execution payload cannot carry, is out of
+    reach.
+    """
+    reasons: List[str] = []
+    rewrites_bal = (
+        block.expected_block_access_list is not None
+        and block.expected_block_access_list.has_modifier
+    )
+    if block.rlp_modifier is None:
+        if block.exception is not None and not rewrites_bal:
+            reasons.append(
+                "it has no `rlp_modifier` and does not rewrite the block "
+                "access list (a transaction-level exception needs the "
+                "client to build an invalid block)"
+            )
+    else:
+        if block.exception is None:
+            reasons.append(
+                "it has an `rlp_modifier` but no `exception`, so the "
+                "payload would be forwarded as the client sealed it"
+            )
+        overrides = block.rlp_modifier.model_dump(exclude_none=True)
+        not_in_payload = sorted(overrides.keys() - PAYLOAD_HEADER_FIELDS)
+        if not_in_payload:
+            reasons.append(
+                f"`rlp_modifier` sets {not_in_payload}, which the "
+                "execution payload does not carry"
+            )
+        removed = sorted(
+            k for k, v in overrides.items() if isinstance(v, Removable)
+        )
+        if removed:
+            reasons.append(f"`rlp_modifier` removes {removed}")
+    if block.requests is not None:
+        reasons.append("it overrides `requests`")
+    payload_only = block.engine_payload_only_overrides()
+    if payload_only:
+        reasons.append(f"it sets {payload_only}")
+    if block.exception is not None and block.phase == TestPhase.SETUP:
+        reasons.append("it is a setup-phase block")
+    return reasons
+
+
+def validate_stateful_blocks(blocks: List[Block]) -> None:
+    """
+    Refuse a block sequence ``fill-stateful`` cannot fill.
+
+    Checked before any block reaches the client: a rejection halfway
+    through would leave it on a half-built test chain.
+    """
+    for index, block in enumerate(blocks):
+        reasons = _unsupported_stateful_reasons(block)
+        if reasons:
+            raise NotImplementedError(
+                f"fill-stateful cannot fill block {index}: "
+                + "; ".join(reasons)
+            )
+
+
+def block_totals(block: BuiltBlock) -> BlockTotals:
+    """Return the totals of a block a blockchain test built."""
+    header = block.header
+    blob_gas_price = 0
+    if header.excess_blob_gas is not None:
+        blob_gas_price = block.fork.blob_gas_price_calculator()(
+            excess_blob_gas=int(header.excess_blob_gas)
+        )
+    # EIP-4895 withdrawal amounts are in gwei.
+    withdrawn = sum(int(w.amount) for w in block.withdrawals or [])
+    return BlockTotals(
+        gas_limit=int(header.gas_limit),
+        gas_used=block.block_gas_used(),
+        receipts_gas_used=block.cumulative_gas_used(),
+        base_fee_per_gas=int(header.base_fee_per_gas or 0),
+        blob_gas_used=int(header.blob_gas_used or 0),
+        blob_gas_price=blob_gas_price,
+        # No ommer rewards: `Block.ommers` never reaches the t8n, which
+        # pays none. Count them here if a test ever builds real ommers.
+        issued=block.fork.get_reward() + withdrawn * Wei("1 gwei"),
+    )
+
+
 class BlockchainTest(BaseTest):
     """Filler type that tests multiple blocks (valid or invalid) in a chain."""
 
@@ -781,7 +1019,6 @@ class BlockchainTest(BaseTest):
     """
     Include transaction receipts in the fixture output.
     """
-
     supported_fixture_formats: ClassVar[
         Sequence[FixtureFormat | LabeledFixtureFormat]
     ] = [
@@ -807,6 +1044,22 @@ class BlockchainTest(BaseTest):
     }
 
     @classmethod
+    def genesis_pre_allocation(
+        cls,
+        *,
+        fork: Fork | TransitionFork,
+        fixture_format: FixtureFormat | LabeledFixtureFormat,
+    ) -> Mapping:
+        """
+        Return the fork's blockchain pre-allocation.
+
+        The allocation can only be set at genesis, so a transition fork
+        allocates the accounts of the fork it transitions to.
+        """
+        del fixture_format
+        return fork.transitions_to().pre_allocation_blockchain()
+
+    @classmethod
     def discard_fixture_format_by_marks(
         cls,
         fixture_format: FixtureFormat | LabeledFixtureFormat,
@@ -822,9 +1075,12 @@ class BlockchainTest(BaseTest):
             and "blockchain_test_only" in marker_names
         ):
             return True
+        engine_formats: List[FixtureFormat] = [
+            BlockchainEngineFixture,
+            BlockchainEngineXFixture,
+        ]
         if (
-            fixture_format
-            not in [BlockchainEngineFixture, BlockchainEngineXFixture]
+            fixture_format not in engine_formats
             and "blockchain_test_engine_only" in marker_names
         ):
             return True
@@ -903,7 +1159,7 @@ class BlockchainTest(BaseTest):
         return Environment(**(GENESIS_ENVIRONMENT_DEFAULTS | modified_values))
 
     def make_genesis(
-        self, *, apply_pre_allocation_blockchain: bool
+        self, fixture_format: FixtureFormat | LabeledFixtureFormat
     ) -> Tuple[Alloc, FixtureBlock]:
         """Create a genesis block from the blockchain test definition."""
         env = self.get_genesis_environment()
@@ -915,14 +1171,9 @@ class BlockchainTest(BaseTest):
             or env.parent_beacon_block_root == Hash(0)
         ), "parent_beacon_block_root must be empty at genesis"
 
-        pre_alloc = self.pre
-        if apply_pre_allocation_blockchain:
-            pre_alloc = Alloc.merge(
-                Alloc.model_validate(
-                    self.fork.transitions_to().pre_allocation_blockchain()
-                ),
-                pre_alloc,
-            )
+        pre_alloc = self.genesis_alloc(
+            self.pre, fork=self.fork, fixture_format=fixture_format
+        )
         if empty_accounts := pre_alloc.empty_accounts():
             raise Exception(f"Empty accounts in pre state: {empty_accounts}")
         if pre_alloc.state_commitment() is None:
@@ -950,11 +1201,11 @@ class BlockchainTest(BaseTest):
         previous_alloc: Alloc | LazyAlloc,
     ) -> BuiltBlock:
         """
-        Generate common block data for both make_fixture and make_hive_fixture.
+        Generate the block data every ``make_*_fixture`` builds from.
 
-        ``t8n`` is any backend satisfying ``FillerBackend``. The
-        default compute path passes a concrete ``TransitionTool``; stateful
-        filling will pass an ``ClientBackend`` that drives
+        ``t8n`` is any backend satisfying ``FillerBackend``. The default
+        compute path passes a concrete ``TransitionTool``; stateful
+        filling passes a ``ClientBackend`` that drives
         ``testing_buildBlockV1`` against a live client.
         """
         env = block.set_environment(previous_env)
@@ -990,7 +1241,7 @@ class BlockchainTest(BaseTest):
                 )
                 for tx in txs
             ]
-        txs = [tx.with_signature_and_sender() for tx in txs]
+        txs = [tx.with_signature_and_sender(fork=fork) for tx in txs]
 
         if (failing_tx_count := len([tx for tx in txs if tx.error])) > 0:
             if failing_tx_count > 1:
@@ -1015,6 +1266,7 @@ class BlockchainTest(BaseTest):
                 chain_id=self.chain_id,
                 reward=fork.get_reward(),
                 blob_schedule=fork.blob_schedule(),
+                expect_invalid=block.exception is not None,
             ),
             slow_request=self.is_tx_gas_heavy_test,
         )
@@ -1036,25 +1288,62 @@ class BlockchainTest(BaseTest):
                 int(env.slot_number) if env.slot_number is not None else 0
             )
 
+        # ``env`` is the block the test asked for and the result is the
+        # block the backend built, so the result wins wherever it reports
+        # a field: a client chooses some of them itself (``gas_limit``).
         header = FixtureHeader(
             **(
-                transition_tool_output.result.model_dump(
-                    exclude_none=True,
-                    exclude={"blob_gas_used", "transactions_trie"},
-                )
-                | env.model_dump(
+                env.model_dump(
                     exclude_none=True,
                     exclude={"blob_gas_used", "slot_number"},
                 )
+                | {
+                    "blob_gas_used": blob_gas_used,
+                    "extra_data": (
+                        block.extra_data
+                        if block.extra_data is not None
+                        else b""
+                    ),
+                    "slot_number": slot_number_value,
+                }
+                | transition_tool_output.result.model_dump(
+                    exclude_none=True,
+                    exclude={
+                        "blob_gas_used",
+                        "transactions_trie",
+                        "block_hash",
+                    },
+                )
             ),
-            blob_gas_used=blob_gas_used,
             transactions_trie=Transaction.list_root(txs),
-            extra_data=(
-                block.extra_data if block.extra_data is not None else b""
-            ),
-            slot_number=slot_number_value,
             fork=fork,
         )
+
+        # Every header field the test set is one it asked for: a backend
+        # that built anything else would fill a different test. A test
+        # changes a computed field with ``rlp_modifier`` instead.
+        for field in Header.model_fields:
+            requested = getattr(block, field)
+            if requested is None or isinstance(requested, Removable):
+                continue
+            if getattr(header, field) != requested:
+                raise Exception(
+                    f"test correctness: block number {int(env.number)} sets "
+                    f"`{field}` to {requested}, but the built block carries "
+                    f"{getattr(header, field)}"
+                )
+
+        # A backend that sealed the block reports its hash, which every
+        # header field, including those it does not report, must match.
+        sealed_hash = transition_tool_output.result.block_hash
+        if sealed_hash is not None:
+            built_hash = header.block_hash
+            if built_hash != sealed_hash:
+                raise Exception(
+                    f"block number {int(env.number)}: the header hashes to "
+                    f"{built_hash}, but the backend sealed {sealed_hash}; a "
+                    "header field it does not report differs from its own"
+                )
 
         if block.header_verify is not None:
             # Verify the header after transition tool processing.
@@ -1102,6 +1391,13 @@ class BlockchainTest(BaseTest):
         t8n_bal: BlockAccessList | None = None
         if t8n_bal_rlp is not None:
             t8n_bal = BlockAccessList.from_rlp(t8n_bal_rlp)
+            if sealed_hash is not None and t8n_bal.rlp != t8n_bal_rlp:
+                raise Exception(
+                    f"block number {int(env.number)}: the backend encodes its "
+                    "block access list differently from the canonical "
+                    "encoding, so the payload, rebuilt from the decoded list, "
+                    "would not carry the sealed bytes"
+                )
 
         if fork.header_bal_hash_required():
             assert t8n_bal is not None, (
@@ -1119,6 +1415,36 @@ class BlockchainTest(BaseTest):
                     f"computed hash from BAL: {header.block_access_list_hash} "
                     f"!= {computed_block_access_list_hash}"
                 )
+
+        rejected_indices = [
+            int(rejected_tx.index)
+            for rejected_tx in (
+                transition_tool_output.result.rejected_transactions
+            )
+        ]
+        if t8n_bal is not None and rejected_indices and sealed_hash is None:
+            # The transition tool numbers transactions by the count of
+            # accepted ones, as clients do. The block body still carries the
+            # rejected transactions, so move each index to its transaction's
+            # position in the body, and the post-execution index after the
+            # last one. This keeps the fixture the same whichever transition
+            # tool fills it.
+            body_positions = [
+                position
+                for position, _ in enumerate(txs, start=1)
+                if position - 1 not in rejected_indices
+            ]
+            post_execution_index = len(body_positions) + 1
+
+            def body_position(index: int) -> int:
+                if index == 0:
+                    return 0
+                if index == post_execution_index:
+                    return len(txs) + 1
+                return body_positions[index - 1]
+
+            t8n_bal = t8n_bal.with_remapped_indices(body_position)
+            header.block_access_list_hash = Hash(t8n_bal.rlp.keccak256())
 
         if block.rlp_modifier is not None:
             # Modify any parameter specified in the `rlp_modifier` after
@@ -1182,7 +1508,38 @@ class BlockchainTest(BaseTest):
                     "arbitrary bytes."
                 )
 
-        built_block_kwargs: Dict[str, Any] = dict(
+        if (
+            bal is not None
+            and rejected_indices
+            and not block.sets_block_access_list()
+            and sealed_hash is None
+        ):
+            # The transition tool leaves rejected transactions out of the
+            # BAL, so add the accounts they touch; otherwise the BAL would be
+            # a second defect. A BAL the test sets, or one a client built, is
+            # kept as it is.
+            bal = bal.with_accounts(
+                rejected_transactions_accessed_addresses(txs, rejected_indices)
+            )
+            header.block_access_list_hash = Hash(bal.rlp.keccak256())
+            max_items = (
+                header.gas_limit // fork.gas_costs().BLOCK_ACCESS_LIST_ITEM
+            )
+            # A block the transition tool rejects itself is reported below.
+            if (
+                transition_tool_output.result.block_exception is None
+                and bal.item_count() > max_items
+            ):
+                raise Exception(
+                    f"test correctness: block number {int(env.number)} "
+                    "rejects a transaction, and listing the accounts it "
+                    f"touches takes the block access list to "
+                    f"{bal.item_count()} items, over the EIP-7928 cap of "
+                    f"{max_items} at this gas limit. The fixture would carry "
+                    "two defects and name one. Raise the block gas limit."
+                )
+
+        built_block = BuiltBlock(
             header=header,
             alloc=transition_tool_output.alloc,
             state_root=transition_tool_output.result.state_root,
@@ -1205,31 +1562,29 @@ class BlockchainTest(BaseTest):
             engine_new_payload_slot_number=(
                 block.engine_new_payload_slot_number
             ),
+            engine_new_payload_block_hash=block.engine_new_payload_block_hash,
+            engine_new_payload_parent_hash=(
+                block.engine_new_payload_parent_hash
+            ),
         )
-        built_block: BuiltBlock
-        if transition_tool_output.engine_payload is not None:
-            built_block = TestingBuildBlock(
-                **built_block_kwargs,
-                engine_payload=transition_tool_output.engine_payload,
-            )
-        else:
-            built_block = BuiltBlock(**built_block_kwargs)
 
         try:
-            rejected_txs = built_block.verify_transactions(
-                transition_tool_exceptions_reliable=t8n.exception_mapper.reliable,
-            )
+            rejected_txs: List[int] = []
+            # A client never imports a block the test corrupts, so it
+            # leaves no receipts to verify the transactions against.
+            if sealed_hash is None or block.exception is None:
+                rejected_txs = built_block.verify_transactions(
+                    transition_tool_exceptions_reliable=t8n.exception_mapper.reliable,
+                )
             if (
                 not rejected_txs
                 and block.rlp_modifier is None
                 and block.requests is None
                 and not block.skip_exception_verification
-                and block.engine_new_payload_block_access_list is None
                 and block.engine_new_payload_slot_number is None
-                and not (
-                    block.expected_block_access_list is not None
-                    and block.expected_block_access_list.has_modifier
-                )
+                and block.engine_new_payload_block_hash is None
+                and block.engine_new_payload_parent_hash is None
+                and not block.sets_block_access_list()
             ):
                 # Only verify block level exception if: - No transaction
                 # exception was raised, because these are not reported as block
@@ -1279,20 +1634,52 @@ class BlockchainTest(BaseTest):
                 "block so that only the transaction is invalid."
             )
 
+        # A state test's blockchain form adds only the block access list
+        # to what the state form checked, so a fork without one skips it.
+        from .state import StateTest
+
+        from_state_test = self._from_test is not None and issubclass(
+            self._from_test, StateTest
+        )
+        if (
+            self.invariant_checks
+            and block.exception is None
+            and not (from_state_test and t8n_bal is None)
+        ):
+            check_block_invariants(
+                block_access_list_only=from_state_test,
+                fork=fork,
+                pre_alloc=(
+                    previous_alloc.materialize()
+                    if isinstance(previous_alloc, LazyAlloc)
+                    else previous_alloc
+                ),
+                post_alloc=transition_tool_output.alloc.materialize(),
+                result=transition_tool_output.result,
+                txs=txs,
+                totals=block_totals(built_block),
+                block_access_list=t8n_bal,
+                bal_witness=transition_tool_output.bal_witness,
+                block_number=int(header.number),
+            )
+
         return built_block
 
     def verify_post_state(
         self,
+        *,
         t8n: FillerBackend,
-        t8n_state: Alloc,
+        pre_alloc: Alloc,
+        got_alloc: Alloc,
+        context: PostStateContext,
         expected_state: Alloc | None = None,
     ) -> None:
         """Verify post alloc after all block/s or payload/s are generated."""
         try:
-            if expected_state:
-                expected_state.verify_post_alloc(t8n_state)
-            else:
-                self.post.verify_post_alloc(t8n_state)
+            expected_state = expected_state if expected_state else self.post
+            expected_state.verify_post_alloc(
+                pre_alloc=pre_alloc, got_alloc=got_alloc, context=context
+            )
         except Exception as e:
             print_traces(t8n.get_traces())
             raise e
@@ -1314,13 +1701,14 @@ class BlockchainTest(BaseTest):
 
         fixture_blocks: List[FixtureBlock | InvalidFixtureBlock] = []
 
-        pre, genesis = self.make_genesis(apply_pre_allocation_blockchain=True)
+        pre, genesis = self.make_genesis(BlockchainFixture)
 
         alloc: Alloc | LazyAlloc = pre
         state_root = genesis.header.state_root
         env = environment_from_parent_header(genesis.header)
         head = genesis.header.block_hash
         invalid_blocks = 0
+        context = RecordedPostStateContext()
         benchmark_gas_used: int | None = None
         benchmark_block_gas_used: int | None = None
         benchmark_opcode_count: OpcodeCount | None = None
@@ -1348,13 +1736,14 @@ class BlockchainTest(BaseTest):
                 )
             is_last_block = block is self.blocks[-1]
             if is_last_block and self.operation_mode == OpMode.BENCHMARKING:
-                benchmark_gas_used = built_block.cumulative_gas_used()
+                benchmark_gas_used = built_block.benchmark_gas_used()
                 benchmark_block_gas_used = built_block.block_gas_used()
                 benchmark_opcode_count = built_block.result.opcode_count
-            if built_block.result.receipts:
-                self.validate_receipt_status(
-                    receipts=built_block.result.receipts,
+            if self.verifications:
+                self.run_block_verifications(
+                    result=built_block.result,
                     block_number=block_number,
+                    alloc=built_block.alloc,
                 )
             include_receipts = (
                 block.include_receipts_in_output
@@ -1371,6 +1760,7 @@ class BlockchainTest(BaseTest):
             # expected_block_access_list set
 
             if block.exception is None:
+                built_block.record_landings(context)
                 # Update env, alloc and last block hash for the next block.
                 alloc = built_block.alloc
                 state_root = built_block.state_root
@@ -1381,15 +1771,19 @@ class BlockchainTest(BaseTest):
 
             if block.expected_post_state:
                 self.verify_post_state(
-                    t8n,
-                    t8n_state=alloc.materialize()
+                    t8n=t8n,
+                    pre_alloc=pre,
+                    got_alloc=alloc.materialize()
                     if isinstance(alloc, LazyAlloc)
                     else alloc,
+                    context=context,
                     expected_state=block.expected_post_state,
                 )
         self.check_exception_test(exception=invalid_blocks > 0)
         alloc = alloc.materialize() if isinstance(alloc, LazyAlloc) else alloc
-        self.verify_post_state(t8n, t8n_state=alloc)
+        self.verify_post_state(
+            t8n=t8n, pre_alloc=pre, got_alloc=alloc, context=context
+        )
         fixture = BlockchainFixture(
             fork=self.fork,
             genesis=genesis.header,
@@ -1420,6 +1814,128 @@ class BlockchainTest(BaseTest):
             post_verifications=PostVerifications.from_alloc(self.post),
         )
 
+    def sync_payload_eligible(self) -> bool:
+        """
+        Return whether this test can carry appended sync payloads.
+
+        Eligible unless the fill context withheld the block (the
+        ``--no-sync-block`` option or the test's own opt-out, folded
+        into ``sync_block``), the chain has no blocks to append to, or
+        a block asserts an Engine API error code: that assertion is
+        about the client's answer to the announcement of the test's
+        *own* payload, and a block appended above it would be announced
+        instead, so the refusal the test verifies would never happen.
+
+        Expected-invalid blocks are eligible. Each one is a leaf because
+        rejected blocks never advance the builder's canonical parent; a
+        target above that leaf puts the rejected block itself on the
+        wire, where a client must fetch and judge it through its sync
+        path.
+        """
+        if not self.sync_block or not self.blocks:
+            return False
+        return all(
+            block.engine_api_error_code is None for block in self.blocks
+        )
+
+    def sync_payload_leaf_indices(self) -> List[int]:
+        """
+        Return authored block indices that need their own sync target.
+
+        An expected-invalid block never becomes the parent of the next
+        block, so every such block is a leaf of the authored payload
+        graph. When the final block is valid, it is the graph's remaining
+        canonical leaf. Earlier valid blocks need no separate target:
+        they are ancestors of a later leaf and will travel with it.
+
+        The order is operational. Rejected leaves come where the author
+        placed them and the final valid leaf comes last, allowing a
+        consumer to try rejected branches before making the valid branch
+        canonical when it chooses to reuse one client.
+        """
+        if not self.sync_payload_eligible():
+            return []
+        leaves = [
+            index
+            for index, block in enumerate(self.blocks)
+            if block.exception is not None
+        ]
+        final_index = len(self.blocks) - 1
+        if self.blocks[final_index].exception is None:
+            leaves.append(final_index)
+        return leaves
+
+    def build_sync_payload(
+        self,
+        t8n: FillerBackend,
+        *,
+        head: BuiltBlock,
+        alloc: Alloc | LazyAlloc,
+    ) -> FixtureEngineNewPayload | None:
+        """
+        Build the empty block appended above one authored leaf.
+
+        ``head`` is the leaf's built block, valid or not, and ``alloc``
+        is the state available at that leaf: a valid head's post-state
+        or, when the head is expected to be rejected and was rolled back,
+        the state of its own parent.
+
+        Above a rejected head the block is a sync target only, not a
+        valid continuation: its ``state_root`` follows from a state
+        transition no client would compute, since no client accepts its
+        parent. What it must get right is the part of its header a
+        client checks without the parent's state - it names the
+        rejected block as its parent, one block above it, with the fee
+        and gas context the fork derives from that block's header -
+        which is enough for the client to answer the announcement with
+        SYNCING and fetch the ancestry it lacks. It rejects the test's
+        block from that ancestry long before it would execute this one.
+
+        Return ``None`` when no block can be built above the head (see
+        ``sync_block_context_unavailable``): the chain then fills as
+        exactly the author's own.
+        """
+        unavailable = sync_block_context_unavailable(head.header, self.fork)
+        if unavailable is not None:
+            logger.info(
+                f"no sync payload appended above leaf "
+                f"{head.header.block_hash}: {unavailable}"
+            )
+            return None
+        env = apply_new_parent(head.env, head.header)
+        # Salt the block with the test's id: two tests of one
+        # pre-allocation group may declare byte-identical payload graphs,
+        # and a client reused across the group only starts a sync for a
+        # head it has never seen. The salt goes into the fee recipient:
+        # an empty block pays no fees, so the coinbase is never touched
+        # and the state root, receipts, requests and block access list
+        # are unaffected.
+        assert self.test_id, (
+            "the fill plugin sets test_id on every spec; a sync block "
+            "cannot be salted without it"
+        )
+        fee_recipient = Address(sha256(self.test_id.encode()).digest()[:20])
+        try:
+            sync_block = self.generate_block_data(
+                t8n=t8n,
+                block=Block(fee_recipient=fee_recipient),
+                previous_env=env,
+                previous_alloc=alloc,
+            )
+        except Exception as e:
+            raise Exception(
+                "an appended sync payload could not be built above one "
+                "of this test's leaves. Inspect the chained error and, if "
+                "the framework lacks support for this context, extend the "
+                "sync-payload framework and add regression coverage rather "
+                "than disabling devp2p coverage with `sync_block=False`. "
+                "Use `sync_block=False` only when the test deliberately "
+                "leaves a terminal context in which no child block can "
+                "execute, such as a sabotaged system contract that every "
+                "block calls."
+            ) from e
+        return sync_block.get_fixture_engine_new_payload()
+
     def make_hive_fixture(
         self,
         t8n: FillerBackend,
@@ -1428,20 +1944,33 @@ class BlockchainTest(BaseTest):
     ) -> FillResult:
         """Create a hive fixture from the blocktest definition."""
         fixture_payloads: List[FixtureEngineNewPayload] = []
-
-        pre, genesis = self.make_genesis(
-            apply_pre_allocation_blockchain=fixture_format
-            != BlockchainEngineXFixture,
+        sync_payload_candidates: List[
+            Tuple[BuiltBlock, Alloc | LazyAlloc]
+        ] = []
+        sync_payload_leaf_hashes: set[Hash] = set()
+        # A format carries sync payloads by declaring the field, so a
+        # future format opts in without a new comparison here or at the
+        # build step below.
+        carries_sync_payloads = (
+            "sync_payloads" in fixture_format.format_class().model_fields
         )
+        sync_payload_leaf_indices = (
+            set(self.sync_payload_leaf_indices())
+            if carries_sync_payloads
+            else set()
+        )
+
+        pre, genesis = self.make_genesis(fixture_format)
         alloc: Alloc | LazyAlloc = pre
         state_root = genesis.header.state_root
         env = environment_from_parent_header(genesis.header)
         head_hash = genesis.header.block_hash
         invalid_blocks = 0
+        context = RecordedPostStateContext()
         benchmark_gas_used: int | None = None
         benchmark_block_gas_used: int | None = None
         benchmark_opcode_count: OpcodeCount | None = None
-        for block in self.blocks:
+        for block_index, block in enumerate(self.blocks):
             built_block = self.generate_block_data(
                 t8n=t8n,
                 block=block,
@@ -1451,18 +1980,20 @@ class BlockchainTest(BaseTest):
             block_number = int(built_block.header.number)
             is_last_block = block is self.blocks[-1]
             if is_last_block and self.operation_mode == OpMode.BENCHMARKING:
-                benchmark_gas_used = built_block.cumulative_gas_used()
+                benchmark_gas_used = built_block.benchmark_gas_used()
                 benchmark_block_gas_used = built_block.block_gas_used()
                 benchmark_opcode_count = built_block.result.opcode_count
-            if built_block.result.receipts:
-                self.validate_receipt_status(
-                    receipts=built_block.result.receipts,
+            if self.verifications:
+                self.run_block_verifications(
+                    result=built_block.result,
                     block_number=block_number,
+                    alloc=built_block.alloc,
                 )
             fixture_payloads.append(
                 built_block.get_fixture_engine_new_payload()
             )
             if block.exception is None:
+                built_block.record_landings(context)
                 alloc = built_block.alloc
                 state_root = built_block.state_root
                 env = apply_new_parent(built_block.env, built_block.header)
@@ -1470,12 +2001,23 @@ class BlockchainTest(BaseTest):
             else:
                 invalid_blocks += 1
 
+            if block_index in sync_payload_leaf_indices:
+                # A valid leaf uses its post-state. An invalid leaf did
+                # not advance ``alloc``, so it retains its valid parent's
+                # state - exactly the context build_sync_payload needs.
+                leaf_hash = built_block.header.block_hash
+                if leaf_hash not in sync_payload_leaf_hashes:
+                    sync_payload_candidates.append((built_block, alloc))
+                    sync_payload_leaf_hashes.add(leaf_hash)
+
             if block.expected_post_state:
                 self.verify_post_state(
-                    t8n,
-                    t8n_state=alloc.materialize()
+                    t8n=t8n,
+                    pre_alloc=pre,
+                    got_alloc=alloc.materialize()
                     if isinstance(alloc, LazyAlloc)
                     else alloc,
+                    context=context,
                     expected_state=block.expected_post_state,
                 )
         self.check_exception_test(exception=invalid_blocks > 0)
@@ -1488,7 +2030,9 @@ class BlockchainTest(BaseTest):
         )
 
         alloc = alloc.materialize() if isinstance(alloc, LazyAlloc) else alloc
-        self.verify_post_state(t8n, t8n_state=alloc)
+        self.verify_post_state(
+            t8n=t8n, pre_alloc=pre, got_alloc=alloc, context=context
+        )
 
         # Create base fixture data, common to all fixture formats
         fixture_data: Dict[str, Any] = {
@@ -1557,6 +2101,18 @@ class BlockchainTest(BaseTest):
                     else None,
                 }
             )
+        if carries_sync_payloads:
+            sync_payloads: List[FixtureEngineNewPayload] = []
+            for head, leaf_alloc in sync_payload_candidates:
+                sync_payload = self.build_sync_payload(
+                    t8n, head=head, alloc=leaf_alloc
+                )
+                if sync_payload is not None:
+                    sync_payloads.append(sync_payload)
+            if sync_payloads:
+                # Stored out-of-chain: payloads, the canonical head and
+                # the post state stay exactly the author's directives.
+                fixture_data["sync_payloads"] = sync_payloads
         fixture = fixture_format.format_class()(**fixture_data)
 
         return FillResult(
@@ -1674,6 +2230,7 @@ class BlockchainTest(BaseTest):
         # split into contiguous phase runs so benchmark gas isn't
         # swallowed into ``setupEngineNewPayloads``.
         blocks_to_process.extend(_split_blocks_by_phase(self.blocks))
+        validate_stateful_blocks(blocks_to_process)
 
         # Chain off the session start_block. We pull parent_* from a
         # FixtureHeader-validated copy of the client's block dict, but
@@ -1709,6 +2266,11 @@ class BlockchainTest(BaseTest):
         # Alloc is not authoritative in stateful mode; pass self.pre as a
         # placeholder — ClientBackend ignores it.
         alloc: Alloc | LazyAlloc = self.pre
+        context = RecordedPostStateContext()
+        # Relative post expectations compare against the live state right
+        # before the first execution block, after the setup blocks funded
+        # and deployed the test's accounts.
+        pre_state_block_number = start_block_number
         for block in blocks_to_process:
             built_block = self.generate_block_data(
                 t8n=t8n,
@@ -1716,24 +2278,27 @@ class BlockchainTest(BaseTest):
                 previous_env=env,
                 previous_alloc=alloc,
             )
-            assert isinstance(built_block, TestingBuildBlock), (
-                "ClientBackend must return TestingBuildBlock; got "
-                f"{type(built_block).__name__}"
-            )
-            payload = payload_metadata_to_fixture(
-                built_block.engine_payload, phase=block.phase
-            )
-            # The client's authoritative block hash (the FixtureHeader RLP
-            # hash diverges — the client picks fields like gas_limit).
-            client_hash = Hash(
-                built_block.engine_payload.payload_response.execution_payload.block_hash
+            invalid = block.exception is not None
+            if not invalid:
+                # A rejected block's transactions do not land.
+                built_block.record_landings(context)
+            payload = built_block.get_fixture_engine_new_payload(
+                phase=block.phase
             )
             if payload.phase == TestPhase.SETUP:
                 setup_payloads.append(payload)
+                if not execution_payloads:
+                    pre_state_block_number = int(built_block.header.number)
             else:
                 execution_payloads.append(payload)
-                block_opcode_count = t8n.extract_block_opcode_count(
-                    client_hash
+                # The client never imports an invalid block, so there is
+                # nothing to trace.
+                block_opcode_count = (
+                    None
+                    if invalid
+                    else t8n.extract_block_opcode_count(
+                        built_block.header.block_hash
+                    )
                 )
                 execution_opcode_counts.append(
                     block_opcode_count.model_dump()
@@ -1741,32 +2306,47 @@ class BlockchainTest(BaseTest):
                     else None
                 )
                 # Setup blocks (pre-alloc funding/deploys) are exempt:
-                # ``expected_receipt_status`` describes the test's own
-                # transactions, and setup txs always succeed.
-                if built_block.result.receipts:
-                    self.validate_receipt_status(
-                        receipts=built_block.result.receipts,
+                # ``verifications`` describe the test's own transactions,
+                # and setup txs always succeed.
+                if self.verifications:
+                    self.run_block_verifications(
+                        result=built_block.result,
                         block_number=int(built_block.header.number),
+                        # The client backend returns no post-state.
+                        alloc=None,
                     )
                 if self.operation_mode == OpMode.BENCHMARKING:
-                    benchmark_gas_used = built_block.cumulative_gas_used()
+                    benchmark_gas_used = built_block.benchmark_gas_used()
                     benchmark_block_gas_used = built_block.block_gas_used()
                     # Consumed by BenchmarkTest's opcode-count verification.
                     benchmark_opcode_count = block_opcode_count
-            # apply_new_parent records the RLP hash; the next block's
-            # parent_hash must point at what the client actually built.
+            if invalid:
+                # A rejected block is not a parent: the next block, and
+                # ``last_block_hash``, stay on the last valid one.
+                continue
+            # The header is the block the client sealed, hash included.
             env = apply_new_parent(built_block.env, built_block.header)
-            env = env.copy(
-                block_hashes={
-                    **env.block_hashes,
-                    HexNumber(int(env.number)): client_hash,
-                },
-            )
-            head_hash = client_hash
+            head_hash = built_block.header.block_hash
 
         if self.post.root:
             got_alloc = t8n.get_post_state_alloc(self.post)
-            self.post.verify_post_alloc(got_alloc)
+            # Only accounts expecting a change need their pre-state, and
+            # only their balance and nonce.
+            relative = Alloc(
+                {
+                    address: Account()
+                    for address, account in self.post.root.items()
+                    if account is not None
+                    and {"balance_change", "nonce_change"}
+                    & account.model_fields_set
+                }
+            )
+            pre_alloc = t8n.eth_rpc.get_alloc(
+                relative, block_number=pre_state_block_number, skip_code=True
+            )
+            self.post.verify_post_alloc(
+                pre_alloc=pre_alloc, got_alloc=got_alloc, context=context
+            )
 
         fixture = BlockchainEngineStatefulFixture(
             fork=self.fork,

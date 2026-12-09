@@ -2,6 +2,7 @@
 
 import math
 import random
+from functools import cache
 
 import pytest
 from execution_testing import (
@@ -14,12 +15,12 @@ from execution_testing import (
     JumpLoopGenerator,
     Op,
     OpcodeTarget,
+    ReceiptStatusExpected,
     Transaction,
     While,
     WhileGas,
 )
-from py_ecc.bn128 import G1, G2, multiply
-from py_ecc.fields import bn128_FQ2
+from py_ecc.optimized_bn128 import G1, G2, multiply, normalize
 
 from tests.benchmark.helper.precompile import Precompile
 from tests.byzantium.eip196_ec_add_mul.spec import (
@@ -542,6 +543,7 @@ def test_alt_bn128(
     )
 
 
+@cache
 def _generate_bn128_pairs(n: int, seed: int = 0) -> Bytes:
     rng = random.Random(seed)
     calldata = Bytes()
@@ -550,17 +552,8 @@ def _generate_bn128_pairs(n: int, seed: int = 0) -> Bytes:
         priv_key_g1 = rng.randint(1, 2**32 - 1)
         priv_key_g2 = rng.randint(1, 2**32 - 1)
 
-        point_x_affine = multiply(G1, priv_key_g1)
-        point_y_affine = multiply(G2, priv_key_g2)
-
-        assert point_x_affine is not None, (
-            "G1 multiplication resulted in point at infinity"
-        )
-        assert point_y_affine is not None, (
-            "G2 multiplication resulted in point at infinity"
-        )
-        assert isinstance(point_y_affine[0], bn128_FQ2)
-        assert isinstance(point_y_affine[1], bn128_FQ2)
+        point_x_affine = normalize(multiply(G1, priv_key_g1))
+        point_y_affine = normalize(multiply(G2, priv_key_g2))
 
         g1 = PointG1(
             x=point_x_affine[0].n,
@@ -805,18 +798,18 @@ def test_ec_pairing(
     benchmark_test(
         target_opcode=Precompile.BN128_PAIRING,
         skip_gas_used_validation=True,
-        expected_receipt_status=1,
+        verifications=[ReceiptStatusExpected()],
         expected_opcode_count=expected_opcode_count,
         blocks=[Block(txs=txs)],
     )
 
 
+@cache
 def _generate_g1_point(seed: int) -> Bytes:
     """Generate a valid random G1 point from a deterministic seed."""
     rng = random.Random(seed)
     priv_key = rng.randint(1, 2**32 - 1)
-    point = multiply(G1, priv_key)
-    assert point is not None
+    point = normalize(multiply(G1, priv_key))
     return Bytes(PointG1(x=point[0].n, y=point[1].n))
 
 
@@ -920,7 +913,7 @@ def test_alt_bn128_uncachable(
     benchmark_test(
         target_opcode=target,
         skip_gas_used_validation=True,
-        expected_receipt_status=1,
+        verifications=[ReceiptStatusExpected()],
         blocks=[Block(txs=txs)],
         expected_opcode_count=expected_opcode_count,
     )

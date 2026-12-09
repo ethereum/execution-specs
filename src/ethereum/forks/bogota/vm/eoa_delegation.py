@@ -31,6 +31,7 @@ from ..vm.gas import (
     charge_state_gas_from_meter,
 )
 from . import BlockEnvironment, Evm, TransactionEnvironment
+from .protocol_verifiers.mapping import PROTOCOL_VERIFIERS
 
 SET_CODE_TX_MAGIC = b"\x05"
 EOA_DELEGATION_MARKER = b"\xef\x01\x00"
@@ -94,7 +95,14 @@ def resolve_delegated_code_address(
     warm or cold access for the delegated address, warm it, and return
     it with precompiles disabled; otherwise return `target_address`
     unchanged.
+
+    A protocol verifier is an address, not an account: a delegation
+    designation in the state at its address is not followed, so a call
+    to it halts as any other does.
     """
+    if target_address in PROTOCOL_VERIFIERS:
+        return target_address, False
+
     code = get_code(state, get_account(state, target_address).code_hash)
     delegated_address = get_delegated_code_address(code)
     if delegated_address is None:
@@ -158,6 +166,9 @@ def calculate_delegation_cost(
     """
     Get the delegation address and the cost of access from the address.
 
+    A delegation designation in the state at a protocol verifier's
+    address is not followed, as in `resolve_delegated_code_address`.
+
     Parameters
     ----------
     evm : `Evm`
@@ -172,6 +183,9 @@ def calculate_delegation_cost(
 
     """
     tx_state = evm.tx_env.state
+
+    if address in PROTOCOL_VERIFIERS:
+        return False, address, GasCosts.ZERO
 
     code = get_code(tx_state, get_account(tx_state, address).code_hash)
 
@@ -278,7 +292,8 @@ def set_delegation(
         transaction.
 
     """
-    assert not tx_env.is_create
+    top_level_context = tx_env.top_level_context
+    assert top_level_context is not None and not top_level_context.is_create
     tx_state = tx_env.state
     # Authorities a delegation was set for earlier in this transaction.
     accessed_authorities: Set[Address] = set()
@@ -314,8 +329,8 @@ def set_delegation(
                 charge_state_gas_from_meter(gas_meter, StateGasCosts.AUTH_BASE)
             delegation_set_for.add(authority)
             code_to_set = EOA_DELEGATION_MARKER + auth.address
-
         set_code(tx_state, authority, code_to_set)
+
         increment_nonce(tx_state, authority)
 
     return accessed_authorities

@@ -9,6 +9,8 @@ Supported Opcodes:
 - MCOPY
 """
 
+import itertools
+
 import pytest
 from execution_testing import (
     Alloc,
@@ -22,6 +24,7 @@ from execution_testing import (
     Hash,
     JumpLoopGenerator,
     Op,
+    ReceiptStatusExpected,
     Transaction,
     WhileGas,
 )
@@ -64,73 +67,63 @@ def test_msize(
     )
 
 
-@pytest.mark.repricing(offset=0, offset_initialized=True)
+@pytest.mark.repricing
 @pytest.mark.parametrize("opcode", [Op.MLOAD, Op.MSTORE, Op.MSTORE8])
-@pytest.mark.parametrize("offset", [0, 1, 31])
-@pytest.mark.parametrize("offset_initialized", [True, False])
-@pytest.mark.parametrize("mem_size", [0, 32, 256, 1024, 10 * 1024])
+@pytest.mark.parametrize("offset_step", [0, 1, 32])
 def test_memory_access(
     benchmark_test: BenchmarkTestFiller,
     opcode: Op,
-    offset: int,
-    offset_initialized: bool,
-    mem_size: int,
+    offset_step: int,
 ) -> None:
-    """Benchmark memory access instructions."""
-    setup = Bytecode()
+    """
+    Benchmark memory access instructions.
 
-    setup += Op.MSTORE8(mem_size - 1, 1) if mem_size > 0 else Bytecode()
-    setup += Op.MSTORE(offset, 43) if offset_initialized else Bytecode()
-    setup += Op.PUSH1(42) + Op.PUSH1(offset)
+    Consecutive accesses are offset_step bytes apart: 0 repeats one
+    offset, 1 moves by a byte, and 32 moves to the next word.
+    """
 
-    attack_block = (
-        Op.POP(Op.MLOAD(Op.DUP1))
-        if opcode == Op.MLOAD
-        else opcode(Op.DUP2, Op.DUP2)
-    )
+    def access(offset: int) -> Bytecode:
+        if opcode == Op.MLOAD:
+            return Op.POP(Op.MLOAD(Op.PUSH3[offset]))
+        return opcode(Op.PUSH3[offset], Op.DUP1)
 
     benchmark_test(
         target_opcode=opcode,
         code_generator=JumpLoopGenerator(
-            setup=setup, attack_block=attack_block
+            setup=Op.PUSH1(42),
+            attack_block=(access(offset_step * i) for i in itertools.count()),
         ),
     )
 
 
-@pytest.mark.repricing(fixed_src_dst=True)
+@pytest.mark.repricing
 @pytest.mark.parametrize(
-    "mem_size",
-    [0, 32, 256, 1024, 10 * 1024, 1024 * 1024],
-)
-@pytest.mark.parametrize("copy_size", [0, 32, 256, 1024])
-@pytest.mark.parametrize(
-    "fixed_src_dst",
+    "copy_size",
     [
-        True,
-        False,
+        # Copy nothing: only the base cost, without the per-word cost.
+        0,
+        # One full word: the largest copy at the one-word price.
+        32,
+        # A long copy, to check the per-word cost. The longer the copy,
+        # the more gas per second it runs, so this is not the worst case.
+        1024,
     ],
 )
 def test_mcopy(
     benchmark_test: BenchmarkTestFiller,
-    mem_size: int,
     copy_size: int,
-    fixed_src_dst: bool,
 ) -> None:
-    """Benchmark MCOPY instruction."""
-    src_dst = 0 if fixed_src_dst else Op.MOD(Op.GAS, 7)
-    attack_block = Op.MCOPY(src_dst, src_dst, copy_size)
+    """
+    Benchmark MCOPY instruction.
 
-    mem_touch = (
-        Op.MSTORE8(0, Op.GAS)
-        + Op.MSTORE8(mem_size // 2, Op.GAS)
-        + Op.MSTORE8(mem_size - 1, Op.GAS)
-        if mem_size > 0
-        else Bytecode()
-    )
+    The destination is one byte above the source, so the ranges overlap
+    and both are unaligned. Copying a range onto itself would be cheaper.
+    """
+    src = 1
     benchmark_test(
         target_opcode=Op.MCOPY,
         code_generator=JumpLoopGenerator(
-            attack_block=attack_block, cleanup=mem_touch
+            attack_block=Op.MCOPY(src + 1, src, copy_size)
         ),
     )
 
@@ -207,8 +200,9 @@ def test_nested_frame_memory(
         """Return the deepest frame the budget can fund."""
         frames = 0
         while True:
-            forwarded_gas = execution_gas - frame_gas
-            forwarded_gas -= forwarded_gas // 64
+            forwarded_gas = fork.max_call_gas_forwarded(
+                execution_gas - frame_gas
+            )
             if forwarded_gas < frame_gas:
                 return frames
             execution_gas = forwarded_gas
@@ -243,5 +237,5 @@ def test_nested_frame_memory(
     benchmark_test(
         blocks=[Block(txs=txs)],
         skip_gas_used_validation=True,
-        expected_receipt_status=1,
+        verifications=[ReceiptStatusExpected()],
     )
