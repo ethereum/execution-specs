@@ -2,11 +2,10 @@
 SSZ types of an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) frame
 transaction, written as the EIP gives them, and its two hashes.
 
-Every type is Merkleized with SHA-256 where the EIP says Keccak-256.
-`Frame`, `TransactionPayload`,
-`FrameReceipt` and `Receipt` are compatible unions ([EIP-8016](https://eips.ethereum.org/EIPS/eip-8016)),
-which the framework's `SSZModel` engine does not model, so the types are
-written directly on remerkleable.
+`Frame`, `TransactionPayload`, `FrameReceipt` and `Receipt` are compatible
+unions ([EIP-8016](https://eips.ethereum.org/EIPS/eip-8016)), which the
+framework's `SSZModel` engine does not model, so the types are written
+directly on remerkleable.
 """
 
 from hashlib import sha256

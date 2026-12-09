@@ -193,9 +193,8 @@ TRANSACTION_HASH_VECTORS_PATH = (
     Path(__file__).parent / "transaction_hash_vectors.json"
 )
 """
-The EIP's transaction hash vectors, `assets/eip-8141/
-transaction-hash-vectors.json`, with every root computed with SHA-256 in
-place of the EIP's Keccak-256; the transactions are the EIP's.
+The EIP's transaction hash vectors, from
+`assets/eip-8141/transaction-hash-vectors.json`.
 """
 
 
