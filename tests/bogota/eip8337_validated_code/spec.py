@@ -139,6 +139,20 @@ VECTORS: List[Tuple[str, str, bool]] = [
     ("call_chain_depth_17", call_chain(17), True),
     ("call_chain_depth_16", call_chain(16), True),
     ("growing_recursion", "6004BC00BB5F6004BC", True),
+    # This fork's immediates (EIP-8024): the scan skips a valid immediate,
+    # so a CALLDEST byte inside one is data; a forbidden immediate makes
+    # the instruction invalid. The byte 0xBB is depth 76 for DUPN and
+    # SWAPN, the pair (4, 5) for EXCHANGE.
+    ("callsub_into_dupn_immediate", "6005BC00E6BB00", False),
+    ("callsub_into_swapn_immediate", "6005BC00E7BB00", False),
+    ("callsub_into_exchange_immediate", "6005BC00E8BB00", False),
+    ("jump_into_dupn_immediate", "60055600E6BB00", False),
+    ("dupn_with_forbidden_immediate", "E65B00", False),
+    ("dupn_76_deep_in_valid_code", "5F" * 76 + "E6BB00", True),
+    # Immediate data past the end of the code reads as zero, as at
+    # runtime: a truncated EXCHANGE is EXCHANGE (9, 16), 17 items deep.
+    ("truncated_exchange_at_end", "5F" * 17 + "E8", True),
+    ("truncated_exchange_underflows", "5F" * 16 + "E8", False),
 ]
 
 

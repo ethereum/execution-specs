@@ -13,7 +13,14 @@ from execution_testing import (
     Transaction,
 )
 
-from .helpers import MARKER, SLOT_MARKER, SLOT_RESULT, TX_GAS_LIMIT, magic
+from .helpers import (
+    MARKER,
+    SLOT_MARKER,
+    SLOT_RESULT,
+    TX_GAS_LIMIT,
+    magic,
+    raw,
+)
 from .spec import Spec, ref_spec_8337
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8337.git_path
@@ -141,6 +148,35 @@ def test_magic_callee_in_every_call_context(
     )
     tx = Transaction(sender=pre.fund_eoa(), to=caller, gas_limit=TX_GAS_LIMIT)
     post = {caller: Account(storage={SLOT_RESULT: 1, SLOT_MARKER: MARKER})}
+    state_test(pre=pre, post=post, tx=tx)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(Spec.MAGIC, id="magic_without_version"),
+        pytest.param(
+            Spec.MAGIC + b"\x02" + bytes(Op.STOP), id="wrong_version"
+        ),
+    ],
+)
+def test_incomplete_header_in_pre_state_runs_from_zero(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    code: bytes,
+) -> None:
+    """
+    Only the complete header moves the entry point. Code that begins with
+    the MAGIC bytes but not with this fork's header cannot be created; put
+    in state directly, it runs from position zero, where 0xEF is not an
+    instruction, and halts.
+    """
+    callee = pre.deploy_contract(raw(code))
+    caller = pre.deploy_contract(
+        Op.SSTORE(SLOT_RESULT, Op.CALL(gas=200_000, address=callee))
+    )
+    tx = Transaction(sender=pre.fund_eoa(), to=caller, gas_limit=TX_GAS_LIMIT)
+    post = {caller: Account(storage={SLOT_RESULT: 0})}
     state_test(pre=pre, post=post, tx=tx)
 
 

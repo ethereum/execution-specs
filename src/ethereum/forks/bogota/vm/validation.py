@@ -13,6 +13,13 @@ Code beginning with the `MAGIC` header is proven, once, when it is
 created, to have fully static control flow and to never underflow the
 data stack. Its execution begins immediately after the header.
 
+This is the definitive implementation of the EIP's validation algorithm,
+on this fork's instruction set: the EIP's own `validator.py` is the same
+algorithm in a readable form, without the fork's opcode table and the
+header. `instruction_positions` is also the runtime's scan for jump and
+call destinations (`runtime.py`), so the validator and the interpreter
+agree on which bytes are instructions.
+
 Placeholders, to be settled by the EIP:
 
 * `MAGIC` is `0xEF 0x79`; `MAGIC_VERSION` (`0x01`) names the validation
@@ -68,6 +75,12 @@ def code_entry_point(code: Bytes) -> Uint:
     Return the position at which execution of `code` begins: immediately
     after the header for `MAGIC` code, position zero otherwise.
 
+    Only the complete header counts. Code that begins with the `MAGIC`
+    bytes but not with this fork's header cannot be created (see
+    `validate_code`); if it is found in state it runs from position zero,
+    where `0xEF` is not an instruction, and halts, as any such code did
+    before this EIP.
+
     Parameters
     ----------
     code :
@@ -79,7 +92,7 @@ def code_entry_point(code: Bytes) -> Uint:
         The initial program counter.
 
     """
-    if is_magic_code(code):
+    if bytes(code[: len(MAGIC_HEADER)]) == MAGIC_HEADER:
         return MAGIC_HEADER_LENGTH
     return Uint(0)
 
@@ -110,7 +123,9 @@ def validate_code(code: Bytes) -> bool:
 
 def _push_value(code: Bytes, pc: int) -> int:
     """
-    Immediate value of the `PUSH` at `pc`, zero-padded past end of code.
+    Immediate value of the `PUSH` at `pc`. Immediate data past the end of
+    the code reads as zero, for `PUSH` as at runtime and for every other
+    instruction with an immediate.
     """
     n = code[pc] - Ops.PUSH0.value
     data = bytes(code[pc + 1 : pc + 1 + n]).ljust(n, b"\x00")
@@ -205,7 +220,8 @@ def _opcode_info(code: Bytes, pc: int) -> Tuple[int, int, int, bool]:
     """
     Return `(size, pops, pushes, is_terminator)` for the instruction at
     `pc`. A size of 0 marks an invalid instruction, including an EIP-8024
-    instruction whose immediate is out of range.
+    instruction whose immediate is in the forbidden range. An immediate
+    past the end of the code reads as zero, as it does at runtime.
     """
     op = code[pc]
     if Ops.PUSH0.value <= op <= Ops.PUSH32.value:
@@ -219,9 +235,7 @@ def _opcode_info(code: Bytes, pc: int) -> Tuple[int, int, int, bool]:
     if 0xA0 <= op <= 0xA4:  # LOG0..LOG4
         return 1, op - 0xA0 + 2, 0, False
     if op in (Ops.DUPN.value, Ops.SWAPN.value, Ops.EXCHANGE.value):
-        if pc + 1 >= len(code):
-            return 0, 0, 0, False
-        immediate = U8(code[pc + 1])
+        immediate = U8(code[pc + 1]) if pc + 1 < len(code) else U8(0)
         try:
             if op == Ops.DUPN.value:
                 n = int(decode_single(immediate))
@@ -240,11 +254,47 @@ def _opcode_info(code: Bytes, pc: int) -> Tuple[int, int, int, bool]:
     return 0, 0, 0, False
 
 
-def _instruction_positions(code: Bytes, start: int) -> Set[int]:
+def _is_valid_immediate(op: int, immediate: U8) -> bool:
+    """
+    Return whether `immediate` is a valid immediate of the EIP-8024
+    instruction `op`, by the decoders the instructions themselves use.
+    """
+    try:
+        if op == Ops.EXCHANGE.value:
+            decode_pair(immediate)
+        else:
+            decode_single(immediate)
+    except InvalidParameter:
+        return False
+    return True
+
+
+def instruction_positions(code: Bytes, start: int) -> Set[int]:
     """
     The sequential scan from `start`: the positions that are instructions
-    rather than immediate data, following the same rules as the JUMPDEST
-    analysis (`PUSH` data and valid EIP-8024 immediates are skipped).
+    rather than immediate data. This is the JUMPDEST analysis of the
+    runtime (`runtime.get_valid_destinations` uses it), extended to the
+    immediates of EIP-8024.
+
+    `PUSH` data is skipped. A valid immediate of an EIP-8024 `DUPN`,
+    `SWAPN` or `EXCHANGE` is skipped too, since `CALLDEST` is an allowed
+    immediate byte. A forbidden immediate is not skipped: EIP-8024 keeps
+    `JUMPDEST` and the `PUSH` opcodes out of its immediates so that the
+    JUMPDEST analysis need not know it, and such a byte keeps that
+    meaning, while the instruction before it halts at runtime.
+
+    Parameters
+    ----------
+    code :
+        The code, including any header before `start`.
+    start :
+        The position at which the scan, and execution, begins.
+
+    Returns
+    -------
+    instructions : `Set[int]`
+        The positions of the instructions.
+
     """
     instructions: Set[int] = set()
     i = start
@@ -254,11 +304,8 @@ def _instruction_positions(code: Bytes, start: int) -> Set[int]:
         op = code[i]
         if Ops.PUSH1.value <= op <= Ops.PUSH32.value:
             i += op - Ops.PUSH0.value
-        elif op in (Ops.DUPN.value, Ops.SWAPN.value):
-            if not (i + 1 < n and 0x5B <= code[i + 1] <= 0x7F):
-                i += 1
-        elif op == Ops.EXCHANGE.value:
-            if not (i + 1 < n and 0x52 <= code[i + 1] <= 0x7F):
+        elif op in (Ops.DUPN.value, Ops.SWAPN.value, Ops.EXCHANGE.value):
+            if i + 1 < n and _is_valid_immediate(op, U8(code[i + 1])):
                 i += 1
         i += 1
     return instructions
@@ -302,7 +349,7 @@ def validate(code: Bytes, start: int, stack_limit: int = STACK_LIMIT) -> bool:
     if len(code) <= start:
         return False
 
-    instructions = _instruction_positions(code, start)
+    instructions = instruction_positions(code, start)
 
     # pc -> (offset, entry) at first visit
     visited: Dict[int, Tuple[int, int]] = {}
