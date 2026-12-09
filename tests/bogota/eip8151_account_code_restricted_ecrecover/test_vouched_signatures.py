@@ -221,6 +221,12 @@ def _input_bytes(ecrecover_input: EcrecoverInput) -> bytes:
             lambda signed: slot_of(_input_bytes(signed) + Spec.VOUCH_PREFIX),
             id="prefix-last",
         ),
+        pytest.param(
+            lambda signed: slot_of(
+                Spec.VOUCH_PREFIX + _input_bytes(signed)[:32]
+            ),
+            id="hash-only",
+        ),
     ],
 )
 @pytest.mark.pre_alloc_mutable
