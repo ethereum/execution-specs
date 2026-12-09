@@ -267,19 +267,20 @@ def _instruction_positions(code: Bytes, start: int) -> Set[int]:
 def validate(code: Bytes, start: int, stack_limit: int = STACK_LIMIT) -> bool:
     """
     Return whether the code from `start` satisfies the five constraints
-    of EIP-8337: valid opcodes, proven destinations, framed returns, no
-    data-stack underflow, and one static stack offset per instruction.
+    of EIP-8337: valid opcodes, proven destinations, one static stack
+    offset per instruction, an address for every return, and no
+    data-stack underflow.
 
     The traversal visits every reachable instruction once, following both
     arms of every `JUMPI`, and measures the data stack relative to the
     subroutine being traversed, so that each subroutine is checked once
     however many call sites invoke it.
 
-    Framing is a property of entries: an entry is unframed if it is the
-    top level or is reached by a jump, rather than a `CALLSUB`, from an
-    unframed entry. No unframed entry may contain a `RETURNSUB`, since
-    from it the `RETURNSUB` could execute with an empty return stack.
-    Code shared between framed and unframed entries is otherwise
+    Top level is a property of entries: an entry is top-level if it is
+    the top level or is reached by a jump, rather than a `CALLSUB`, from
+    a top-level entry. No top-level entry may contain a `RETURNSUB`:
+    there would be no address on the return stack to return to. Code
+    shared between top-level entries and called ones is otherwise
     unconstrained, so a revert block reached from both the top level and
     subroutines is valid.
 
@@ -320,7 +321,7 @@ def validate(code: Bytes, start: int, stack_limit: int = STACK_LIMIT) -> bool:
     # entry -> return points waiting on its net
     pending: Dict[int, List[Tuple[int, int, int]]] = defaultdict(list)
     # entry -> the entries it reaches by jump or fall-through (not by
-    # CALLSUB); framing propagates along these links
+    # CALLSUB); top level propagates along these links
     jump_children: Dict[int, List[int]] = defaultdict(list)
     # entries that contain a RETURNSUB
     returning: Set[int] = set()
@@ -340,7 +341,7 @@ def validate(code: Bytes, start: int, stack_limit: int = STACK_LIMIT) -> bool:
             e, v = settle.pop()
             if e in net_effect:
                 if net_effect[e] != v:
-                    return False  # Constraint 5: one net per entry
+                    return False  # Constraint 4: one net per entry
                 continue
             net_effect[e] = v
             for ret_pc, offset, caller in pending.pop(e, []):
@@ -373,7 +374,7 @@ def validate(code: Bytes, start: int, stack_limit: int = STACK_LIMIT) -> bool:
             offset, entry = 0, pc
 
         if pc in visited:
-            # Constraint 5: paths must agree.
+            # Constraint 4: paths must agree.
             if visited[pc] != (offset, entry):
                 return False
             continue
@@ -389,7 +390,7 @@ def validate(code: Bytes, start: int, stack_limit: int = STACK_LIMIT) -> bool:
         if requirement == _ENTRY and op != Ops.CALLDEST.value:
             return False
 
-        # Constraint 4: items used from below the subroutine's start.
+        # Constraint 5: items used from below the subroutine's start.
         need = pops - offset
         if need > inputs[entry]:
             if need > stack_limit:
@@ -441,21 +442,22 @@ def validate(code: Bytes, start: int, stack_limit: int = STACK_LIMIT) -> bool:
                 value = _push_value(code, pc)
             work_items.append((nxt, offset, entry, value))
 
-    # Constraint 4, framing: an entry reached by jump from an unframed
-    # entry is unframed; the top level is unframed; no unframed entry may
-    # contain a RETURNSUB. Framing propagates along jump links only, since
-    # a CALLSUB frames its callee. A worklist walks each link at most once:
-    # an entry is made unframed at most once, and its children are visited
-    # only then, so this is linear in the size of the code.
-    unframed: Set[int] = {_OUTER}
+    # Constraint 5, the return stack: the top level is a top-level entry,
+    # and so is every entry that a top-level entry jumps or falls into;
+    # no top-level entry may contain a RETURNSUB. Top level propagates
+    # along jump links only, since a CALLSUB's callee is entered with a
+    # return address. A worklist walks each link at most once: an entry
+    # becomes top-level at most once, and its children are visited only
+    # then, so this is linear in the size of the code.
+    top_level: Set[int] = {_OUTER}
     work: List[int] = [_OUTER]
     while work:
         parent = work.pop()
         for entry in jump_children[parent]:
-            if entry not in unframed:
-                unframed.add(entry)
+            if entry not in top_level:
+                top_level.add(entry)
                 work.append(entry)
-    if unframed & returning:
+    if top_level & returning:
         return False
 
     # The demand checking: a subroutine's demand for caller items, less

@@ -95,7 +95,38 @@ VECTORS: List[Tuple[str, str, bool]] = [
     ("jump_to_calldest", "6004BC00BB5F600956BB50BF", True),
     ("conditional_jump_to_calldest", "6004BC00BB36600A57BFBBBF", True),
     ("jump_to_calldest_nets_disagree", "6004BC00BB5F36600B57BFBB50BF", False),
-    ("unframed_jump_to_called_subroutine", "6006BC600656BBBF", False),
+    ("top_level_jump_to_called_subroutine", "6006BC600656BBBF", False),
+    # Every instruction belongs to one subroutine
+    (
+        "two_subroutines_share_a_jumpdest",
+        "6007BC600BBC00BB600C56BB5BBF",
+        False,
+    ),
+    (
+        "shared_revert_block_a_jumpdest",
+        "36600C576008BC00BB600C565B5F80FD",
+        False,
+    ),
+    ("subroutine_jumps_to_first_instruction", "5B6005BC00BB600056", False),
+    ("first_instruction_a_calldest_called", "BB36600657005B6000BC00", True),
+    ("no_return_jumps_to_return_point", "6005BC5B00BB600356", True),
+    (
+        "returns_and_jumps_to_return_point",
+        "6005BC5B00BB36600D576003565BBF",
+        False,
+    ),
+    # Paths that meet at different depths
+    (
+        "asserts_share_a_jumpdest",
+        "36600F575F36600F575F36600F57005B5F80FD",
+        False,
+    ),
+    (
+        "asserts_share_a_calldest",
+        "36600F575F36600F575F36600F5700BB5F80FD",
+        True,
+    ),
+    ("jumpi_arms_meet_at_a_calldest", "366005575FBB00", True),
     # Overflow is not validated
     ("seventeen_pushes", "5F" * 17 + "00", True),
     ("sixteen_pushes", "5F" * 16 + "00", True),
