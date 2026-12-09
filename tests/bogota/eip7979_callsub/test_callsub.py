@@ -119,10 +119,25 @@ def test_subroutine_called_twice(
         pytest.param(
             # Destination 5 is the 0xBB byte inside a DUPN immediate
             # (EIP-8024): the scan skips it, so it is not an instruction.
+            # EIP-8024 encodes the immediate: depth 76 is the byte 0xBB.
             # This case needs EIP-8024 in the fork; without it the scan
             # would take the byte for a CALLDEST and the call would succeed.
-            Op.PUSH1[0x05] + Op.CALLSUB + Op.STOP + Op.DUPN[0xBB] + Op.STOP,
+            Op.PUSH1[0x05] + Op.CALLSUB + Op.STOP + Op.DUPN[76] + Op.STOP,
             id="calldest_byte_in_dupn_immediate",
+        ),
+        pytest.param(
+            # The same byte inside a SWAPN immediate.
+            Op.PUSH1[0x05] + Op.CALLSUB + Op.STOP + Op.SWAPN[76] + Op.STOP,
+            id="calldest_byte_in_swapn_immediate",
+        ),
+        pytest.param(
+            # The same byte inside an EXCHANGE immediate: (4, 5) is 0xBB.
+            Op.PUSH1[0x05]
+            + Op.CALLSUB
+            + Op.STOP
+            + Op.EXCHANGE[4, 5]
+            + Op.STOP,
+            id="calldest_byte_in_exchange_immediate",
         ),
         pytest.param(
             # Destination is one past the end of the code.

@@ -27,6 +27,7 @@ from execution_testing.test_types.receipt_types import (
 )
 from execution_testing.test_types.transaction_types import (
     AuthorizationTupleGeneric,
+    FrameGeneric,
     Transaction,
 )
 
@@ -104,6 +105,14 @@ class FixtureAuthorizationTuple(
         return
 
 
+class FixtureFrame(FrameGeneric[ZeroPaddedHexNumber]):
+    """Fixture variant of the EIP-8141 Frame type."""
+
+    # Allow extra fields: FixtureFrame is constructed from Frame via
+    # model_dump(), which may include extra fields.
+    model_config = CamelModel.model_config | {"extra": "ignore"}
+
+
 class FixtureTransactionLog(CamelModel, RLPSerializable):
     """Fixture variant of the TransactionLog type."""
 
@@ -126,6 +135,37 @@ class FixtureReceiptDelegation(ReceiptDelegation):
     nonce: ZeroPaddedHexNumber
 
 
+class FixtureFrameReceipt(CamelModel, RLPSerializable):
+    """
+    Fixture variant of the EIP-8141 FrameReceipt type.
+
+    The consensus encoding nests the frame's gas usage as the pair
+    `gas_used = [execution, state]`; here the two dimensions are the
+    flat `gas_used` and `state_gas_used` fields.
+    """
+
+    model_config = CamelModel.model_config | {"extra": "ignore"}
+
+    status: ZeroPaddedHexNumber
+    gas_used: ZeroPaddedHexNumber
+    state_gas_used: ZeroPaddedHexNumber
+    logs: List[FixtureTransactionLog]
+
+    rlp_fields: ClassVar[List[str]] = [
+        "status",
+        "gas_used_pair",
+        "logs",
+    ]
+
+    @property
+    def gas_used_pair(self) -> List[ZeroPaddedHexNumber]:
+        """
+        Return the receipt's nested `gas_used = [execution, state]`
+        RLP list.
+        """
+        return [self.gas_used, self.state_gas_used]
+
+
 class FixtureTransactionReceipt(CamelModel, RLPSerializable):
     """Fixture variant of the TransactionReceipt type."""
 
@@ -137,6 +177,9 @@ class FixtureTransactionReceipt(CamelModel, RLPSerializable):
     post_state: Hash | None = None
     status: bool | None = None
 
+    payer: Address | None = None
+    frame_receipts: List[FixtureFrameReceipt] | None = None
+
     rlp_fields: ClassVar[List[str]] = [
         "post_state",
         "status",
@@ -145,6 +188,15 @@ class FixtureTransactionReceipt(CamelModel, RLPSerializable):
         "logs",
     ]
     rlp_exclude_none: ClassVar[bool] = True
+
+    def get_rlp_fields(self) -> List[str]:
+        """
+        Return the RLP field list, using the EIP-8141 frame receipt
+        payload for frame transactions.
+        """
+        if self.payer is not None:
+            return ["cumulative_gas_used", "payer", "frame_receipts"]
+        return self.rlp_fields
 
     @model_validator(mode="before")
     @classmethod
@@ -180,4 +232,7 @@ class FixtureTransactionReceipt(CamelModel, RLPSerializable):
         model_as_dict = receipt.model_dump(
             exclude_none=True, include=set(cls.model_fields.keys())
         ) | {"ty": tx.ty, "transaction_hash": tx.hash}
+        # t8n tools such as Besu's report a receipt without logs as
+        # `"logs": null`.
+        model_as_dict.setdefault("logs", [])
         return cls(**model_as_dict)

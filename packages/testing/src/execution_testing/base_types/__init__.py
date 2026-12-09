@@ -51,6 +51,13 @@ from .serialization import (
     encoded_prefixed_size,
     encoded_size,
 )
+from .signer_types import (
+    LEANSPHINCS_VERIFIER,
+    P256_VERIFIER,
+    PROOF_CLAIM_LENGTH,
+    SECP256K1_VERIFIER,
+    Signer,
+)
 from .typing_utils import unwrap_annotation
 
 __all__ = (
@@ -73,6 +80,10 @@ __all__ = (
     "EthereumTestBaseModel",
     "EthereumTestRootModel",
     "FixedSizeBytes",
+    "LEANSPHINCS_VERIFIER",
+    "P256_VERIFIER",
+    "PROOF_CLAIM_LENGTH",
+    "SECP256K1_VERIFIER",
     "ForkBlobSchedule",
     "ForkHash",
     "Hash",
@@ -85,6 +96,7 @@ __all__ = (
     "KnownEncodedSize",
     "RLPSerializable",
     "SignableRLPSerializable",
+    "Signer",
     "encoded_prefixed_size",
     "encoded_size",
     "StateCommitment",

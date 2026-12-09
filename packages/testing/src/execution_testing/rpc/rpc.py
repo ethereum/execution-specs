@@ -34,17 +34,12 @@ from tenacity import (
     wait_fixed as wait_fixed_tenacity,
 )
 
-from execution_testing.base_types import (
-    Account,
-    Address,
-    Bytes,
-    Hash,
-    to_json,
-)
+from execution_testing.base_types import Address, Bytes, Hash, to_json
+from execution_testing.fixtures.blockchain import PayloadAttributes
 from execution_testing.logging import (
     get_logger,
 )
-from execution_testing.test_types import Alloc
+from execution_testing.test_types import Account, Alloc
 
 from .rpc_types import (
     EthConfigResponse,
@@ -56,7 +51,6 @@ from .rpc_types import (
     JSONRPCError,
     JSONRPCRequest,
     JSONRPCResponse,
-    PayloadAttributes,
     PayloadStatus,
     PayloadStatusEnum,
     RPCCall,
@@ -65,7 +59,9 @@ from .rpc_types import (
 )
 
 logger = get_logger(__name__)
-BlockNumberType = int | Literal["latest", "earliest", "pending"]
+BlockNumberType = (
+    int | Literal["latest", "earliest", "pending", "safe", "finalized"]
+)
 TimeoutType = float | tuple[float, float] | None
 
 # Default (connect, read) timeout for JSON-RPC requests. Without one, a
@@ -314,9 +310,14 @@ class BaseRPC:
         - 4xx errors are client errors (permanent failures, no point retrying)
         - 5xx errors are server errors that typically indicate
           application-level issues rather than transient network problems
+
+        The namespace headers are built for each attempt rather than once
+        per call: a JWT issued before a timed out attempt can be too old
+        for the client to accept on the retry.
         """
         if timeout is None:
             timeout = self.request_timeout
+        headers = headers | self.namespace_extra_headers()
         logger.debug(f"Making HTTP request to {url}, timeout={timeout}")
         return self.session.post(
             url, json=json_payload, headers=headers, timeout=timeout
@@ -368,7 +369,7 @@ class BaseRPC:
         base_header = {
             "Content-Type": "application/json",
         }
-        headers = base_header | extra_headers | self.namespace_extra_headers()
+        headers = base_header | extra_headers
 
         logger.debug(
             f"Sending RPC request to {self.url}, "
@@ -396,7 +397,7 @@ class BaseRPC:
         base_header = {
             "Content-Type": "application/json",
         }
-        headers = base_header | extra_headers | self.namespace_extra_headers()
+        headers = base_header | extra_headers
 
         logger.debug(
             f"Sending batch RPC request to {self.url}, "
@@ -504,7 +505,9 @@ class EthRPC(BaseRPC):
     _gas_information_cache: Dict[str, int]
     _gas_information_cache_timestamp: Dict[str, float]
 
-    BlockNumberType = int | Literal["latest", "earliest", "pending"]
+    BlockNumberType = (
+        int | Literal["latest", "earliest", "pending", "safe", "finalized"]
+    )
 
     def __init__(
         self,
@@ -608,6 +611,28 @@ class EthRPC(BaseRPC):
             )
         ).result_or_raise()
 
+    def get_logs(
+        self,
+        from_block: BlockNumberType = "earliest",
+        to_block: BlockNumberType = "latest",
+        address: Address | None = None,
+    ) -> List[dict[str, Any]]:
+        """`eth_getLogs`: Returns the logs in a block range."""
+        params: Dict[str, Any] = {
+            "fromBlock": hex(from_block)
+            if isinstance(from_block, int)
+            else from_block,
+            "toBlock": hex(to_block)
+            if isinstance(to_block, int)
+            else to_block,
+        }
+        if address is not None:
+            params["address"] = f"{address}"
+        logger.info(f"Requesting logs for {params}..")
+        return self.post_request(
+            request=RPCCall(method="getLogs", params=[params])
+        ).result_or_raise()
+
     def get_block_by_hash(
         self, block_hash: Hash, full_txs: bool = True
     ) -> Any | None:
@@ -616,6 +641,18 @@ class EthRPC(BaseRPC):
         params = [f"{block_hash}", full_txs]
         return self.post_request(
             request=RPCCall(method="getBlockByHash", params=params)
+        ).result_or_raise()
+
+    def get_block_access_list(self, block_hash: Hash) -> Any | None:
+        """
+        `eth_getBlockAccessList`: Return the EIP-7928 block access list of a
+        block, decoded into JSON.
+        """
+        logger.info(f"Requesting block access list of {block_hash}..")
+        return self.post_request(
+            request=RPCCall(
+                method="getBlockAccessList", params=[f"{block_hash}"]
+            )
         ).result_or_raise()
 
     def get_block_by_hash_with_retry(
@@ -1542,11 +1579,15 @@ class EngineRPC(BaseJwtRPC):
         """
         method = f"getPayloadV{version}"
 
+        result = self.post_request(
+            request=RPCCall(method=method, params=[f"{payload_id}"]),
+        ).result_or_raise()
+        if version == 1:
+            # V1's result is the execution payload itself, not wrapped in
+            # an `executionPayload` field (execution-apis paris.md).
+            result = {"executionPayload": result}
         return GetPayloadResponse.model_validate(
-            self.post_request(
-                request=RPCCall(method=method, params=[f"{payload_id}"]),
-            ).result_or_raise(),
-            context=self.response_validation_context,
+            result, context=self.response_validation_context
         )
 
     def get_blobs(

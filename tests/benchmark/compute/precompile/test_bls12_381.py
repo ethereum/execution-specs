@@ -3,6 +3,7 @@
 import math
 import random
 from collections.abc import Callable
+from functools import cache
 
 import pytest
 from execution_testing import (
@@ -16,6 +17,7 @@ from execution_testing import (
     JumpLoopGenerator,
     Op,
     OpcodeTarget,
+    ReceiptStatusExpected,
     Transaction,
     While,
     WhileGas,
@@ -165,6 +167,7 @@ def test_bls12_pairing(
     )
 
 
+@cache
 def _generate_bls12_g1_point(seed: int) -> Bytes:
     """Generate a valid BLS12-381 G1 point from a seed."""
     rng = random.Random(seed)
@@ -175,6 +178,7 @@ def _generate_bls12_g1_point(seed: int) -> Bytes:
     return Bytes(x.to_bytes(64, "big") + y.to_bytes(64, "big"))
 
 
+@cache
 def _generate_bls12_g2_point(seed: int) -> Bytes:
     """Generate a valid BLS12-381 G2 point from a seed."""
     rng = random.Random(seed)
@@ -477,7 +481,7 @@ def test_bls12_381_uncachable(
     benchmark_test(
         target_opcode=target,
         skip_gas_used_validation=True,
-        expected_receipt_status=1,
+        verifications=[ReceiptStatusExpected()],
         blocks=[Block(txs=txs)],
         expected_opcode_count=expected_opcode_count,
     )
@@ -608,7 +612,7 @@ def test_bls12_pairing_uncachable(
     benchmark_test(
         target_opcode=Precompile.BLS12_PAIRING,
         skip_gas_used_validation=True,
-        expected_receipt_status=1,
+        verifications=[ReceiptStatusExpected()],
         blocks=[Block(txs=txs)],
         expected_opcode_count=expected_opcode_count,
     )

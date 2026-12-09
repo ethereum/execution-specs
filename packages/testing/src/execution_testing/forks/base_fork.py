@@ -10,6 +10,7 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
+    FrozenSet,
     List,
     Mapping,
     Optional,
@@ -39,6 +40,7 @@ from execution_testing.vm import (
 )
 
 from ..recipient_type import RecipientType
+from .delegation_designation import DelegationDesignation
 from .gas_costs import GasCosts
 from .requests import SystemContractRequest
 
@@ -168,6 +170,176 @@ class TransactionIntrinsicCostCalculator(Protocol):
         pass
 
 
+class FrameGasInfo(Protocol):
+    """
+    Structural view of an EIP-8141 frame's contribution to the
+    transaction's gas anchors. The test ``Frame`` satisfies it via its
+    ``data``, ``gas_limit``, ``state_gas_limit``, ``value``, and
+    ``target`` fields.
+    """
+
+    @property
+    def data(self) -> BytesConvertible:
+        """Return the frame's data, priced as calldata."""
+        ...
+
+    @property
+    def gas_limit(self) -> int:
+        """
+        Return the frame's execution gas limit, part of the derived
+        limit.
+        """
+        ...
+
+    @property
+    def state_gas_limit(self) -> int:
+        """
+        Return the frame's state gas limit, part of the derived
+        limit.
+        """
+        ...
+
+    @property
+    def value(self) -> int:
+        """Return the frame's value, deciding the value transfer cost."""
+        ...
+
+    @property
+    def target(self) -> BytesConvertible | None:
+        """Return the frame's target, deciding the value transfer cost."""
+        ...
+
+    @property
+    def mode(self) -> int:
+        """
+        Return the frame's mode: the proof in a `PROOF` frame's data is
+        priced by its length alone.
+        """
+        ...
+
+
+class FrameTransactionIntrinsicCostCalculator(Protocol):
+    """
+    A protocol to calculate the intrinsic gas cost of an EIP-8141 frame
+    transaction at a given fork, mirroring
+    ``TransactionIntrinsicCostCalculator`` for the frame shape.
+    """
+
+    def __call__(
+        self,
+        *,
+        frames: Sequence[FrameGasInfo] | int,
+        sender: BytesConvertible | None = None,
+        return_cost_deducted_prior_execution: bool = False,
+    ) -> int:
+        """
+        Return the intrinsic gas cost of a frame transaction given its
+        frames.
+
+        Args:
+          frames: The transaction's frames; their `data` is priced as
+                  calldata, their `gas_limit` and `state_gas_limit` are
+                  part of the derived transaction gas limit, and their
+                  `value` and `target` decide the value transfer cost.
+                  An integer stands for that many frames carrying no
+                  data, no value and, for the derived gas limit, no
+                  frame gas.
+          sender: The transaction's sender; a value-bearing frame is
+                  charged the value transfer cost only when its
+                  explicit target differs from the sender. May be
+                  omitted when no frame carries value to an explicit
+                  target.
+          return_cost_deducted_prior_execution: If set to False, the
+                                                returned value is equal
+                                                to the transaction's
+                                                derived gas limit — the
+                                                larger of the intrinsic
+                                                cost plus the frame gas
+                                                limits and the calldata
+                                                floor anchor plus the
+                                                frame state gas limits —
+                                                which the payer must
+                                                cover at inclusion. If
+                                                set to True, the
+                                                returned value is equal
+                                                to the cost that is
+                                                deducted before the
+                                                first frame starts
+                                                execution.
+
+        Returns: Gas cost of a frame transaction
+
+        """
+        pass
+
+
+class FrameTransactionDataFloorCostCalculator(Protocol):
+    """
+    A protocol to calculate the calldata floor anchor of an EIP-8141
+    frame transaction at a given fork, mirroring
+    ``TransactionDataFloorCostCalculator`` for the frame shape.
+    """
+
+    def __call__(
+        self,
+        *,
+        frames: Sequence[FrameGasInfo] | int,
+        sender: BytesConvertible | None = None,
+    ) -> int:
+        """
+        Return the calldata floor anchor of a frame transaction given
+        its frames: every byte of frame `data` is counted uniformly at the
+        floor price on top of the costs the transaction always pays
+        regardless of execution, including the value transfer cost of
+        each value-bearing frame whose explicit target differs from
+        `sender`. An integer stands for that many frames carrying no
+        data and no value.
+        """
+        pass
+
+
+class FrameEntryGasCalculator(Protocol):
+    """
+    A protocol to calculate the gas an EIP-8141 frame charges at entry,
+    after the intrinsic cost is deducted but before the target's code
+    starts execution — the frame-level analogue of
+    ``TopFrameGasCalculator``.
+
+    Every frame pays its resolved target's access at entry, including a
+    ``VERIFY`` frame whose target has no code and so runs the protocol
+    default code: the default code draws no execution gas of its own,
+    so that access is the frame's only execution charge.
+    """
+
+    def __call__(
+        self,
+        *,
+        target_warm: bool = False,
+        delegated: bool = False,
+        delegation_warm: bool = False,
+    ) -> int:
+        """
+        Return the execution gas charged at a frame's entry, within
+        the frame's own execution gas budget.
+
+        A value transfer reviving an account that is not alive charges
+        the account creation to the frame's state gas budget instead;
+        that charge is ``gas_costs().NEW_ACCOUNT``, not part of this
+        calculator's result.
+
+        Args:
+          target_warm: Whether the frame's resolved target was left
+                       warm by an earlier frame of the transaction.
+          delegated: Whether the target carries an EIP-7702 delegation
+                     designation, charging the delegate's access.
+          delegation_warm: Whether the delegate is warm.
+
+        Returns: Execution gas charged at the frame's entry
+
+        """
+        pass
+
+
 class AuthorizationGasInfo(Protocol):
     """
     Structural view of an EIP-7702 authorization's effect on the
@@ -269,6 +441,13 @@ class SystemCallPhase(Enum):
     NONE = "none"
     BEFORE_TRANSACTIONS = "before_transactions"
     AFTER_TRANSACTIONS = "after_transactions"
+
+
+class GasDimension(Enum):
+    """A gas dimension metered separately against the block gas limit."""
+
+    EXECUTION = auto()
+    STATE = auto()
 
 
 class BaseForkMeta(ABCMeta):
@@ -797,6 +976,23 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         """Return the max refund quotient at a given fork."""
         pass
 
+    @classmethod
+    @abstractmethod
+    def block_gas_used_includes_refunds(cls) -> bool:
+        """
+        Return whether the header's gas used counts gas before refunds.
+        """
+        pass
+
+    @classmethod
+    @abstractmethod
+    def block_gas_dimensions(cls) -> FrozenSet[GasDimension]:
+        """
+        Return the gas dimensions metered separately against the block gas
+        limit; the header's gas used is the largest of them.
+        """
+        pass
+
     # Transaction cost calculators
     @classmethod
     @abstractmethod
@@ -819,6 +1015,49 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         for the fork.
         """
         pass
+
+    @classmethod
+    def frame_transaction_intrinsic_cost_calculator(
+        cls,
+    ) -> FrameTransactionIntrinsicCostCalculator:
+        """
+        Return callable that calculates the intrinsic gas cost of an
+        EIP-8141 frame transaction for the fork.
+
+        Raises `NotImplementedError` on forks that do not support frame
+        transactions.
+        """
+        raise NotImplementedError(
+            f"frame transactions are not supported in {cls.name()}"
+        )
+
+    @classmethod
+    def frame_transaction_data_floor_cost_calculator(
+        cls,
+    ) -> FrameTransactionDataFloorCostCalculator:
+        """
+        Return callable that calculates the calldata floor anchor of an
+        EIP-8141 frame transaction for the fork.
+
+        Raises `NotImplementedError` on forks that do not support frame
+        transactions.
+        """
+        raise NotImplementedError(
+            f"frame transactions are not supported in {cls.name()}"
+        )
+
+    @classmethod
+    def frame_entry_gas_calculator(cls) -> FrameEntryGasCalculator:
+        """
+        Return callable that calculates the gas an EIP-8141 frame
+        charges at entry, before the target's code starts execution.
+
+        Raises `NotImplementedError` on forks that do not support frame
+        transactions.
+        """
+        raise NotImplementedError(
+            f"frame transactions are not supported in {cls.name()}"
+        )
 
     @classmethod
     def transaction_top_frame_gas_calculator(
@@ -906,6 +1145,38 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         ``gas_costs().CALL_STIPEND`` directly.
         """
         return cls.gas_costs().CALL_STIPEND
+
+    @classmethod
+    def max_call_gas_forwarded(cls, available_gas: int) -> int:
+        """
+        Return the most gas a CALL-family or CREATE opcode can pass to its
+        child frame.
+
+        `available_gas` is the gas left in the calling frame after the
+        opcode's own cost (including memory expansion) is charged. Before
+        EIP-150 all of it can be forwarded, and a CALL asking for more
+        halts the caller instead of being capped.
+        """
+        return available_gas
+
+    @classmethod
+    def min_gas_for_call_forward(cls, gas: int) -> int:
+        """
+        Return the least available gas that lets a CALL-family or CREATE
+        opcode forward `gas` to its child frame.
+
+        The inverse of `max_call_gas_forwarded`: the smallest
+        `available_gas` for which it returns at least `gas`, where
+        `available_gas` is measured after the opcode's own cost.
+        """
+        low, high = gas, 2 * gas + 64
+        while low < high:
+            middle = (low + high) // 2
+            if cls.max_call_gas_forwarded(middle) >= gas:
+                high = middle
+            else:
+                low = middle + 1
+        return low
 
     @classmethod
     def system_call_gas_limit(cls) -> int:
@@ -1116,6 +1387,24 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
     @abstractmethod
     def precompiles(cls) -> List[Address]:
         """Return list of precompiles supported by the fork."""
+        pass
+
+    @classmethod
+    @abstractmethod
+    def protocol_verifiers(cls) -> List[Address]:
+        """
+        Return list of protocol verifiers supported by the fork: the
+        addresses valid only as the verifier of a proof frame.
+        """
+        pass
+
+    @classmethod
+    @abstractmethod
+    def delegation_designations(cls) -> List[DelegationDesignation]:
+        """
+        Return list of delegation designations recognized by the fork: the
+        code prefixes that make an account delegate to another address.
+        """
         pass
 
     @classmethod
@@ -1363,6 +1652,21 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         """
         Return the list of refund types that are possible given current
         fork logic.
+        """
+        pass
+
+    @classmethod
+    @abstractmethod
+    def selfdestruct_burns_balance(cls) -> bool:
+        """Return whether SELFDESTRUCT can burn ether."""
+        pass
+
+    @classmethod
+    @abstractmethod
+    def selfdestruct_deletes_existing_accounts(cls) -> bool:
+        """
+        Return whether SELFDESTRUCT deletes an account created before the
+        current transaction.
         """
         pass
 

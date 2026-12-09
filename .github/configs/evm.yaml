@@ -13,7 +13,7 @@ eels:
 evmone:
   impl: evmone
   repo: ethereum/evmone
-  ref: master
+  ref: main
   evm-bin: evmone
   xdist: auto
   targets: ["evmone-cli"]

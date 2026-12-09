@@ -5,7 +5,6 @@ from typing import Mapping
 import pytest
 
 from execution_testing.base_types import (
-    Account,
     Address,
     Hash,
     TestAddress,
@@ -17,10 +16,22 @@ from execution_testing.forks import (
     Cancun,
 )
 from execution_testing.specs import StateTest
-from execution_testing.test_types import Alloc, Environment, Transaction
+from execution_testing.test_types import (
+    Account,
+    Alloc,
+    Environment,
+    Transaction,
+)
 from execution_testing.vm import Bytecode, Op
 
-from ..tools_code import CalldataCase, Case, Conditional, Initcode, Switch
+from ..tools_code import (
+    CalldataCase,
+    Case,
+    Conditional,
+    Initcode,
+    Operands,
+    Switch,
+)
 
 
 @pytest.mark.parametrize(
@@ -140,6 +151,79 @@ from ..tools_code import CalldataCase, Case, Conditional, Initcode, Switch
 )
 def test_initcode(initcode: Initcode, bytecode: bytes) -> None:  # noqa: D103
     assert bytes(initcode) == bytecode
+
+
+@pytest.mark.parametrize(
+    "prefix_length,deploy_code,length_push,offset_push",
+    [
+        pytest.param(
+            244,
+            Op.SSTORE(0, 1) + Op.STOP,
+            Op.PUSH2(6),
+            Op.PUSH1(0xFF),
+            id="offset-fits-push1",
+        ),
+        pytest.param(
+            245,
+            Op.SSTORE(0, 1) + Op.STOP,
+            Op.PUSH2(6),
+            Op.PUSH2(0x0101),
+            id="offset-needs-push2",
+        ),
+        pytest.param(
+            3000,
+            Op.SSTORE(0, 1) + Op.STOP,
+            Op.PUSH2(6),
+            Op.PUSH2(3000 + 12),
+            id="execute-sized-prefix",
+        ),
+        pytest.param(
+            65524,
+            Op.SSTORE(0, 1) + Op.STOP,
+            Op.PUSH2(6),
+            Op.PUSH3(65537),
+            id="widened-offset-needs-push3",
+        ),
+        pytest.param(
+            243,
+            Op.STOP * 65536,
+            Op.PUSH3(65536),
+            Op.PUSH1(0xFF),
+            id="long-code-offset-fits-push1",
+        ),
+        pytest.param(
+            244,
+            Op.STOP * 65536,
+            Op.PUSH3(65536),
+            Op.PUSH2(0x0101),
+            id="long-code-offset-needs-push2",
+        ),
+    ],
+)
+def test_initcode_long_prefix(
+    prefix_length: int,
+    deploy_code: Bytecode,
+    length_push: Bytecode,
+    offset_push: Bytecode,
+) -> None:
+    """
+    Test that a long prefix widens the push of the deploy code offset, and
+    that the offset still points at the deploy code.
+    """
+    prefix = Op.JUMPDEST * prefix_length
+    header = (
+        prefix
+        + length_push
+        + Op.PUSH1(0)
+        + Op.DUP2
+        + offset_push
+        + Op.DUP3
+        + Op.CODECOPY
+        + Op.RETURN
+    )
+    assert int.from_bytes(bytes(offset_push)[1:]) == len(header)
+    initcode = Initcode(deploy_code=deploy_code, initcode_prefix=prefix)
+    assert bytes(initcode) == bytes(header + deploy_code)
 
 
 @pytest.mark.parametrize(
@@ -683,7 +767,7 @@ def test_switch(
     state_test = StateTest(
         env=Environment(),
         fork=Cancun,
-        pre=pre,
+        pre=pre.with_genesis_accounts(),
         tx=tx,
         post=post,
     )
@@ -691,3 +775,43 @@ def test_switch(
         t8n=default_t8n,
         fixture_format=BlockchainFixture,
     )
+
+
+def test_operands_push() -> None:
+    """Test that pushed operands are the values themselves, with no data."""
+    operands = Operands.push()
+    assert operands.source == Operands.Source.PUSH
+    assert operands(0x1234) == 0x1234
+    assert operands(7) == 7
+    assert operands.data == b""
+
+
+def test_operands_calldata() -> None:
+    """Test that calldata operands load successive 32-byte words."""
+    operands = Operands.calldata()
+    assert operands.source == Operands.Source.CALLDATA
+    assert operands(0x1234) == Op.CALLDATALOAD(0)
+    assert operands(7) == Op.CALLDATALOAD(32)
+    assert operands.data == (
+        (0x1234).to_bytes(32, "big") + (7).to_bytes(32, "big")
+    )
+
+
+def test_operands_calldata_negative_value() -> None:
+    """Test that a negative value is stored as its two's complement."""
+    operands = Operands.calldata()
+    operands(-1)
+    assert operands.data == b"\xff" * 32
+
+
+@pytest.mark.parametrize("source", list(Operands.Source), ids=str)
+def test_operands_build_the_same_operation(source: Operands.Source) -> None:
+    """Test that both sources feed the same values to an opcode."""
+    operands = Operands(source)
+    code = Op.SSTORE(0, Op.ADD(operands(2), operands(3)))
+    if source == Operands.Source.PUSH:
+        assert code == Op.SSTORE(0, Op.ADD(2, 3))
+    else:
+        assert code == Op.SSTORE(
+            0, Op.ADD(Op.CALLDATALOAD(0), Op.CALLDATALOAD(32))
+        )

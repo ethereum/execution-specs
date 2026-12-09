@@ -34,6 +34,7 @@ class ForkLoad:
             (2, "FeeMarketTransaction"),
             (3, "BlobTransaction"),
             (4, "SetCodeTransaction"),
+            (6, "FrameTransaction"),
         ):
             if hasattr(transactions, attribute):
                 tx_types.append(tx_type)
@@ -286,6 +287,36 @@ class ForkLoad:
         return self._module("transactions").SetCodeTransaction
 
     @property
+    def FrameTransaction(self) -> Any:
+        """Frame transaction class of the fork."""
+        return self._module("transactions").FrameTransaction
+
+    @property
+    def Frame(self) -> Any:
+        """Frame class of the fork."""
+        return self._module("transactions.frame_transaction").Frame
+
+    @property
+    def GasLimits(self) -> Any:
+        """Frame gas limits class of the fork."""
+        return self._module("transactions.frame_transaction").GasLimits
+
+    @property
+    def TransactionFees(self) -> Any:
+        """Frame transaction fees class of the fork."""
+        return self._module("transactions.frame_transaction").TransactionFees
+
+    @property
+    def FrameMode(self) -> Any:
+        """Frame mode enum of the fork."""
+        return self._module("transactions.frame_transaction").FrameMode
+
+    @property
+    def FrameFlag(self) -> Any:
+        """Frame flag enum of the fork."""
+        return self._module("transactions.frame_transaction").FrameFlag
+
+    @property
     def Withdrawal(self) -> Any:
         """Withdrawal class of the fork."""
         return self._module("blocks").Withdrawal
@@ -308,6 +339,17 @@ class ForkLoad:
     def decode_transaction(self) -> Any:
         """decode_transaction function of the fork."""
         return self._module("transactions").decode_transaction
+
+    def encode_transaction(self, tx: Any) -> Any:
+        """
+        Return the transaction representation used in a block body. Forks
+        before Berlin have no typed transactions and put the transaction in
+        the body as it is.
+        """
+        transactions = self._module("transactions")
+        if hasattr(transactions, "encode_transaction"):
+            return transactions.encode_transaction(tx)
+        return tx
 
     @property
     def state_provider(self) -> Any:

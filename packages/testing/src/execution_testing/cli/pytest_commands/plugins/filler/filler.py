@@ -16,12 +16,24 @@ import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import time
 import warnings
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Generator, List, Self, Set, Type
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Generator,
+    List,
+    Self,
+    Set,
+    Type,
+)
 
 import pytest
 import xdist
@@ -52,19 +64,9 @@ from execution_testing.fixtures import (
     merge_partial_fixture_files,
     strip_fixture_format_from_node,
 )
-from execution_testing.fixtures.engine_x_checks import (
-    ENGINE_X_FIXTURES_DIR,
-    EngineXCheckError,
-    EngineXExecutionDriftError,
-    verify_engine_x_execution,
-)
 from execution_testing.fixtures.pre_alloc_groups import (
-    GroupIndexEntries,
     _get_worker_id,
     merge_partial_group_files,
-    pack_pre_alloc_groups,
-    packed_group_hash_for_test,
-    read_test_group_index,
 )
 from execution_testing.forks import (
     Fork,
@@ -90,8 +92,10 @@ from ..shared.fixture_output import (
 )
 from ..shared.helpers import (
     get_spec_format_for_item,
+    is_benchmark_test,
     is_help_or_collectonly_mode,
     option_was_explicitly_set,
+    strip_any_xdist_group_suffix,
 )
 from ..spec_version_checker.spec_version_checker import (
     get_ref_spec_from_module,
@@ -158,16 +162,10 @@ class FillingSession:
 
     fixture_output: FixtureOutput
     filling_phase: FixtureFillingPhase
+    # Generate only each test's primary fixture format.
+    primary_format_only: bool = False
     pre_alloc_groups: PreAllocGroups | None = None
     pre_alloc_group_builders: PreAllocGroupBuilders | None = None
-    # Phase 2 reverse index: test id -> packed pre-alloc group. Packing
-    # (see pack_pre_alloc_groups) makes a group's hash depend on the whole set
-    # of tests it holds, so it can no longer be recomputed per-test; a test
-    # finds its group through the packed index file instead (see
-    # read_test_group_index).
-    _test_group_index: GroupIndexEntries | None = field(
-        default=None, repr=False
-    )
 
     @classmethod
     def from_config(
@@ -184,6 +182,7 @@ class FillingSession:
         return cls(
             fixture_output=FixtureOutput.from_config(config),
             filling_phase=cls.filling_phase_from_config(config),
+            primary_format_only=config.getoption("primary_format_only", False),
             pre_alloc_groups=None,
         )
 
@@ -299,26 +298,6 @@ class FillingSession:
             )
 
         return self.pre_alloc_groups[pre_alloc_hash]
-
-    def group_hash_for_test(
-        self, test_id: str, phase1_hash: AllocGroupHash
-    ) -> AllocGroupHash:
-        """
-        Return the packed pre-alloc group hash that owns ``test_id``.
-
-        Loaded once (per worker) from the index file written by
-        `pack_pre_alloc_groups` at the end of phase 1. ``phase1_hash`` is
-        the test's fine-grained group hash recomputed from its current
-        content, so a stale pre-alloc folder fails loudly (see
-        `packed_group_hash_for_test`).
-        """
-        if self._test_group_index is None:
-            self._test_group_index = read_test_group_index(
-                self.fixture_output.pre_alloc_groups_folder_path
-            )
-        return packed_group_hash_for_test(
-            self._test_group_index, test_id, phase1_hash
-        )
 
     def save_pre_alloc_groups(self) -> None:
         """Save pre-allocation groups to disk as partial files."""
@@ -509,6 +488,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Clean (remove) the output directory before filling fixtures.",
     )
     test_group.addoption(
+        "--count-opcodes",
+        action="store_true",
+        dest="count_opcodes",
+        default=False,
+        help=(
+            "Record opcode counts in the `_info.metadata` of every fixture. "
+            "By default only benchmark tests record them."
+        ),
+    )
+    test_group.addoption(
         "--single-fixture-per-file",
         action="store_true",
         dest="single_fixture_per_file",
@@ -582,14 +571,26 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         ),
     )
     test_group.addoption(
-        "--disable-optimistic-pre-alloc-grouping",
+        "--primary-format-only",
         action="store_true",
-        dest="optimistic_pre_alloc_grouping_disabled",
+        dest="primary_format_only",
         default=False,
         help=(
-            "Disable optimistic grouping that uses heuristics to attempt to "
-            "predict tests that reuse the same addresses, but still try to "
-            "group them in order to reduce the group count."
+            "Fill each test once, in its primary fixture format only. The "
+            "other formats are not generated. Replaces the deprecated "
+            "`-m primary_format`. Mutually exclusive with "
+            "--generate-all-formats."
+        ),
+    )
+    test_group.addoption(
+        "--no-sync-block",
+        action="store_false",
+        dest="sync_block",
+        default=True,
+        help=(
+            "Do not append framework-built empty payloads above the leaves "
+            "of blockchain_test_engine_x fixtures; no fixture carries "
+            "`syncPayloads`. See 'Sync Payloads' in the filling-tests docs."
         ),
     )
 
@@ -665,6 +666,20 @@ def pytest_addoption(parser: pytest.Parser) -> None:
             "performed during filling."
         ),
     )
+    debug_group.addoption(
+        "--invariant-checks",
+        action="store_true",
+        dest="invariant_checks",
+        default=False,
+        help=(
+            "Check chain invariants (ether conservation, gas accounting, "
+            "nonces, block access list) on every filled block and fail "
+            "with InvariantViolationError on the first violation. The EELS "
+            "transition tool counts opcodes for the checks; any other is "
+            "taken to have run SELFDESTRUCT, which relaxes the ether and "
+            "nonce checks on forks before EIP-8246 and EIP-6780."
+        ),
+    )
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -688,6 +703,17 @@ def pytest_configure(config: pytest.Config) -> None:
     if option_was_explicitly_set(config, "--block-gas-limit"):
         EnvironmentDefaults.gas_limit = config.getoption("block_gas_limit")
 
+    # Default chain id can be overwritten by user flag or env var
+    ChainConfigDefaults.chain_id = DEFAULT_CHAIN_ID
+    chain_id = config.getoption("chain_id")
+    if chain_id is None:
+        env_chain_id = os.environ.get("CHAIN_ID")
+        if env_chain_id is not None:
+            chain_id = int(env_chain_id)
+
+    if chain_id is not None:
+        ChainConfigDefaults.chain_id = int(chain_id)
+
     # Initialize fixture output configuration
     config.fixture_output = FixtureOutput.from_config(  # type: ignore[attr-defined]
         config
@@ -695,6 +721,19 @@ def pytest_configure(config: pytest.Config) -> None:
 
     # Initialize filling session
     config.filling_session = FillingSession.from_config(config)  # type: ignore[attr-defined]
+
+    markexpr = config.getoption("markexpr", "") or ""
+    if not hasattr(config, "workerinput") and re.search(
+        r"\bprimary_format\b", markexpr
+    ):
+        config.issue_config_time_warning(
+            FutureWarning(
+                "Selecting `primary_format` with `-m` is deprecated: every "
+                "other format is still generated before being deselected. "
+                "Use --primary-format-only instead."
+            ),
+            stacklevel=2,
+        )
 
     if is_help_or_collectonly_mode(config):
         return
@@ -786,6 +825,7 @@ def pytest_configure(config: pytest.Config) -> None:
             returncode=pytest.ExitCode.USAGE_ERROR,
         )
     config.t8n = t8n  # type: ignore[attr-defined]
+    t8n.invariant_checks = config.getoption("invariant_checks")
 
     if "Tools" not in config.stash[metadata_key]:
         config.stash[metadata_key]["Tools"] = {
@@ -812,17 +852,6 @@ def pytest_configure(config: pytest.Config) -> None:
         config.t8n_cache_stats_aggregated = (  # type: ignore[attr-defined]
             TransitionToolCacheStats()
         )
-
-    # Default chain id can be overwritten by user flag or env var
-    ChainConfigDefaults.chain_id = DEFAULT_CHAIN_ID
-    chain_id = config.getoption("chain_id")
-    if chain_id is None:
-        env_chain_id = os.environ.get("CHAIN_ID")
-        if env_chain_id is not None:
-            chain_id = int(env_chain_id)
-
-    if chain_id is not None:
-        ChainConfigDefaults.chain_id = int(chain_id)
 
 
 @pytest.hookimpl(trylast=True)
@@ -955,26 +984,6 @@ def pytest_terminal_summary(
                 bold=True,
                 yellow=True,
             )
-
-    engine_x_warning = getattr(config, "engine_x_check_warning", None)
-    if engine_x_warning is not None:
-        terminalreporter.write_sep(
-            "=",
-            " WARNING: Engine X execution consistency check skipped ",
-            bold=True,
-            yellow=True,
-        )
-        terminalreporter.write_line(engine_x_warning, yellow=True)
-
-    engine_x_error = getattr(config, "engine_x_check_error", None)
-    if engine_x_error is not None:
-        title = (
-            " ERROR: Engine X execution drift "
-            if isinstance(engine_x_error, EngineXExecutionDriftError)
-            else " ERROR: Engine X execution consistency check failed "
-        )
-        terminalreporter.write_sep("=", title, bold=True, red=True)
-        terminalreporter.write_line(str(engine_x_error), red=True)
 
 
 def _aggregate_cache_stats(node: Any) -> None:
@@ -1204,7 +1213,13 @@ def t8n(
     session_t8n.reset_traces()
     session_t8n.call_counter = 0
     session_t8n.debug_dump_dir = dump_dir_parameter_level
-    # TODO: Configure the transition tool to count opcodes only when required.
+    # Only benchmark tests report opcode counts, unless asked for all.
+    session_t8n.count_opcodes = (
+        request.config.getoption("count_opcodes")
+        or getattr(request.config, "op_mode", None) == OpMode.BENCHMARKING
+        or "benchmark_test" in request.fixturenames
+        or is_benchmark_test(request)
+    )
     session_t8n.reset_opcode_count()
     yield session_t8n
     # Only collect subkey stats for cacheable tests (non-cacheable tests
@@ -1461,21 +1476,19 @@ def filler_path(request: pytest.FixtureRequest) -> Path:
     return request.config.getoption("filler_path")
 
 
-def _strip_xdist_group_suffix(s: str) -> str:
-    """Strip @t8n-cache-* suffix, preserving other xdist_group markers."""
-    if "@" in s:
-        base, suffix = s.rsplit("@", 1)
-        if suffix.startswith("t8n-cache-"):
-            return base
-    return s
+def _xdist_group_name(marker: pytest.Mark) -> str:
+    """Return the group name of an `xdist_group` marker, as xdist reads it."""
+    if marker.args:
+        return str(marker.args[0])
+    return str(marker.kwargs.get("name", "default"))
 
 
 def node_to_test_info(node: pytest.Item) -> TestInfo:
     """Return test info of the current node item."""
     # Strip xdist group suffix (@groupname) that may be added during execution.
     return TestInfo(
-        name=_strip_xdist_group_suffix(node.name),
-        id=_strip_xdist_group_suffix(node.nodeid),
+        name=strip_any_xdist_group_suffix(node.name),
+        id=strip_any_xdist_group_suffix(node.nodeid),
         original_name=node.originalname,  # type: ignore
         module_path=Path(node.path),
     )
@@ -1485,14 +1498,6 @@ def node_to_test_info(node: pytest.Item) -> TestInfo:
 def commit_hash_or_tag() -> str:
     """Cache the git commit hash or tag for the entire test session."""
     return get_current_commit_hash_or_tag()
-
-
-@pytest.fixture(scope="session")
-def optimistic_pre_alloc_grouping_disabled(
-    request: pytest.FixtureRequest,
-) -> bool:
-    """Whether optimistic pre-allocation grouping is disabled or not."""
-    return request.config.getoption("optimistic_pre_alloc_grouping_disabled")
 
 
 @pytest.fixture(scope="function")
@@ -1539,6 +1544,21 @@ def base_test_parametrizer(cls: Type[BaseTest]) -> Any:
     cls_fixture_parameters = [
         p for p in ALL_FIXTURE_PARAMETERS if p in cls.model_fields
     ]
+    init_current_test: Callable[..., None] | None = None
+
+    class BaseTestWrapper(cls):  # type: ignore
+        """
+        Spec type with the current test's setup injected into `__init__`.
+
+        Defined once per spec type: building a pydantic subclass per test
+        regenerates its schema every time.
+        """
+
+        __is_base_test_wrapper__ = True
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            assert init_current_test is not None
+            init_current_test(self, *args, **kwargs)
 
     @pytest.fixture(
         scope="function",
@@ -1550,18 +1570,17 @@ def base_test_parametrizer(cls: Type[BaseTest]) -> Any:
         fork: Fork | TransitionFork,
         reference_spec: ReferenceSpec,
         pre: Alloc,
+        fixture_format: Any,
         output_dir: Path,
         fixture_collector: FixtureCollector,
         test_case_description: str,
         fixture_source_url: str,
         gas_benchmark_value: int,
-        fixed_opcode_count: int | None,
-        optimistic_pre_alloc_grouping_disabled: bool,
         is_tx_gas_heavy_test: bool,
         is_exception_test: bool,
         is_inclusion_test: bool,
         invalid_tx_not_last: bool,
-    ) -> Any:
+    ) -> Generator[Any, None, None]:
         """
         Fixture used to instantiate an auto-fillable BaseTest object from
         within a test function.
@@ -1573,215 +1592,217 @@ def base_test_parametrizer(cls: Type[BaseTest]) -> Any:
         When parametrize, indirect must be used along with the fixture format
         as value.
         """
-        del fixed_opcode_count
-        if hasattr(request.node, "fixture_format"):
-            fixture_format = request.node.fixture_format
-        else:
-            fixture_format = request.param
         assert isinstance(fixture_format, LabeledFixtureFormat) or issubclass(
             fixture_format, BaseFixture
         )
 
+        nonlocal init_current_test
         spec_called = False
 
-        class BaseTestWrapper(cls):  # type: ignore
-            __is_base_test_wrapper__ = True
+        def init_wrapper(
+            self: BaseTestWrapper, *args: Any, **kwargs: Any
+        ) -> None:
+            # Every call writes its fixture under the same test ID, so a
+            # second call would silently replace the first.
+            nonlocal spec_called
+            if spec_called:
+                pytest.fail(
+                    f"`{cls.pytest_parameter_name()}` can only be called "
+                    "once per test; use `pytest.mark.parametrize` for "
+                    "multiple cases."
+                )
+            spec_called = True
 
-            def __init__(self, *args: Any, **kwargs: Any) -> None:
-                # Every call writes its fixture under the same test ID, so a
-                # second call would silently replace the first.
-                nonlocal spec_called
-                if spec_called:
-                    pytest.fail(
-                        f"`{cls.pytest_parameter_name()}` can only be called "
-                        "once per test; use `pytest.mark.parametrize` for "
-                        "multiple cases."
+            if "pre" not in kwargs:
+                kwargs["pre"] = pre
+            if "expected_benchmark_gas_used" not in kwargs:
+                kwargs["expected_benchmark_gas_used"] = gas_benchmark_value
+            kwargs["fork"] = fork
+            op_mode: OpMode = request.config.op_mode  # type: ignore
+            kwargs["operation_mode"] = op_mode
+            kwargs["is_tx_gas_heavy_test"] = is_tx_gas_heavy_test
+            kwargs["is_exception_test"] = is_exception_test
+            kwargs["is_inclusion_test"] = is_inclusion_test
+            kwargs["invalid_tx_not_last"] = invalid_tx_not_last
+            kwargs["invariant_checks"] = request.config.getoption(
+                "invariant_checks"
+            )
+            # Appended sync payloads: on unless the option or the
+            # test's own opt-out (a caller-passed
+            # ``sync_block=False``) withholds it. Only fixture
+            # formats with a place for the targets (engine_x) ever
+            # build them.
+            kwargs["sync_block"] = request.config.getoption(
+                "sync_block"
+            ) and kwargs.get("sync_block", True)
+            # The test's own id, independent of how the fill was
+            # distributed; the sync block salts with it.
+            kwargs["test_id"] = strip_any_xdist_group_suffix(
+                request.node.nodeid
+            )
+            if (
+                op_mode == OpMode.OPTIMIZE_GAS
+                or op_mode == OpMode.OPTIMIZE_GAS_POST_PROCESSING
+            ):
+                kwargs["gas_optimization_max_gas_limit"] = (
+                    request.config.getoption(
+                        "optimize_gas_max_gas_limit", None
                     )
-                spec_called = True
+                )
+            kwargs |= {
+                p: request.getfixturevalue(p)
+                for p in cls_fixture_parameters
+                if p not in kwargs
+            }
 
-                if "pre" not in kwargs:
-                    kwargs["pre"] = pre
-                if "expected_benchmark_gas_used" not in kwargs:
-                    kwargs["expected_benchmark_gas_used"] = gas_benchmark_value
-                kwargs["fork"] = fork
-                op_mode: OpMode = request.config.op_mode  # type: ignore
-                kwargs["operation_mode"] = op_mode
-                kwargs["is_tx_gas_heavy_test"] = is_tx_gas_heavy_test
-                kwargs["is_exception_test"] = is_exception_test
-                kwargs["is_inclusion_test"] = is_inclusion_test
-                kwargs["invalid_tx_not_last"] = invalid_tx_not_last
+            super(BaseTestWrapper, self).__init__(*args, **kwargs)
+
+            # Get the filling session from config
+            session: FillingSession = request.config.filling_session  # type: ignore
+            assert isinstance(session, FillingSession)
+
+            group_salt: str | None = None
+            if pre_alloc_group_marker := request.node.get_closest_marker(
+                "pre_alloc_group"
+            ):
+                # Get the group name/salt from marker args
                 if (
-                    op_mode == OpMode.OPTIMIZE_GAS
-                    or op_mode == OpMode.OPTIMIZE_GAS_POST_PROCESSING
+                    pre_alloc_group_marker.args
+                    and pre_alloc_group_marker.args[0] != "separate"
                 ):
-                    kwargs["gas_optimization_max_gas_limit"] = (
-                        request.config.getoption(
-                            "optimize_gas_max_gas_limit", None
-                        )
+                    group_salt = str(pre_alloc_group_marker.args[0])
+                else:
+                    # "separate" (or a bare marker): salt with the
+                    # test's node id so the test gets its own genesis
+                    # instead of a group named literally "separate".
+                    group_salt = strip_any_xdist_group_suffix(
+                        request.node.nodeid
                     )
-                kwargs |= {
-                    p: request.getfixturevalue(p)
-                    for p in cls_fixture_parameters
-                    if p not in kwargs
-                }
 
-                super(BaseTestWrapper, self).__init__(*args, **kwargs)
+            pre_alloc_hash: AllocGroupHash | None = None
+            # Phase 1: Generate pre-allocation groups
+            test_id = strip_any_xdist_group_suffix(request.node.nodeid)
+            if (
+                session.filling_phase
+                == FixtureFillingPhase.PRE_ALLOC_GENERATION
+            ):
+                # Use the original update_pre_alloc_groups method which
+                # returns the groups
+                assert session.pre_alloc_group_builders is not None
+                genesis_environment = self.get_genesis_environment()
+                pre_alloc_hash = pre.compute_pre_alloc_group_hash(
+                    fork=fork,
+                    genesis_environment=genesis_environment,
+                    group_salt=group_salt,
+                )
+                session.pre_alloc_group_builders.add_test_pre(
+                    pre_alloc_hash=pre_alloc_hash,
+                    test_id=test_id,
+                    fork=fork,
+                    chain_id=ChainConfigDefaults.chain_id,
+                    environment=genesis_environment,
+                    pre=pre,
+                    group_salt=group_salt,
+                )
+                return  # Skip fixture generation in phase 1
 
-                # Get the filling session from config
-                session: FillingSession = request.config.filling_session  # type: ignore
-                assert isinstance(session, FillingSession)
-
-                group_salt: str | None = None
-                if pre_alloc_group_marker := request.node.get_closest_marker(
-                    "pre_alloc_group"
-                ):
-                    # Get the group name/salt from marker args
-                    if (
-                        pre_alloc_group_marker.args
-                        and pre_alloc_group_marker.args[0] != "separate"
-                    ):
-                        group_salt = str(pre_alloc_group_marker.args[0])
-                    else:
-                        # "separate" (or a bare marker): salt with the
-                        # test's node id so the test gets its own genesis
-                        # instead of a group named literally "separate".
-                        group_salt = _strip_xdist_group_suffix(
-                            request.node.nodeid
-                        )
-
-                pre_alloc_hash: AllocGroupHash | None = None
-                # Phase 1: Generate pre-allocation groups
-                test_id = _strip_xdist_group_suffix(request.node.nodeid)
+            # Phase 2: Use pre-allocation groups (only for
+            # BlockchainEngineXFixture)
+            if (
+                FixtureFillingPhase.PRE_ALLOC_GENERATION
+                in fixture_format.format_phases
+            ):
+                pre_alloc_hash = pre.compute_pre_alloc_group_hash(
+                    fork=fork,
+                    genesis_environment=self.get_genesis_environment(),
+                    group_salt=group_salt,
+                )
+                group = session.get_pre_alloc_group(pre_alloc_hash)
+                self.pre = group.pre
+            fill_result: FillResult | None = None
+            try:
+                t8n.reset_opcode_count()
+                fill_result = self.generate(
+                    t8n=t8n,
+                    fixture_format=fixture_format,
+                )
+            finally:
                 if (
-                    session.filling_phase
-                    == FixtureFillingPhase.PRE_ALLOC_GENERATION
+                    self.operation_mode == OpMode.OPTIMIZE_GAS
+                    or self.operation_mode
+                    == OpMode.OPTIMIZE_GAS_POST_PROCESSING
                 ):
-                    # Use the original update_pre_alloc_groups method which
-                    # returns the groups
-                    assert session.pre_alloc_group_builders is not None
-                    genesis_environment = self.get_genesis_environment()
-                    pre_alloc_hash = pre.compute_pre_alloc_group_hash(
-                        fork=fork,
-                        genesis_environment=genesis_environment,
-                        group_salt=group_salt,
+                    gas_optimized_tests = (
+                        request.config.gas_optimized_tests  # type: ignore
                     )
-                    session.pre_alloc_group_builders.add_test_pre(
-                        pre_alloc_hash=pre_alloc_hash,
-                        test_id=test_id,
-                        fork=fork,
-                        chain_id=ChainConfigDefaults.chain_id,
-                        environment=genesis_environment,
-                        pre=pre,
-                        group_salt=group_salt,
+                    assert gas_optimized_tests is not None
+                    # Force adding something to the list, even if it's
+                    # None, to keep track of failed tests in the output
+                    # file.
+                    gas_optimized_tests[request.node.nodeid] = (
+                        fill_result.gas_optimization
+                        if fill_result is not None
+                        else None
                     )
-                    return  # Skip fixture generation in phase 1
+            assert fill_result is not None
+            fixture = fill_result.fixture
+            if (
+                request.config.getoption("post_verifications")
+                and fill_result.post_verifications is not None
+            ):
+                fixture.post_verifications = fill_result.post_verifications
+            # If operation mode is benchmarking, check the gas used.
+            self.validate_benchmark_gas(
+                benchmark_gas_used=fill_result.benchmark_gas_used,
+                benchmark_block_gas_used=(
+                    fill_result.benchmark_block_gas_used
+                ),
+                gas_benchmark_value=gas_benchmark_value,
+            )
 
-                # Phase 2: Use pre-allocation groups (only for
-                # BlockchainEngineXFixture)
-                if (
-                    FixtureFillingPhase.PRE_ALLOC_GENERATION
-                    in fixture_format.format_phases
-                ):
-                    pre_alloc_hash = pre.compute_pre_alloc_group_hash(
-                        fork=fork,
-                        genesis_environment=self.get_genesis_environment(),
-                        group_salt=group_salt,
-                    )
-                    if not optimistic_pre_alloc_grouping_disabled:
-                        # Groups are packed after phase 1, so a test's group
-                        # hash can no longer be recomputed from its own pre;
-                        # look it up by test id instead, fingerprinted by the
-                        # recomputed phase 1 hash so a stale group folder fails
-                        # loudly.
-                        pre_alloc_hash = session.group_hash_for_test(
-                            test_id,
-                            phase1_hash=pre_alloc_hash,
-                        )
-                    group = session.get_pre_alloc_group(pre_alloc_hash)
-                    self.pre = group.pre
-                fill_result: FillResult | None = None
-                try:
-                    t8n.reset_opcode_count()
-                    fill_result = self.generate(
-                        t8n=t8n,
-                        fixture_format=fixture_format,
-                    )
-                finally:
-                    if (
-                        self.operation_mode == OpMode.OPTIMIZE_GAS
-                        or self.operation_mode
-                        == OpMode.OPTIMIZE_GAS_POST_PROCESSING
-                    ):
-                        gas_optimized_tests = (
-                            request.config.gas_optimized_tests  # type: ignore
-                        )
-                        assert gas_optimized_tests is not None
-                        # Force adding something to the list, even if it's
-                        # None, to keep track of failed tests in the output
-                        # file.
-                        gas_optimized_tests[request.node.nodeid] = (
-                            fill_result.gas_optimization
-                            if fill_result is not None
-                            else None
-                        )
-                assert fill_result is not None
-                fixture = fill_result.fixture
-                if (
-                    request.config.getoption("post_verifications")
-                    and fill_result.post_verifications is not None
-                ):
-                    fixture.post_verifications = fill_result.post_verifications
-                # If operation mode is benchmarking, check the gas used.
-                self.validate_benchmark_gas(
-                    benchmark_gas_used=fill_result.benchmark_gas_used,
-                    benchmark_block_gas_used=(
-                        fill_result.benchmark_block_gas_used
-                    ),
-                    gas_benchmark_value=gas_benchmark_value,
-                )
+            fill_metadata: Dict[str, Any] = {}
+            if t8n.opcode_count is not None:
+                fill_metadata["opcode_count"] = t8n.opcode_count.model_dump()
+            if t8n.opcode_count_per_block:
+                fill_metadata["opcode_count_per_block"] = [
+                    block_opcode_count.model_dump()
+                    for block_opcode_count in t8n.opcode_count_per_block
+                ]
+            if fill_result.metadata:
+                fill_metadata.update(fill_result.metadata)
 
-                fill_metadata: Dict[str, Any] = {}
-                if t8n.opcode_count is not None:
-                    fill_metadata["opcode_count"] = (
-                        t8n.opcode_count.model_dump()
-                    )
-                if t8n.opcode_count_per_block:
-                    fill_metadata["opcode_count_per_block"] = [
-                        block_opcode_count.model_dump()
-                        for block_opcode_count in t8n.opcode_count_per_block
-                    ]
-                if fill_result.metadata:
-                    fill_metadata.update(fill_result.metadata)
+            fixture.fill_info(
+                t8n.version(),
+                test_case_description,
+                fixture_source_url=fixture_source_url,
+                ref_spec=reference_spec,
+                _info_metadata=t8n._info_metadata,
+                metadata=fill_metadata,
+            )
 
-                fixture.fill_info(
-                    t8n.version(),
-                    test_case_description,
-                    fixture_source_url=fixture_source_url,
-                    ref_spec=reference_spec,
-                    _info_metadata=t8n._info_metadata,
-                    metadata=fill_metadata,
-                )
+            output_subdir = resolve_fixture_subfolder(
+                list(request.node.iter_markers("fixture_subfolder"))
+            )
 
-                output_subdir = resolve_fixture_subfolder(
-                    list(request.node.iter_markers("fixture_subfolder"))
-                )
+            fixture_path = fixture_collector.add_fixture(
+                node_to_test_info(request.node),
+                fixture,
+                output_subdir=output_subdir,
+            )
 
-                fixture_path = fixture_collector.add_fixture(
-                    node_to_test_info(request.node),
-                    fixture,
-                    output_subdir=output_subdir,
-                )
+            # NOTE: Use str for compatibility with pytest-dist
+            request.node.config.fixture_path_absolute = str(
+                fixture_path.absolute()
+            )
+            request.node.config.fixture_path_relative = str(
+                fixture_path.relative_to(output_dir)
+            )
+            request.node.config.fixture_format = fixture_format.format_name
 
-                # NOTE: Use str for compatibility with pytest-dist
-                request.node.config.fixture_path_absolute = str(
-                    fixture_path.absolute()
-                )
-                request.node.config.fixture_path_relative = str(
-                    fixture_path.relative_to(output_dir)
-                )
-                request.node.config.fixture_format = fixture_format.format_name
-
-        return BaseTestWrapper
+        init_current_test = init_wrapper
+        yield BaseTestWrapper
+        # Drop the test's setup, so the shared class keeps nothing alive.
+        init_current_test = None
 
     return base_test_parametrizer_func
 
@@ -1811,7 +1832,10 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
                 [
                     parameter
                     for fixture_format, parameter in (
-                        test_type.fixture_format_parameters(markers=markers)
+                        test_type.fixture_format_parameters(
+                            markers=markers,
+                            primary_format_only=session.primary_format_only,
+                        )
                     )
                     if session.should_generate_format(fixture_format)
                 ],
@@ -1900,8 +1924,9 @@ def pytest_collection_modifyitems(
                     f"fork_{base_fork.name()}",
                 )
 
-    for i in reversed(items_for_removal):
-        items.pop(i)
+    # Rebuild in one pass since popping by index is quadratic
+    removed = set(items_for_removal)
+    items[:] = [item for i, item in enumerate(items) if i not in removed]
 
     # Warn users if tests were removed because they have no fixture formats
     if specs_without_fixture_formats:
@@ -1947,24 +1972,6 @@ def pytest_collection_modifyitems(
         if item.get_closest_marker("slow") is not None:
             slow_base_nodeids.add(base_nodeid)
 
-    # Sort items for optimal execution order:
-    # 1. Slow groups first (LPT scheduling for xdist load balance)
-    # 2. Related fixture formats together (cache locality)
-    # 3. Cacheable formats first within a group (so non-cacheable formats
-    #    don't clear the cache between two cacheable ones; e.g., for
-    #    StateTest the _from_state_test labels sort engine_x between the
-    #    two cacheable formats alphabetically, breaking cache hits)
-    # 4. Deterministic order within groups (alphabetical by nodeid)
-    def sort_key(item: pytest.Item) -> tuple[bool, str, bool, str]:
-        base = item_base_nodeids[id(item)]
-        is_slow = base in slow_base_nodeids
-        has_cache_key = (
-            item.get_closest_marker("transition_tool_cache_key") is not None
-        )
-        return (not is_slow, base, not has_cache_key, item.nodeid)
-
-    items.sort(key=sort_key)
-
     # Group related fixture formats for cache locality with xdist.
     # Detect xdist: check for -n in original args (collection happens before
     # xdist initializes, so config.option.numprocesses is None).
@@ -1975,6 +1982,8 @@ def pytest_collection_modifyitems(
     )
     is_xdist = any(arg == "-n" or arg.startswith("-n") for arg in orig_args)
 
+    # The xdist group of each item, named as `--dist=loadgroup` names it.
+    item_groups: Dict[int, str] = {}
     if is_xdist:
         # Add xdist_group markers for --dist=loadgroup.
         # Skip if test already has an xdist_group marker (e.g., bigmem).
@@ -1984,13 +1993,57 @@ def pytest_collection_modifyitems(
         # uses rfind("]") to detect group suffix, and our base_nodeid contains
         # "]" characters which would break the detection.
         for item in items:
-            if not item.get_closest_marker("xdist_group"):
+            group_names = {
+                _xdist_group_name(marker)
+                for marker in item.iter_markers("xdist_group")
+            }
+            if not group_names:
                 base_nodeid = item_base_nodeids[id(item)]
                 h = hashlib.md5(
                     base_nodeid.encode(), usedforsecurity=False
                 ).hexdigest()[:8]
                 group_name = f"t8n-cache-{h}"
                 item.add_marker(pytest.mark.xdist_group(name=group_name))
+                group_names = {group_name}
+            item_groups[id(item)] = "_".join(sorted(group_names))
+    group_sizes = Counter(item_groups.values())
+
+    # Sort items for optimal execution order, which xdist follows because
+    # pytest-fill.ini disables its own reordering by group size:
+    # 1. Slow groups first, then larger groups first under xdist (LPT
+    #    scheduling for xdist load balance)
+    # 2. Related fixture formats together (cache locality)
+    # 3. Cacheable formats first within a group (so non-cacheable formats
+    #    don't clear the cache between two cacheable ones; e.g., for
+    #    StateTest the _from_state_test labels sort engine_x between the
+    #    two cacheable formats alphabetically, breaking cache hits)
+    # 4. Formats sharing a cache key adjacent (the cache holds a single
+    #    key, so interleaving two key families — e.g. the frame_tx
+    #    variants between their base formats — would clear it every
+    #    item)
+    # 5. Deterministic order within groups (alphabetical by nodeid)
+    def sort_key(
+        item: pytest.Item,
+    ) -> tuple[bool, int, str, bool, str, str]:
+        base = item_base_nodeids[id(item)]
+        is_slow = base in slow_base_nodeids
+        group_size = group_sizes[item_groups.get(id(item), "")]
+        cache_key_marker = item.get_closest_marker("transition_tool_cache_key")
+        cache_key = (
+            str(cache_key_marker.args[0])
+            if cache_key_marker is not None and cache_key_marker.args
+            else ""
+        )
+        return (
+            not is_slow,
+            -group_size,
+            base,
+            cache_key == "",
+            cache_key,
+            item.nodeid,
+        )
+
+    items.sort(key=sort_key)
 
 
 def _verify_fixtures_post_merge(
@@ -2097,26 +2150,12 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         if not is_worker:
             _log_timing("Phase 1 (master): merging partial group files...")
             t0 = time.time()
-            optimistic_pre_alloc_grouping_disabled = session.config.getoption(
-                "optimistic_pre_alloc_grouping_disabled"
-            )
-            assert isinstance(optimistic_pre_alloc_grouping_disabled, bool)
-            pre_alloc_folder = fixture_output.pre_alloc_groups_folder_path
             merge_partial_group_files(
-                pre_alloc_folder, final=optimistic_pre_alloc_grouping_disabled
+                fixture_output.pre_alloc_groups_folder_path
             )
             _log_timing(
                 f"Phase 1 (master): merge done in {time.time() - t0:.1f}s"
             )
-            if not optimistic_pre_alloc_grouping_disabled:
-                # Pack the fine-grained groups into fewer, larger ones so
-                # Engine X boots one client for many tests instead of one per
-                # test.
-                t0 = time.time()
-                pack_pre_alloc_groups(pre_alloc_folder)
-                _log_timing(
-                    f"Phase 1 (master): pack done in {time.time() - t0:.1f}s"
-                )
         else:
             # Workers: clear in-memory state to reduce memory pressure while
             # waiting for other workers to finish
@@ -2177,45 +2216,6 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         for file in lock_files:
             file.unlink()
         _log_timing(f"Lock files removed in {time.time() - t0:.1f}s")
-
-    # Loudly fail the fill if pre-alloc group packing changed any Engine X
-    # test's execution. The check reports through the terminal summary
-    # instead of raising: an exception from this hook would abort the
-    # terminal reporter before the FAILURES section prints (hiding any
-    # test failures, which the drift report may be the explanation for)
-    # and would skip the index merge and tarball below. Drift still fails
-    # the fill via the session exit status. The check runs on unclean
-    # sessions too: a leaked account that breaks a test's post-state is
-    # exactly the failure the drift report diagnoses.
-    if not session.config.getoption("optimistic_pre_alloc_grouping_disabled"):
-        _log_timing("verify_engine_x_execution: starting...")
-        t0 = time.time()
-        try:
-            engine_x_check = verify_engine_x_execution(
-                fixture_output.directory
-            )
-        except EngineXCheckError as check_error:
-            logger.error(str(check_error))
-            session.config.engine_x_check_error = check_error  # type: ignore[attr-defined] # noqa: E501
-            session.exitstatus = pytest.ExitCode.TESTS_FAILED
-        else:
-            if engine_x_check.compared > 0:
-                logger.info(engine_x_check.summary)
-            if engine_x_check.skip_reason is not None:
-                logger.warning(engine_x_check.skip_reason)
-                # Repeated in the terminal summary; a log line alone is
-                # easy to miss.
-                session.config.engine_x_check_warning = (  # type: ignore[attr-defined] # noqa: E501
-                    engine_x_check.skip_reason
-                )
-        _log_timing(
-            f"verify_engine_x_execution: done in {time.time() - t0:.1f}s"
-        )
-    elif (fixture_output.directory / ENGINE_X_FIXTURES_DIR).is_dir():
-        logger.info(
-            "Engine X execution consistency check skipped: optimistic "
-            "pre-alloc grouping is disabled."
-        )
 
     # Verify fixtures after merge if verification is enabled
     if session.config.getoption("verify_fixtures"):

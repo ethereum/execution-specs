@@ -1,5 +1,6 @@
 """Types used in the transition tool interactions."""
 
+import functools
 import json
 import re
 import shutil
@@ -7,6 +8,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Annotated,
     Any,
     Dict,
@@ -20,9 +22,13 @@ from typing import (
 
 import ijson  # type: ignore[import-untyped]
 from pydantic import Field, PlainSerializer, PlainValidator, model_validator
+from rich import box
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
 
 from execution_testing.base_types import (
-    Account,
+    Address,
     Bloom,
     Bytes,
     CamelModel,
@@ -43,14 +49,19 @@ from execution_testing.exceptions import (
 from execution_testing.logging import (
     get_logger,
 )
-from execution_testing.rpc.rpc_types import GetPayloadResponse
 from execution_testing.test_types import (
+    Account,
     Alloc,
     Environment,
     Transaction,
     TransactionReceipt,
 )
 from execution_testing.vm import Opcode, Opcodes
+
+if TYPE_CHECKING:
+    from execution_testing.evm_tools.t8n.evm_trace.bal_witness import (
+        BalWitness,
+    )
 
 logger = get_logger(__name__)
 
@@ -136,6 +147,17 @@ class TraceLine(CamelModel):
             )
             return False
         return True
+
+
+def _short_hex(value: HexNumber | None, max_length: int = 18) -> str:
+    """Return `value` as hex, eliding the middle of long values."""
+    if value is None:
+        return "-"
+    text = str(value)
+    if len(text) <= max_length:
+        return text
+    keep = (max_length - 3) // 2
+    return f"{text[:keep]}...{text[-keep:]}"
 
 
 class TraceFieldDiff(NamedTuple):
@@ -283,12 +305,83 @@ class TransactionTraces(CamelModel):
                 )
         return len(diffs) == 0
 
-    def print(self) -> None:
-        """Print the traces in a readable format."""
-        for exec_step, trace in enumerate(self.traces):
-            print(f"Step {exec_step}:")
-            print(trace.model_dump_json(indent=2))
-            print()
+    def _shown_steps(self, max_steps: int | None) -> List[TraceLine]:
+        """Return the last `max_steps` steps, or all of them if `None`."""
+        if max_steps is None:
+            return self.traces
+        return self.traces[max(len(self.traces) - max_steps, 0) :]
+
+    def table(
+        self, stack_items: int = 4, max_steps: int | None = 1000
+    ) -> Table:
+        """
+        Return the traces as a table with one row per execution step.
+
+        Only the last `max_steps` steps are included (all of them if
+        `None`), and only the top `stack_items` stack values are shown,
+        topmost first.
+        """
+        traces = self._shown_steps(max_steps)
+        show_errors = any(trace.error for trace in traces)
+        table = Table(box=box.SIMPLE_HEAD, pad_edge=False)
+        for column in ("Step", "PC"):
+            table.add_column(column, justify="right")
+        table.add_column("Op")
+        for column in ("Gas", "Cost", "Depth"):
+            table.add_column(column, justify="right")
+        table.add_column("Stack", overflow="fold")
+        if show_errors:
+            table.add_column("Error", style="red")
+
+        first_step = len(self.traces) - len(traces)
+        for step, trace in enumerate(traces, start=first_step):
+            stack = [_short_hex(value) for value in trace.stack[::-1]]
+            if len(stack) > stack_items:
+                stack = stack[:stack_items] + ["..."]
+            gas_cost = (
+                "" if trace.gas_cost is None else str(int(trace.gas_cost))
+            )
+            row: List[str | Text] = [
+                str(step),
+                str(trace.pc),
+                "  " * (trace.depth - 1) + trace.op_name,
+                str(int(trace.gas)),
+                gas_cost,
+                str(trace.depth),
+                " ".join(stack),
+            ]
+            if show_errors:
+                row.append(Text(trace.error or ""))
+            table.add_row(*row)
+        return table
+
+    def print(self, max_steps: int | None = 1000) -> None:
+        """
+        Print the traces in a readable format.
+
+        Only the last `max_steps` steps are printed (all of them if `None`),
+        since errors usually show up at the end of the trace. The full
+        traces are in the `.jsonl` files of the EVM dump directory.
+        """
+        console = Console(highlight=False)
+        omitted = len(self.traces) - len(self._shown_steps(max_steps))
+        if omitted > 0:
+            console.print(
+                f"... {omitted} earlier steps omitted, see the .jsonl trace "
+                "file in the EVM dump directory",
+                markup=False,
+            )
+        console.print(self.table(max_steps=max_steps))
+        summary = []
+        if self.gas_used is not None:
+            summary.append(f"gas used: {int(self.gas_used)}")
+        if self.output:
+            summary.append(f"output: {self.output}")
+        if self.error:
+            summary.append(f"error: {self.error}")
+        if summary:
+            console.print(", ".join(summary), markup=False)
+        console.print()
 
 
 class Traces(EthereumTestRootModel):
@@ -341,6 +434,15 @@ class UndefinedOpcode(HexNumber):
     pass
 
 
+@functools.cache
+def _opcodes_by_name() -> Dict[str, Opcodes]:
+    """Map each opcode name to the first opcode with that name."""
+    by_name: Dict[str, Opcodes] = {}
+    for op in Opcodes:
+        by_name.setdefault(str(op), op)
+    return by_name
+
+
 def validate_opcode(obj: Any) -> Opcodes | Opcode | UndefinedOpcode:
     """Validate an opcode from a string."""
     if isinstance(obj, (Opcode, Opcodes, UndefinedOpcode)):
@@ -350,9 +452,9 @@ def validate_opcode(obj: Any) -> Opcodes | Opcode | UndefinedOpcode:
             return UndefinedOpcode(obj)
         if obj in _opcode_synonyms:
             obj = _opcode_synonyms[obj]
-        for op in Opcodes:
-            if str(op) == obj:
-                return op
+        op = _opcodes_by_name().get(obj)
+        if op is not None:
+            return op
     raise Exception(f"Unable to validate {obj} (type={type(obj)})")
 
 
@@ -450,6 +552,18 @@ class Result(CamelModel):
     requests: List[Bytes] | None = None
     block_access_list: Bytes | None = None
     block_access_list_hash: Hash | None = None
+    # Header fields a block builder may choose itself. A transition tool
+    # uses the values it is given and leaves these unset; a client that
+    # seals the block reports what it chose, and the hash it sealed.
+    parent_hash: Hash | None = None
+    fee_recipient: Address | None = None
+    number: HexNumber | None = None
+    gas_limit: HexNumber | None = None
+    timestamp: HexNumber | None = None
+    extra_data: Bytes | None = None
+    prev_randao: Hash | None = None
+    slot_number: HexNumber | None = None
+    block_hash: Hash | None = None
     block_exception: Annotated[
         BlockExceptionWithMessage | UndefinedException | None,
         ExceptionMapperValidator,
@@ -769,30 +883,14 @@ class TransitionToolInput:
 
 
 @dataclass
-class EnginePayloadMetadata:
-    """
-    Engine API payload + versions captured from ``testing_buildBlockV1``.
-
-    Carried in :class:`TransitionToolOutput` so ``make_stateful_fixture``
-    can record what the client built without side-channel state.
-    """
-
-    payload_response: GetPayloadResponse
-    new_payload_version: int
-    forkchoice_updated_version: int
-    parent_beacon_block_root: Hash | None
-
-
-@dataclass
 class TransitionToolOutput:
     """Transition tool output."""
 
     alloc: LazyAlloc
     result: Result
     body: Bytes | None = None
-    # Populated by ``ClientBackend.evaluate`` (live-client path). Always
-    # ``None`` from the classical t8n path.
-    engine_payload: EnginePayloadMetadata | None = None
+    # Set only by a tool honoring ``TransitionTool.invariant_checks``.
+    bal_witness: "BalWitness | None" = None
 
     @classmethod
     def model_validate_files(

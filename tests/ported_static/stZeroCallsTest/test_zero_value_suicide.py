@@ -1,19 +1,22 @@
 """
-Test_zero_value_suicide.
+SELFDESTRUCT a contract holding no balance to different kinds of
+beneficiary.
 
 Ported from:
 state_tests/stZeroCallsTest/ZeroValue_SUICIDEFiller.json
+state_tests/stZeroCallsTest/ZeroValue_SUICIDE_ToEmpty_ParisFiller.json
+state_tests/stZeroCallsTest/ZeroValue_SUICIDE_ToNonZeroBalanceFiller.json
+state_tests/stZeroCallsTest/ZeroValue_SUICIDE_ToOneStorageKey_ParisFiller.json
+
+@manually-enhanced: Do not overwrite. Four fillers parametrized by recipient.
 """
 
 import pytest
 from execution_testing import (
-    EOA,
     Account,
-    Address,
     Alloc,
-    Bytes,
-    Environment,
     StateTestFiller,
+    Storage,
     Transaction,
 )
 from execution_testing.vm import Op
@@ -23,61 +26,62 @@ REFERENCE_SPEC_VERSION = "N/A"
 
 
 @pytest.mark.ported_from(
-    ["state_tests/stZeroCallsTest/ZeroValue_SUICIDEFiller.json"],
+    [
+        "state_tests/stZeroCallsTest/ZeroValue_SUICIDEFiller.json",
+        "state_tests/stZeroCallsTest/ZeroValue_SUICIDE_ToEmpty_ParisFiller.json",  # noqa: E501
+        "state_tests/stZeroCallsTest/ZeroValue_SUICIDE_ToNonZeroBalanceFiller.json",  # noqa: E501
+        "state_tests/stZeroCallsTest/ZeroValue_SUICIDE_ToOneStorageKey_ParisFiller.json",  # noqa: E501
+    ],
 )
 @pytest.mark.valid_from("Cancun")
-@pytest.mark.pre_alloc_mutable
+@pytest.mark.parametrize(
+    "recipient",
+    [
+        "nonexistent",
+        "funded_eoa",
+        "eoa_with_storage",
+    ],
+)
 def test_zero_value_suicide(
     state_test: StateTestFiller,
     pre: Alloc,
+    recipient: str,
 ) -> None:
-    """Test_zero_value_suicide."""
-    coinbase = Address(0x2ADC25665018AA1FE0E6BC666DAC8FC2697FF9BA)
-    contract_0 = Address(0xB94F5374FCE5EDBC8E2A8697C15331677E6EBF0B)
-    sender = EOA(
-        key=0x45A915E4D060149EB4365960E6A7A45F334393093061116B197E3240065FF2D8
-    )
+    """SELFDESTRUCT a contract holding no balance to `recipient`."""
+    sender = pre.fund_eoa()
+    storage = Storage()
 
-    env = Environment(
-        fee_recipient=coinbase,
-        number=1,
-        timestamp=1000,
-        prev_randao=0x20000,
-        base_fee_per_gas=10,
-        gas_limit=10000000,
-    )
+    if recipient == "nonexistent":
+        beneficiary = pre.nonexistent_account()
+        expected = Account.NONEXISTENT
+    elif recipient == "funded_eoa":
+        beneficiary = pre.fund_eoa(amount=1)
+        expected = Account(balance_change=0)
+    else:
+        storage[0] = 1
+        beneficiary = pre.fund_eoa(amount=1, storage=storage)
+        expected = Account(storage=storage, balance_change=0)
 
-    pre[sender] = Account(balance=0xE8D4A51000)
-    # Source: lll
-    # { (SELFDESTRUCT 0xc94f5374fce5edbc8e2a8697c15331677e6ebf0b) }
-    contract_0 = pre.deploy_contract(  # noqa: F841
-        code=Op.SELFDESTRUCT(
-            address=0xC94F5374FCE5EDBC8E2A8697C15331677E6EBF0B
-        )
-        + Op.STOP,
-        nonce=0,
-        address=Address(0xB94F5374FCE5EDBC8E2A8697C15331677E6EBF0B),  # noqa: E501
+    target_code = Op.SELFDESTRUCT(address=beneficiary) + Op.STOP
+    target = pre.deploy_contract(
+        code=target_code,
+        storage=storage,
     )
 
     tx = Transaction(
         sender=sender,
-        to=contract_0,
-        data=Bytes(""),
+        to=target,
         gas_limit=600000,
     )
 
     post = {
-        contract_0: Account(
-            storage={},
-            code=bytes.fromhex(
-                "73c94f5374fce5edbc8e2a8697c15331677e6ebf0bff00"
-            ),
+        target: Account(
+            storage=storage,
+            code=target_code,
             balance=0,
-            nonce=0,
+            nonce=1,
         ),
-        Address(
-            0xC94F5374FCE5EDBC8E2A8697C15331677E6EBF0B
-        ): Account.NONEXISTENT,
+        beneficiary: expected,
     }
 
-    state_test(env=env, pre=pre, post=post, tx=tx)
+    state_test(pre=pre, post=post, tx=tx)

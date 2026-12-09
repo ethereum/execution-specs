@@ -25,6 +25,10 @@ inputs:
   evm_ref:
     description: "Override the t8n tool branch / tag / commit"
     default: ""
+outputs:
+  evm-impl:
+    description: "The EVM implementation the fixtures were filled with"
+    value: ${{ steps.evm-builder.outputs.impl }}
 runs:
   using: "composite"
   steps:
@@ -70,24 +74,9 @@ runs:
           EVM_ARGS="--evm-bin=${{ steps.evm-builder.outputs.evm-bin }}"
         fi
 
-        # Allow exit code 5 (NO_TESTS_COLLECTED) for fork ranges with no tests.
-        EXIT_CODE=0
-        just fill-release $EVM_ARGS ${{ steps.properties.outputs.fill-params }} $FORK_ARGS $OUTPUT_ARG --build-name ${{ inputs.release_name }} || EXIT_CODE=$?
-        if [ "$EXIT_CODE" -ne 0 ] && [ "$EXIT_CODE" -ne 5 ]; then
-          exit "$EXIT_CODE"
-        fi
-    - name: Validate blockchain fixtures with EELS
-      if: inputs.split_label != '' && steps.evm-builder.outputs.impl == 'eels'
-      shell: bash
-      env:
-        PYTEST_XDIST_AUTO_NUM_WORKERS: ${{ steps.evm-builder.outputs.xdist }}
-      run: |
-        FIXTURES="fixtures_${{ inputs.release_name }}/blockchain_tests"
-        if [ ! -d "$FIXTURES" ]; then
-          echo "No blockchain_tests fixtures to validate."
-          exit 0
-        fi
-        just validate-blocks "$FIXTURES" --no-cov
+        # Every fork range in the matrix contains tests, so any non-zero
+        # exit (including 5, NO_TESTS_COLLECTED) fails the build.
+        just fill-release $EVM_ARGS ${{ steps.properties.outputs.fill-params }} $FORK_ARGS $OUTPUT_ARG --build-name ${{ inputs.release_name }}
     - name: Generate Benchmark Genesis Files
       if: inputs.split_label == '' && contains(inputs.release_name, 'benchmark')
       uses: ./.github/actions/build-benchmark-genesis
@@ -105,6 +94,7 @@ runs:
       with:
         name: fixtures_${{ inputs.release_name }}
         path: fixtures_${{ inputs.release_name }}.tar.gz
+        if-no-files-found: error
     - name: Upload fixture directory (split)
       if: inputs.split_label != ''
       uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
@@ -112,5 +102,5 @@ runs:
         name: fixtures__${{ inputs.split_label }}
         include-hidden-files: true
         path: fixtures_${{ inputs.release_name }}/
-        if-no-files-found: ignore
+        if-no-files-found: error
         retention-days: ${{ inputs.split_retention_days }}
