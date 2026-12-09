@@ -2889,16 +2889,22 @@ def near_miss(shape: str, delegate: Address) -> Bytes:
     enabled = DelegationDesignation.ECDSA_ENABLED.designate(delegate)
     disabled = DelegationDesignation.ECDSA_DISABLED.designate(delegate)
     if shape == "ef0100_22_bytes":
-        return Bytes(enabled[:-1])
+        code = Bytes(enabled[:-1])
     elif shape == "ef0100_24_bytes":
-        return Bytes(enabled + b"\0")
+        code = Bytes(enabled + b"\0")
     elif shape == "ef0101_22_bytes":
-        return Bytes(disabled[:-1])
+        code = Bytes(disabled[:-1])
     elif shape == "ef0101_24_bytes":
-        return Bytes(disabled + b"\0")
+        code = Bytes(disabled + b"\0")
     elif shape == "ef0102_23_bytes":
-        return Bytes(b"\xef\x01\x02" + delegate)
-    raise ValueError(shape)
+        code = Bytes(b"\xef\x01\x02" + delegate)
+    else:
+        raise ValueError(shape)
+    # One byte off in length, or in the last byte of the prefix.
+    assert code not in (enabled, disabled)
+    assert code[:2] == enabled[:2]
+    assert abs(len(code) - len(enabled)) <= 1
+    return code
 
 
 @pytest.fixture
