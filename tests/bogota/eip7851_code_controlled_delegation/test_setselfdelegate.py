@@ -3031,11 +3031,15 @@ def test_a_transaction_runs_a_near_miss_indicator_as_code(
     sender = pre.fund_eoa()
     access_list = None
     if halts:
-        # The address the code spells is not read.
+        # No address the code's bytes could spell is read, whichever
+        # way a short one is padded.
+        spelled = code[3:23]
         access_list = BlockAccessListExpectation(
             account_expectations={
                 account: BalAccountExpectation.empty(),
                 delegate: None,
+                Address(spelled.ljust(20, b"\0")): None,
+                Address(spelled.rjust(20, b"\0")): None,
             }
         )
     if sent_in == "transaction":
