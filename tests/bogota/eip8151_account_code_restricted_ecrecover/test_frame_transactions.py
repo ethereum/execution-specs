@@ -13,6 +13,7 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
+    Bytecode,
     Conditional,
     Fork,
     Frame,
@@ -26,6 +27,7 @@ from execution_testing import (
 from ..eip8141_frame_transactions.spec import Spec as Spec8141
 from .helpers import (
     INPUT_SIZE,
+    LEGACY_FIXED_GAS,
     OUTPUT_OFFSET,
     SENTINEL,
     fund_signer,
@@ -201,3 +203,63 @@ def test_verify_frame_recovers_owner(
         post={sender: Account(nonce=1 if owner_has_code else 2)},
         tx=tx,
     )
+
+
+@pytest.mark.parametrize(
+    "helper_exit,call_succeeds",
+    [
+        pytest.param(None, False, id="no-helper"),
+        pytest.param(Op.STOP, True, id="helper"),
+        # A failed frame leaves the warm set as it found it.
+        pytest.param(Op.REVERT(0, 0), False, id="reverted-helper"),
+    ],
+)
+def test_helper_frame_warms_signer(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    helper_exit: Bytecode | None,
+    call_succeeds: bool,
+) -> None:
+    """
+    Test that a frame which reads a signer's balance leaves it warm for a
+    later frame, where a caller forwarding the flat fee ecrecover charged
+    before the restriction then recovers it, and runs out of gas without.
+    """
+    sender = pre.fund_eoa()
+    signer = pre.fund_eoa()
+
+    storage = Storage()
+    probe = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, INPUT_SIZE)
+        + Op.MSTORE(OUTPUT_OFFSET, SENTINEL)
+        + Op.SSTORE(
+            storage.store_next(int(call_succeeds), "success"),
+            recover(gas=LEGACY_FIXED_GAS),
+        )
+        + Op.SSTORE(
+            storage.store_next(
+                signer if call_succeeds else SENTINEL, "output"
+            ),
+            Op.MLOAD(OUTPUT_OFFSET),
+        ),
+        storage=storage.canary(),
+    )
+
+    # A frame transaction has no access list, so only a frame can warm
+    # the signer.
+    helper_frames = []
+    if helper_exit is not None:
+        helper = pre.deploy_contract(Op.POP(Op.BALANCE(signer)) + helper_exit)
+        helper_frames.append(Frame.default(target=helper))
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            *helper_frames,
+            Frame.default(target=probe, data=signed_input(signer)),
+            Frame.verify(),
+        ],
+    )
+
+    state_test(pre=pre, post={probe: Account(storage=storage)}, tx=tx)
