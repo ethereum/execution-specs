@@ -27,9 +27,13 @@ from .helpers import (
     INPUT_SIZE,
     OUTPUT_OFFSET,
     SENTINEL,
+    VOUCH_CODE,
     fund_signer,
     recover,
     signed_input,
+    store_recovery,
+    vouch_slot,
+    write_vouch,
 )
 from .spec import ref_spec_8151
 
@@ -115,6 +119,54 @@ def test_ecrecover_at_transition(
                         )
                     }
                 ),
+            )
+        )
+        post[caller] = Account(storage=storage)
+
+    blockchain_test(pre=pre, blocks=blocks, post=post)
+
+
+# Giving an account code is a pre-state only a filled test can hold.
+@pytest.mark.pre_alloc_mutable
+def test_vouch_at_transition(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    Test that a signer with code needs a vouch to be recovered exactly from
+    the fork on, and that before the fork it is returned with or without
+    one.
+    """
+    signer = pre.fund_eoa(code=VOUCH_CODE)
+    slot = vouch_slot(signed_input(signer))
+    sender = pre.fund_eoa()
+
+    blocks: list[Block] = []
+    post: dict[Address, Account] = {}
+    for timestamp in (FORK_TIMESTAMP - 1, FORK_TIMESTAMP, FORK_TIMESTAMP + 1):
+        activated = timestamp >= FORK_TIMESTAMP
+
+        storage = Storage()
+        caller = pre.deploy_contract(
+            Op.CALLDATACOPY(0, 0, INPUT_SIZE)
+            + store_recovery(
+                storage, SENTINEL if activated else signer, label="unvouched"
+            )
+            + Op.SSTORE(
+                storage.store_next(1, "vouch_call"), write_vouch(signer, slot)
+            )
+            + store_recovery(storage, signer, label="vouched"),
+            storage=storage.canary(),
+        )
+        blocks.append(
+            Block(
+                timestamp=timestamp,
+                txs=[
+                    Transaction(
+                        to=caller, data=signed_input(signer), sender=sender
+                    )
+                ],
             )
         )
         post[caller] = Account(storage=storage)
