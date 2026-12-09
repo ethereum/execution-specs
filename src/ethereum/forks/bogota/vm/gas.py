@@ -108,10 +108,10 @@ class GasCosts:
     """
     Base cost of the [`ecrecover`][e] precompile, charged before recovery.
 
-    It is two [`WARM_ACCESS`][w] below the flat `3000` the precompile
+    It is two [`WARM_ACCESS`][w] below the flat cost the precompile
     charged before it read the recovered account, so that recovering an
     already warm address, which adds a warm account access and a code
-    read, still costs `3000` in total.
+    read, still costs that flat amount in total.
 
     [e]: ref:ethereum.forks.bogota.vm.precompiled_contracts.ecrecover.ecrecover
     [w]: ref:ethereum.forks.bogota.vm.gas.GasCosts.WARM_ACCESS
