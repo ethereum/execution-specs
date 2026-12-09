@@ -6,12 +6,12 @@ SLH-DSA (FIPS 205) with WOTS+C as its one-time signature, under a
 hypertree of three layers of heights 8, 8 and 10. A public key is
 `PK.seed || PK.root`, 32 bytes, and a signature is 7740 bytes.
 
-The scheme and both encodings are those of the `Cryptography/Sphincs`
-module of [EthLib] at commit `f0e41b61ed6349f7ae35e8a4528c7da847bf27a8`.
-Verification calls [py-lean-pq], the Python bindings of leanVM's
-implementation of that module.
+The scheme and both encodings are those of the `lean_sphincs` crate,
+`crates/lean_sphincs`, of [leanVM] at commit
+`f26be5b12a353776deca4bd44c5834c9bc773691`. Verification calls
+[py-lean-pq], the Python bindings of that crate.
 
-[EthLib]: https://github.com/ethereum/EthLib
+[leanVM]: https://github.com/leanEthereum/leanVM
 [py-lean-pq]: https://github.com/leanEthereum/leanVM/tree/main/bindings
 """
 
