@@ -25,6 +25,8 @@ from execution_testing import (
     Fork,
     Frame,
     FrameFlag,
+    FrameReceipt,
+    FrameStatus,
     Hash,
     Header,
     Op,
@@ -1781,6 +1783,9 @@ def test_block_access_list_holds_the_write(
                     **budget,
                 ),
             ],
+            expected_receipt=TransactionReceipt(
+                frame_receipts=[FrameReceipt(status=FrameStatus.SUCCESS)] * 4
+            ),
         )
         read.append(next_wallet)
     elif shape == "halted":
@@ -1810,6 +1815,9 @@ def test_block_access_list_holds_the_write(
                     **budget,
                 ),
             ],
+            expected_receipt=TransactionReceipt(
+                frame_receipts=[FrameReceipt(status=FrameStatus.SUCCESS)] * 4
+            ),
         )
         written = new_delegate
         read += [next_wallet, new_delegate]
