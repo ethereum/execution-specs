@@ -160,11 +160,6 @@ def test_vouch_follows_slot_value(
     state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
 
 
-def _input_bytes(ecrecover_input: EcrecoverInput) -> bytes:
-    """Return the four input words."""
-    return bytes(ecrecover_input)
-
-
 # The positive tests already catch a client that derives one wrong key.
 # These cases catch one that accepts a second key next to the right one.
 @pytest.mark.parametrize(
@@ -192,39 +187,35 @@ def _input_bytes(ecrecover_input: EcrecoverInput) -> bytes:
             lambda signed: vouch_slot(malleated(signed)), id="malleated"
         ),
         # Derivations a client could mistake for the specified one.
+        pytest.param(lambda signed: slot_of(bytes(signed)), id="no-prefix"),
         pytest.param(
-            lambda signed: slot_of(_input_bytes(signed)), id="no-prefix"
-        ),
-        pytest.param(
-            lambda signed: slot_of(b"EIP-8151 vouch" + _input_bytes(signed)),
+            lambda signed: slot_of(b"EIP-8151 vouch" + bytes(signed)),
             id="unhashed-prefix",
         ),
         pytest.param(
             lambda signed: slot_of(
                 Spec.VOUCH_PREFIX
-                + _input_bytes(signed)[:32]
+                + bytes(signed)[:32]
                 + bytes([signed.v])
-                + _input_bytes(signed)[64:]
+                + bytes(signed)[64:]
             ),
             id="one-byte-v",
         ),
         pytest.param(
             lambda signed: slot_of(
                 Spec.VOUCH_PREFIX
-                + _input_bytes(signed)[:32]
-                + _input_bytes(signed)[64:]
-                + _input_bytes(signed)[32:64]
+                + bytes(signed)[:32]
+                + bytes(signed)[64:]
+                + bytes(signed)[32:64]
             ),
             id="v-last",
         ),
         pytest.param(
-            lambda signed: slot_of(_input_bytes(signed) + Spec.VOUCH_PREFIX),
+            lambda signed: slot_of(bytes(signed) + Spec.VOUCH_PREFIX),
             id="prefix-last",
         ),
         pytest.param(
-            lambda signed: slot_of(
-                Spec.VOUCH_PREFIX + _input_bytes(signed)[:32]
-            ),
+            lambda signed: slot_of(Spec.VOUCH_PREFIX + bytes(signed)[:32]),
             id="hash-only",
         ),
     ],
