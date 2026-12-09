@@ -1424,6 +1424,9 @@ def run_opcode(op: Opcode) -> Bytecode:
 PURE_CONTEXT_ADMITTED_OP_CODE: Dict[Opcode, Bytecode] = {
     Op.JUMP: Op.JUMP(3) + Op.JUMPDEST + Op.STOP,
     Op.JUMPI: Op.JUMPI(5, 1) + Op.JUMPDEST + Op.STOP,
+    # EIP-7979: a call and its return, the EIP's simple routine.
+    Op.CALLSUB: Op.CALLSUB(4) + Op.STOP + Op.CALLDEST + Op.RETURNSUB,
+    Op.RETURNSUB: Op.CALLSUB(4) + Op.STOP + Op.CALLDEST + Op.RETURNSUB,
     Op.DUPN: run_opcode(Op.DUPN[17]),
     Op.SWAPN: run_opcode(Op.SWAPN[17]),
     Op.EXCHANGE: run_opcode(Op.EXCHANGE[1, 2]),
