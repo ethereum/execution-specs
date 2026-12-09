@@ -106,11 +106,15 @@ def ecrecover(evm: Evm) -> None:
         len(code) == EOA_DELEGATED_CODE_LENGTH
         and code[:EOA_DELEGATION_MARKER_LENGTH] == EOA_DELEGATION_MARKER
     ):
-        # The key covers the input as recovery read it: four words,
-        # zero-padded when the call data is shorter and truncated when it
-        # is longer.
+        # The key covers the four words as recovery read them, so call
+        # data that is shorter or longer than 128 bytes vouches as its
+        # zero-padded or truncated form.
         vouch_key = keccak256(
-            VOUCH_PREFIX + buffer_read(data, U256(0), U256(128))
+            VOUCH_PREFIX
+            + message_hash_bytes
+            + v.to_be_bytes32()
+            + r.to_be_bytes32()
+            + s.to_be_bytes32()
         )
         vouch = get_transient_storage(tx_state, address, vouch_key)
         if vouch == U256(0):
