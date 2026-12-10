@@ -154,7 +154,7 @@ def test_ecrecover_failure_at_infinity(
 
 
 @pytest.mark.repricing
-@pytest.mark.valid_from("Bogota")
+@pytest.mark.valid_from("EIP8151")
 @pytest.mark.parametrize(
     "signer_kind",
     [
@@ -198,7 +198,7 @@ def test_ecrecover_success_warm(
 
 
 @pytest.mark.repricing
-@pytest.mark.valid_from("Bogota")
+@pytest.mark.valid_from("EIP8151")
 @pytest.mark.pre_alloc_mutable
 @pytest.mark.parametrize(
     "vouch", [pytest.param(1, id="nonzero"), pytest.param(0, id="zero")]

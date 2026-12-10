@@ -64,6 +64,7 @@ class SignerKind(Enum):
                     Op.STOP + Op.JUMPDEST * (fork.max_code_size() - 1)
                 )
             # TODO: Code starting with 0xEF cannot be deployed (EIP-3541),
+            # so only a snapshot that writes state directly can hold these.
             case SignerKind.MALFORMED_DELEGATION:
                 # A delegation designation with one extra byte.
                 designation = Spec.delegation_designation(delegate)

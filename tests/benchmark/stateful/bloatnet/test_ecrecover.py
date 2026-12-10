@@ -44,7 +44,7 @@ def signature(base_key: int, index: int) -> bytes:
 
 
 @pytest.mark.repricing
-@pytest.mark.valid_from("Bogota")
+@pytest.mark.valid_from("EIP8151")
 # An absent signer is the `ecrecover` case of the compute benchmark.
 @pytest.mark.parametrize(
     "signer_kind",
@@ -70,7 +70,7 @@ def test_ecrecover_success_distinct_signers(
     match signer_kind:
         case SignerKind.EMPTY_CODE_EXISTING:
             base_key = SENDER_BASE_KEY
-            expectation = AccountExpectation()
+            expectation = AccountExpectation(min_balance=1)
         case SignerKind.EIP7702_DELEGATION:
             base_key = DELEGATE_BASE_KEY
             expectation = expected_delegation()
