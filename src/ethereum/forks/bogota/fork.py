@@ -131,29 +131,9 @@ BUILDER_EXIT_CONTRACT_ADDRESS = hex_to_address(
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = hex_to_address(
     "0x0000A087e18201ADFAb5f03b33Cb571F7E158344"
 )
-"""
-Address of the system contract that queues the post-quantum registration
-requests of validators, per [EIP-8483]. The EIP does not set the address
-yet, so this one is provisional. It is the address at which the [EIP-7997]
-factory deploys the contract's current initialization code, and it changes
-whenever that code does.
-
-[EIP-8483]: https://eips.ethereum.org/EIPS/eip-8483
-[EIP-7997]: https://eips.ethereum.org/EIPS/eip-7997
-"""
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = hex_to_address(
     "0x00001d225e8c1148b8f9C412a514727f9808ee20"
 )
-"""
-Address of the system contract that queues the post-quantum registration
-requests of builders, per [EIP-8483]. The EIP does not set the address yet,
-so this one is provisional. It is the address at which the [EIP-7997]
-factory deploys the contract's current initialization code, and it changes
-whenever that code does.
-
-[EIP-8483]: https://eips.ethereum.org/EIPS/eip-8483
-[EIP-7997]: https://eips.ethereum.org/EIPS/eip-7997
-"""
 HISTORY_STORAGE_ADDRESS = hex_to_address(
     "0x0000F90827F1C53a10cb7A02335B175320002935"
 )
