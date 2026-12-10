@@ -38,14 +38,14 @@ VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
     0x0000A087E18201ADFAB5F03B33CB571F7E158344
 )
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
-    __name__, "pq_validator_registrations.bin"
+    __name__, "validator_pq_registration_request.bin"
 )
 
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
     0x00001D225E8C1148B8F9C412A514727F9808EE20
 )
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
-    __name__, "pq_builder_registrations.bin"
+    __name__, "builder_pq_registration_request.bin"
 )
 
 # Both constructors store `EXCESS_PRE_FORK` in the excess slot. While it is

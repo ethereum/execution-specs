@@ -27,21 +27,19 @@ with_both_registrations = pytest.mark.parametrize(
 )
 """Parametrize a test with the validator and the builder request classes."""
 
-SYS_ASM_CONTRACTS: dict[type[FeeSystemContractRequest], str] = {
-    ValidatorPQRegistrationRequest: "pq_validator_registrations",
-    BuilderPQRegistrationRequest: "pq_builder_registrations",
+FACTORY_DEPLOYMENT_NAMES: dict[PQRequestClass, str] = {
+    ValidatorPQRegistrationRequest: "validator_pq_registration",
+    BuilderPQRegistrationRequest: "builder_pq_registration",
 }
-"""The name of each predeploy's contract in sys-asm."""
+"""The prefix of each predeploy's `*_factory_deploy.json` file."""
 
 
-def factory_deployment_path(
-    request_class: type[FeeSystemContractRequest],
-) -> Path:
+def factory_deployment_path(request_class: PQRequestClass) -> Path:
     """
     Return the file with the EIP-7997 factory deployment of
     `request_class`'s predeploy, which has the init code of sys-asm.
     """
-    name = SYS_ASM_CONTRACTS[request_class]
+    name = FACTORY_DEPLOYMENT_NAMES[request_class]
     return Path(__file__).parent / f"{name}_factory_deploy.json"
 
 

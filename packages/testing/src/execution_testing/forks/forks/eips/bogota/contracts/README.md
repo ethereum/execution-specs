@@ -8,11 +8,12 @@ verifier of `src/common/leanxmss.eas` in its own code:
 
 | File | Contract | Source |
 | --- | --- | --- |
-| `pq_validator_registrations.bin` | Validator registrations | sys-asm `bytecode/pq_validator_registrations/main.hex` |
-| `pq_builder_registrations.bin` | Builder registrations | sys-asm `bytecode/pq_builder_registrations/main.hex` |
+| `validator_pq_registration_request.bin` | Validator registrations | sys-asm `bytecode/pq_validator_registrations/main.hex` |
+| `builder_pq_registration_request.bin` | Builder registrations | sys-asm `bytecode/pq_builder_registrations/main.hex` |
 
 Their init code, sys-asm `bytecode/<contract>/ctor.hex` at the same commit,
-is in the `<contract>_factory_deploy.json` files of
+is in `validator_pq_registration_factory_deploy.json` and
+`builder_pq_registration_factory_deploy.json` in
 `tests/bogota/eip8483_pq_material_registration/`, which deploy it through
 the EIP-7997 factory with provisional salts chosen to give `0x0000`-prefixed
 addresses (`0x...2ed53` for validators, `0x...185c2` for builders).
