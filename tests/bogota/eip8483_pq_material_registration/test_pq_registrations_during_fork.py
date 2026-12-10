@@ -12,6 +12,7 @@ from execution_testing import (
     Address,
     Alloc,
     BalAccountExpectation,
+    BalStorageSlot,
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
@@ -35,7 +36,6 @@ from .helpers import (
     PQRequestClass,
     factory_deployment_path,
     record_storage,
-    slot_changes,
 )
 from .spec import ref_spec_8483
 
@@ -169,13 +169,15 @@ def test_registrations_during_fork(
             request_class.system_contract_address: BalAccountExpectation(
                 storage_reads=[request_class.queue_head_slot],
                 storage_changes=[
-                    slot_changes(request_class.excess_slot, (fork_sys_idx, 0)),
-                    slot_changes(
+                    BalStorageSlot.from_changes(
+                        request_class.excess_slot, (fork_sys_idx, 0)
+                    ),
+                    BalStorageSlot.from_changes(
                         request_class.count_slot,
                         (len(REQUEST_CLASSES) + idx + 1, 3),
                         (fork_sys_idx, 0),
                     ),
-                    slot_changes(
+                    BalStorageSlot.from_changes(
                         request_class.queue_tail_slot,
                         (len(REQUEST_CLASSES) + idx + 1, 3),
                         (fork_sys_idx, 0),

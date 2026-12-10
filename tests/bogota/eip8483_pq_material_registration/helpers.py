@@ -6,8 +6,6 @@ from pathlib import Path
 import pytest
 from execution_testing import (
     Address,
-    BalStorageChange,
-    BalStorageSlot,
     BuilderPQRegistrationRequest,
     FeeSystemContractRequest,
     ValidatorPQRegistrationRequest,
@@ -43,17 +41,6 @@ def factory_deployment_path(request_class: PQRequestClass) -> Path:
     """
     name = FACTORY_DEPLOYMENT_NAMES[request_class]
     return Path(__file__).parent / f"{name}_factory_deploy.json"
-
-
-def slot_changes(slot: int, *changes: tuple[int, int]) -> BalStorageSlot:
-    """Return `(block_access_index, post_value)` changes for one slot."""
-    return BalStorageSlot(
-        slot=slot,
-        slot_changes=[
-            BalStorageChange(block_access_index=index, post_value=value)
-            for index, value in changes
-        ],
-    )
 
 
 def record_storage(

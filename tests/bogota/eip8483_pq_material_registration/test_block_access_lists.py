@@ -10,6 +10,7 @@ from execution_testing import (
     BalAccountExpectation,
     BalBalanceChange,
     BalNonceChange,
+    BalStorageSlot,
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
@@ -28,7 +29,6 @@ from .helpers import (
     queue_storage,
     record_storage,
     seeded_records,
-    slot_changes,
     with_both_registrations,
 )
 from .spec import ref_spec_8483
@@ -61,7 +61,7 @@ def test_bal_registration(
     sender = pre.fund_eoa()
     record = request.with_source_address(sender)
     record_changes = [
-        slot_changes(slot, (1, value))
+        BalStorageSlot.from_changes(slot, (1, value))
         for slot, value in record_storage(record, 0).items()
     ]
     assert all(change.slot_changes[0].post_value for change in record_changes)
@@ -100,10 +100,10 @@ def test_bal_registration(
                                 request_class.queue_head_slot,
                             ],
                             storage_changes=[
-                                slot_changes(
+                                BalStorageSlot.from_changes(
                                     request_class.count_slot, (1, 1), (2, 0)
                                 ),
-                                slot_changes(
+                                BalStorageSlot.from_changes(
                                     request_class.queue_tail_slot,
                                     (1, 1),
                                     (2, 0),
@@ -181,7 +181,9 @@ def test_bal_dequeues_at_item_cap(
                 storage_reads=slots,
                 # The dequeue empties the queue, which resets its tail.
                 storage_changes=[
-                    slot_changes(request_class.queue_tail_slot, (1, 0))
+                    BalStorageSlot.from_changes(
+                        request_class.queue_tail_slot, (1, 0)
+                    )
                 ],
             )
         )

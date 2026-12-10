@@ -9,6 +9,7 @@ from execution_testing import (
     Address,
     Alloc,
     BalAccountExpectation,
+    BalStorageSlot,
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
@@ -35,7 +36,6 @@ from .helpers import (
     queue_storage,
     record_storage,
     seeded_records,
-    slot_changes,
     with_both_registrations,
 )
 from .spec import ref_spec_8483
@@ -276,10 +276,12 @@ def test_backlog_drains_first(
                     account_expectations={
                         predeploy: BalAccountExpectation(
                             storage_changes=[
-                                slot_changes(
+                                BalStorageSlot.from_changes(
                                     request_class.excess_slot, (2, 0)
                                 ),
-                                slot_changes(request_class.count_slot, (2, 0)),
+                                BalStorageSlot.from_changes(
+                                    request_class.count_slot, (2, 0)
+                                ),
                             ]
                         )
                     }
@@ -304,10 +306,10 @@ def test_backlog_drains_first(
                     account_expectations={
                         predeploy: BalAccountExpectation(
                             storage_changes=[
-                                slot_changes(
+                                BalStorageSlot.from_changes(
                                     request_class.queue_head_slot, (2, 0)
                                 ),
-                                slot_changes(
+                                BalStorageSlot.from_changes(
                                     request_class.queue_tail_slot, (2, 0)
                                 ),
                             ]
