@@ -46,8 +46,10 @@ from .frame_processing import process_frame_transaction
 from .requests import (
     BUILDER_DEPOSIT_REQUEST_TYPE,
     BUILDER_EXIT_REQUEST_TYPE,
+    BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
     CONSOLIDATION_REQUEST_TYPE,
     DEPOSIT_REQUEST_TYPE,
+    VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
     WITHDRAWAL_REQUEST_TYPE,
     compute_requests_hash,
     parse_deposit_requests,
@@ -128,6 +130,12 @@ BUILDER_DEPOSIT_CONTRACT_ADDRESS = hex_to_address(
 )
 BUILDER_EXIT_CONTRACT_ADDRESS = hex_to_address(
     "0x000064D678505AD48F8CCB093BC65613800E8282"
+)
+VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = hex_to_address(
+    "0x0000A087e18201ADFAb5f03b33Cb571F7E158344"
+)
+BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = hex_to_address(
+    "0x00001d225e8c1148b8f9C412a514727f9808ee20"
 )
 HISTORY_STORAGE_ADDRESS = hex_to_address(
     "0x0000F90827F1C53a10cb7A02335B175320002935"
@@ -940,6 +948,34 @@ def process_general_purpose_requests(
         requests_from_execution.append(
             BUILDER_EXIT_REQUEST_TYPE
             + system_builder_exit_tx_output.return_data
+        )
+
+    system_validator_pq_registration_tx_output = (
+        process_checked_system_transaction(
+            block_env=block_env,
+            target_address=VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+            data=b"",
+        )
+    )
+
+    if len(system_validator_pq_registration_tx_output.return_data) > 0:
+        requests_from_execution.append(
+            VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
+            + system_validator_pq_registration_tx_output.return_data
+        )
+
+    system_builder_pq_registration_tx_output = (
+        process_checked_system_transaction(
+            block_env=block_env,
+            target_address=BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+            data=b"",
+        )
+    )
+
+    if len(system_builder_pq_registration_tx_output.return_data) > 0:
+        requests_from_execution.append(
+            BUILDER_PQ_REGISTRATION_REQUEST_TYPE
+            + system_builder_pq_registration_tx_output.return_data
         )
 
 

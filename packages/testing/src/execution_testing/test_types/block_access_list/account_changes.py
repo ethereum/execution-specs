@@ -107,6 +107,20 @@ class BalStorageSlot(CamelModel, RLPSerializable):
 
     rlp_fields: ClassVar[List[str]] = ["slot", "slot_changes"]
 
+    @classmethod
+    def from_changes(cls, slot: int, *changes: tuple[int, int]) -> Self:
+        """
+        Return the changes to `slot`, each a `(block_access_index,
+        post_value)` pair.
+        """
+        return cls(
+            slot=slot,
+            slot_changes=[
+                BalStorageChange(block_access_index=index, post_value=value)
+                for index, value in changes
+            ],
+        )
+
     def with_remapped_indices(self, remap: Callable[[int], int]) -> Self:
         """Return this slot with its block access indices remapped."""
         return self.model_copy(
