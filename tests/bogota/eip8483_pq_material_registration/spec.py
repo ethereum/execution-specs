@@ -1,5 +1,6 @@
 """
-Reference spec for [EIP-8483: Post-Quantum Material Registration][8483].
+Reference spec and constants for [EIP-8483: Post-Quantum Material
+Registration][8483].
 
 The parameters of the two predeploys, the fixed fee before the fork among
 them, live on the framework's `ValidatorPQRegistrationRequest` and
@@ -11,6 +12,7 @@ them, live on the framework's `ValidatorPQRegistrationRequest` and
 from dataclasses import dataclass
 
 __all__ = [
+    "Spec",
     "ref_spec_8483",
 ]
 
@@ -27,3 +29,11 @@ ref_spec_8483 = ReferenceSpec(
     git_path="EIPS/eip-8483.md",
     version="f28a35ef8e9ba81d7c70cf918e4cc56d64b1e25a",
 )
+
+
+class Spec:
+    """Constants from EIP-8483 that the framework's request classes lack."""
+
+    # While the excess slot holds `EXCESS_INHIBITOR`, registrations revert. A
+    # system call with calldata stores it, and the next one without clears it.
+    EXCESS_INHIBITOR = 2**256 - 1

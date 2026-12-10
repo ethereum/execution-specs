@@ -188,11 +188,28 @@ def test_registrations_during_fork(
         }
     )
 
+    # Each constructor stores `excess_pre_fork` in the excess slot, which
+    # selects the fixed fee until the first system call.
+    deployment_bal = BlockAccessListExpectation(
+        account_expectations={
+            request_class.system_contract_address: BalAccountExpectation(
+                storage_changes=[
+                    BalStorageSlot.from_changes(
+                        request_class.excess_slot,
+                        (index + 1, request_class.excess_pre_fork),
+                    )
+                ],
+            )
+            for index, request_class in enumerate(REQUEST_CLASSES)
+        }
+    )
+
     blocks = [
         Block(
             timestamp=fork.at_timestamp - 3,
             txs=deployments,
             header_verify=Header(requests_hash=Requests()),
+            expected_block_access_list=deployment_bal,
         ),
         Block(
             timestamp=fork.at_timestamp - 2,

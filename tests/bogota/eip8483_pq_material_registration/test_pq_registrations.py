@@ -28,17 +28,21 @@ from execution_testing import (
     SystemContractInteractionTransaction,
     Transaction,
     TransactionException,
+    TransactionReceipt,
     ValidatorPQRegistrationRequest,
 )
 
 from .helpers import (
     PQRequestClass,
+    RelayCall,
+    deploy_relay,
     queue_storage,
     record_storage,
+    registration_logs,
     seeded_records,
     with_both_registrations,
 )
-from .spec import ref_spec_8483
+from .spec import Spec, ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
@@ -211,6 +215,221 @@ def test_invalid_proof_rejected(
         ],
         post={
             relay: Account(storage=relay_storage, balance=fee),
+            predeploy: Account(balance=fee, storage=record_storage(record, 0)),
+        },
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@with_both_registrations
+@EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Under()
+def test_fixed_fee_beyond_target(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: PQRequestClass,
+) -> None:
+    """
+    While `excess_pre_fork` is stored, every registration pays exactly the
+    fixed fee, also past the per-block target: one wei less reverts, an
+    overpayment is kept in full, and the fee getter returns the fixed fee
+    and rejects any value.
+    """
+    predeploy = request_class.system_contract_address
+    fixed_fee = request_class.pre_fork_fee
+    assert fixed_fee is not None
+    # A block's worth of registrations is already counted, so each one here
+    # is past the target and would raise a dynamic fee.
+    pre.update_account(
+        predeploy,
+        storage={
+            request_class.excess_slot: request_class.excess_pre_fork,
+            request_class.count_slot: request_class.target_per_block,
+        },
+    )
+    requests = [
+        request_class.from_index(0).copy(fee=fixed_fee),
+        request_class.from_index(1).copy(fee=fixed_fee),
+        request_class.from_index(2).copy(fee=2 * fixed_fee),
+    ]
+    address, made = deploy_relay(
+        pre,
+        predeploy,
+        RelayCall(b"", 0, success=True, fee=fixed_fee),
+        *(
+            RelayCall(b"", value, success=False, fee=0)
+            for value in (1, 2, fixed_fee, 10**18)
+        ),
+        RelayCall(requests[0].calldata, fixed_fee, success=True),
+        RelayCall(requests[1].calldata, fixed_fee - 1, success=False),
+        RelayCall(requests[1].calldata, fixed_fee, success=True),
+        RelayCall(requests[2].calldata, 2 * fixed_fee, success=True),
+    )
+    records = [request.with_source_address(address) for request in requests]
+    paid = sum(request.value for request in requests)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=pre.fund_eoa(),
+                        to=address,
+                        data=made.calldata,
+                        expected_receipt=TransactionReceipt(
+                            logs=registration_logs(predeploy, *records)
+                        ),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests(*records)),
+            )
+        ],
+        post={
+            address: Account(storage=made.storage, balance=made.kept),
+            # The first system call starts the excess and the count from zero
+            # and empties the queue, which leaves the records' slots behind.
+            predeploy: Account(
+                balance=paid,
+                storage={
+                    slot: value
+                    for index, record in enumerate(records)
+                    for slot, value in record_storage(record, index).items()
+                },
+            ),
+        },
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@with_both_registrations
+def test_excess_below_pre_fork(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: PQRequestClass,
+) -> None:
+    """
+    An excess one below `excess_pre_fork` is an excess like any other, not
+    the sentinel of the fixed fee: computing its fee takes more gas than a
+    call has, and the system call lowers it by the target instead of
+    starting from zero.
+    """
+    predeploy = request_class.system_contract_address
+    assert request_class.excess_pre_fork is not None
+    excess = request_class.excess_pre_fork - 1
+    pre.update_account(predeploy, storage={request_class.excess_slot: excess})
+    getter_gas = 1_000_000
+    storage = Storage()
+    # A call that runs out of gas uses all it was given, and one that
+    # reverts leaves most of it.
+    code = (
+        Op.MSTORE(0, Op.GAS)
+        + Op.SSTORE(
+            storage.store_next(0, "getter_success"),
+            Op.CALL(getter_gas, predeploy, 0, 0, 0, 0, 0),
+        )
+        + Op.SSTORE(
+            storage.store_next(1, "getter_out_of_gas"),
+            Op.GT(Op.SUB(Op.MLOAD(0), Op.GAS), getter_gas),
+        )
+    )
+    address = pre.deploy_contract(code, storage=storage.canary())
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[Transaction(sender=pre.fund_eoa(), to=address)],
+                header_verify=Header(requests_hash=Requests()),
+            )
+        ],
+        post={
+            address: Account(storage=storage),
+            predeploy: Account(
+                storage={
+                    request_class.excess_slot: excess
+                    - request_class.target_per_block
+                }
+            ),
+        },
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@with_both_registrations
+@pytest.mark.parametrize("paid", ["fee", "one_wei_over_fee"])
+def test_registration_inhibited(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: PQRequestClass,
+    paid: str,
+) -> None:
+    """
+    A registration to a predeploy whose queue is disabled reverts and queues
+    nothing, even when it pays the fee or one wei over it; the end-of-block
+    system call clears the inhibitor, and the same registration in the next
+    block is queued and dequeued.
+    """
+    predeploy = request_class.system_contract_address
+    pre.update_account(
+        predeploy,
+        storage={request_class.excess_slot: Spec.EXCESS_INHIBITOR},
+    )
+    fee = request_class.get_fee(0)
+    # Paying less than the fee reverts whether the queue is disabled or not.
+    if paid == "fee":
+        inhibited_value = fee
+    elif paid == "one_wei_over_fee":
+        inhibited_value = fee + 1
+    else:
+        raise ValueError(f"unknown payment {paid}")
+    request = request_class.from_index(0).copy(fee=fee)
+    inhibited_relay, inhibited = deploy_relay(
+        pre,
+        predeploy,
+        RelayCall(request.calldata, inhibited_value, success=False),
+    )
+    cleared_relay, cleared = deploy_relay(
+        pre, predeploy, RelayCall(request.calldata, fee, success=True)
+    )
+    record = request.with_source_address(cleared_relay)
+    sender = pre.fund_eoa()
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=sender,
+                        to=inhibited_relay,
+                        data=inhibited.calldata,
+                        expected_receipt=TransactionReceipt(logs=[]),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests()),
+            ),
+            Block(
+                txs=[
+                    Transaction(
+                        sender=sender,
+                        to=cleared_relay,
+                        data=cleared.calldata,
+                        expected_receipt=TransactionReceipt(
+                            logs=registration_logs(predeploy, record)
+                        ),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests(record)),
+            ),
+        ],
+        post={
+            # The reverted call keeps its value.
+            inhibited_relay: Account(
+                storage=inhibited.storage, balance=inhibited.kept
+            ),
+            cleared_relay: Account(storage=cleared.storage, balance=0),
+            # The excess is back to zero, and the dequeue leaves the record's
+            # slots behind.
             predeploy: Account(balance=fee, storage=record_storage(record, 0)),
         },
     )

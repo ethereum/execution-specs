@@ -1,15 +1,23 @@
 """Helpers shared by the EIP-8483 tests."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from execution_testing import (
     Address,
+    Alloc,
     BuilderPQRegistrationRequest,
+    Bytecode,
     FeeSystemContractRequest,
+    Op,
+    Storage,
+    TransactionLog,
     ValidatorPQRegistrationRequest,
 )
+
+from ...amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
 
 PQRequestClass = (
     type[ValidatorPQRegistrationRequest] | type[BuilderPQRegistrationRequest]
@@ -101,3 +109,111 @@ def queue_storage(
     for index, record in enumerate(records, start=head):
         storage |= record_storage(record, index)
     return {slot: value for slot, value in storage.items() if value != 0}
+
+
+def registration_logs(
+    predeploy: Address, *records: FeeSystemContractRequest
+) -> list[TransactionLog]:
+    """
+    Return the logs of queuing `records`, each sent by its `source_address`
+    with its fee: the fee's transfer (EIP-7708), then the anonymous log of
+    the record, which leaves the proof out.
+    """
+    logs: list[TransactionLog] = []
+    for record in records:
+        if record.value:
+            logs.append(
+                transfer_log(record.source_address, predeploy, record.value)
+            )
+        logs.append(
+            TransactionLog(address=predeploy, topics=[], data=bytes(record))
+        )
+    return logs
+
+
+@dataclass(frozen=True)
+class RelayCall:
+    """
+    A call that a relay makes to a predeploy, and how it has to end.
+
+    A call with `fee` set is a fee query: it must return that fee. Any other
+    call must return no data, whether it succeeds or reverts.
+    """
+
+    data: bytes
+    value: int
+    success: bool
+    fee: int | None = None
+    gas: int | None = None
+
+
+@dataclass(frozen=True)
+class Relay:
+    """The code of a relay that makes `calls`, with what it stores."""
+
+    code: Bytecode
+    storage: Storage
+    calldata: bytes
+    calls: tuple[RelayCall, ...]
+
+    @property
+    def funds(self) -> int:
+        """Return the value the relay needs to make every call."""
+        return sum(call.value for call in self.calls)
+
+    @property
+    def kept(self) -> int:
+        """Return the value of the failing calls, which the relay keeps."""
+        return sum(call.value for call in self.calls if not call.success)
+
+
+def relay(predeploy: Address, *calls: RelayCall) -> Relay:
+    """
+    Return a relay that makes `calls` to `predeploy` in order, each with its
+    data read from the transaction's calldata, and stores how each ended:
+    whether it succeeded, the size of its return data and, for a fee query,
+    the fee it returned.
+    """
+    storage = Storage()
+    code = Bytecode()
+    offset = 0
+    for call in calls:
+        size = len(call.data)
+        gas = Op.GAS if call.gas is None else call.gas
+        success = int(call.success)
+        if call.fee is None:
+            code += Op.CALLDATACOPY(0, offset, size) + Op.SSTORE(
+                storage.store_next(success),
+                Op.CALL(gas, predeploy, call.value, 0, size, 0, 0),
+            )
+            return_size = 0
+        else:
+            assert size == 0, "a fee query has no calldata"
+            code += Op.MSTORE(0, 0) + Op.SSTORE(
+                storage.store_next(success),
+                Op.CALL(gas, predeploy, call.value, 0, 0, 0, 32),
+            )
+            return_size = 32 if call.success else 0
+        code += Op.SSTORE(storage.store_next(return_size), Op.RETURNDATASIZE)
+        if call.fee is not None:
+            code += Op.SSTORE(
+                storage.store_next(call.fee if call.success else 0),
+                Op.MLOAD(0),
+            )
+        offset += size
+    calldata = b"".join(call.data for call in calls)
+    return Relay(code, storage, calldata, tuple(calls))
+
+
+def deploy_relay(
+    pre: Alloc, predeploy: Address, *calls: RelayCall
+) -> tuple[Address, Relay]:
+    """
+    Deploy a relay that makes `calls`, funded for them and with its storage
+    pre-set so that a slot that stays zero tells a failure from no call.
+    """
+    made = relay(predeploy, *calls)
+    address = pre.deploy_contract(
+        made.code, balance=made.funds, storage=made.storage.canary()
+    )
+    return address, made
