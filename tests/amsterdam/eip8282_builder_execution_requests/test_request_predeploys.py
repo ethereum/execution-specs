@@ -67,12 +67,12 @@ pytestmark = [
 
 CREATE2_SALT = 0x5A17
 
-# An EIP-8483 registration carries a 1556-byte proof, so the calldata of more
-# validator registrations than the target costs more gas than a transaction
-# can have, and more registrations of either kind than the per-block maximum
-# take more gas than a block has. The tests that queue that many leave them
-# out. `test_fee_from_stored_excess` covers the fee above the target for
-# every predeploy.
+# An EIP-8483 registration carries a leanXMSS proof that the predeploy
+# verifies, so more validator registrations than the target cost more gas
+# than a transaction can have, and more registrations of either kind than the
+# per-block maximum take more gas than a block has. The tests that queue that
+# many leave them out. `test_fee_from_stored_excess` covers the fee above the
+# target for every predeploy.
 TOO_LARGE_FOR_ONE_TRANSACTION = (
     "more validator registrations than the target don't fit a transaction"
 )
@@ -998,12 +998,10 @@ def test_request_gas_boundary(
     # Keep the boundary requests third and fourth: once the in-block count
     # passes `target_per_block` (two for exits and PQ builder registrations),
     # a request is priced on a higher count and takes a different path than
-    # the measured one. EIP-8483 registrations repeat the measured second
-    # request because different proofs can cost different gas.
-    repeat_measured = request_class in (
-        ValidatorPQRegistrationRequest,
-        BuilderPQRegistrationRequest,
-    )
+    # the measured one. Request classes whose requests don't all cost the
+    # same gas, such as EIP-8483 registrations, repeat the measured second
+    # request.
+    repeat_measured = not request_class.uniform_request_gas
     requests: List[FeeSystemContractRequest] = [
         request_class.from_index(min(i, 1) if repeat_measured else i).copy(
             fee=request_class.get_fee(0)

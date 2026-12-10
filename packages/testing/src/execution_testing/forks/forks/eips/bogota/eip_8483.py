@@ -136,6 +136,8 @@ class ValidatorPQRegistrationRequest(FeeSystemContractRequest):
     pre_fork_fee: ClassVar[int] = PRE_FORK_PQ_REGISTRATION_REQUEST_FEE
     # Source address, then the 48-byte validator pubkey and 72-byte pq_data.
     slots_per_request: ClassVar[int] = 5
+    # Different proofs take different gas to verify.
+    uniform_request_gas: ClassVar[bool] = False
 
     def __bytes__(self) -> bytes:
         """Return the registration's attributes as bytes."""
@@ -211,6 +213,8 @@ class BuilderPQRegistrationRequest(FeeSystemContractRequest):
     pre_fork_fee: ClassVar[int] = PRE_FORK_PQ_REGISTRATION_REQUEST_FEE
     # Source address, then the 48-byte builder pubkey and 36-byte pq_data.
     slots_per_request: ClassVar[int] = 4
+    # Different proofs take different gas to verify.
+    uniform_request_gas: ClassVar[bool] = False
 
     def __bytes__(self) -> bytes:
         """Return the registration's attributes as bytes."""

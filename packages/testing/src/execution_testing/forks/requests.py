@@ -119,6 +119,11 @@ class FeeSystemContractRequest(SystemContractRequest):
     """
     pre_fork_fee: ClassVar[int | None] = None
     """Fixed fee charged while `excess_pre_fork` is stored."""
+    uniform_request_gas: ClassVar[bool] = True
+    """
+    Whether every request that `from_index` builds costs the same gas to
+    queue, so that the gas measured for one applies to the others.
+    """
 
     excess_slot: ClassVar[int] = 0
     count_slot: ClassVar[int] = 1
