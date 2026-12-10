@@ -15,14 +15,19 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
+    Block,
+    BlockchainTestFiller,
     Bytecode,
     Bytes,
     Conditional,
+    DepositRequest,
     Fork,
     Frame,
     FrameOutcome,
     GasFee,
+    Header,
     Op,
+    Requests,
     StateTestFiller,
     Transaction,
     TransactionException,
@@ -791,6 +796,54 @@ def test_refused_approval_charges_memory_expansion(
             target: Account(
                 balance_change=0,
                 storage={SLOT_CALL_OUTCOME: 0, SLOT_EXECUTED: 1},
+            ),
+        },
+    )
+
+
+def test_deposits_from_frame_logs(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Read a deposit request from each `SENDER` frame that makes one, in
+    frame order: a frame transaction's logs are its frames' logs.
+    """
+    deposits = [
+        DepositRequest(
+            pubkey=index + 1,
+            withdrawal_credentials=0x02,
+            amount=32_000_000_000,
+            signature=0x03,
+            index=index,
+        )
+        for index in range(2)
+    ]
+    deposit_contract = DepositRequest.system_contract_address
+    sender = pre.fund_eoa()
+    tx = Transaction(
+        sender=sender,
+        frames=[Frame.verify()]
+        + [
+            Frame.sender(
+                target=deposit_contract,
+                value=deposit.value,
+                data=deposit.calldata,
+            )
+            for deposit in deposits
+        ],
+    )
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[tx],
+                header_verify=Header(requests_hash=Requests(*deposits)),
+            )
+        ],
+        post={
+            deposit_contract: Account(
+                balance=sum(deposit.value for deposit in deposits)
             ),
         },
     )

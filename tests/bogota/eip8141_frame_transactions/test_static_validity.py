@@ -40,7 +40,10 @@ from execution_testing import (
     TransactionException,
     TransactionTestFiller,
 )
-from execution_testing.test_types import TransactionDefaults
+from execution_testing.test_types import (
+    ChainConfigDefaults,
+    TransactionDefaults,
+)
 
 from .helpers import fee_budget
 from .spec import Spec, ref_spec_8141
@@ -57,6 +60,20 @@ def blob_hash(version: int, index: int = 0) -> Hash:
 
 
 TX_FIELD_CASES = [
+    pytest.param(
+        dict(chain_id=ChainConfigDefaults.chain_id + 1),
+        TransactionException.INVALID_CHAINID,
+        id="chain_id_mismatch",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        # The chain id is a `uint256`, so one that matches the chain's
+        # only in its low 64 bits is another chain's.
+        dict(chain_id=ChainConfigDefaults.chain_id + 2**64),
+        TransactionException.INVALID_CHAINID,
+        id="chain_id_above_64_bits",
+        marks=pytest.mark.exception_test,
+    ),
     pytest.param(
         # The nonce must leave room for the post-execution
         # increment, so 2**64 - 1 is already invalid. The state test
@@ -82,30 +99,11 @@ TX_FIELD_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # A key wider than 256 bits never decodes.
-        dict(nonce_keys=[2**256]),
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="nonce_keys_key_out_of_range",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        dict(max_fee=2**256),
-        TransactionException.GASPRICE_OVERFLOW,
-        id="max_fee_overflow",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
         # Only the `max_fee` budget caps the tip, so no tip per gas is
         # too high for it.
         dict(max_priority_fee_per_gas=2**256 - 1),
         None,
         id="priority_fee_at_max",
-    ),
-    pytest.param(
-        dict(max_priority_fee_per_gas=2**256),
-        TransactionException.PRIORITY_OVERFLOW,
-        id="priority_fee_overflow",
-        marks=pytest.mark.exception_test,
     ),
     pytest.param(
         dict(frames=[], prove_sender=False),
@@ -556,39 +554,6 @@ FRAME_CASES = [
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
         id="reserved_frame_flag_top_bit",
         marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # Execution gas this large also exceeds the EIP-7825 cap, which
-        # a client may check first.
-        [Frame.verify(), Frame.default(gas_limit=2**64)],
-        [
-            TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-            TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM,
-        ],
-        id="frame_gas_above_64_bits",
-        marks=[
-            pytest.mark.exception_test,
-            pytest.mark.execute(
-                pytest.mark.skip(
-                    reason="declared frame budgets near 2**64 require a "
-                    "max_fee far beyond what execute mode can fund"
-                )
-            ),
-        ],
-    ),
-    pytest.param(
-        [Frame.verify(), Frame.default(state_gas_limit=2**64)],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="frame_state_gas_above_64_bits",
-        marks=[
-            pytest.mark.exception_test,
-            pytest.mark.execute(
-                pytest.mark.skip(
-                    reason="declared frame budgets near 2**64 require a "
-                    "max_fee far beyond what execute mode can fund"
-                )
-            ),
-        ],
     ),
 ]
 """

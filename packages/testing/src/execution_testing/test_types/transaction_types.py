@@ -35,7 +35,6 @@ from spec256k1 import PrivateKey, PublicKey
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
     P256_VERIFIER,
-    PROOF_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     AccessList,
     Address,
@@ -63,6 +62,7 @@ from execution_testing.logging import (
 )
 from execution_testing.vm import Bytecode
 
+from . import frame_ssz
 from .account_types import EOA
 from .blob_types import Blob
 from .chain_config_types import ChainConfigDefaults
@@ -317,10 +317,21 @@ declare a zero state budget — should set `state_gas_limit` explicitly.
 """
 
 
-class FrameGeneric(CamelModel, Generic[NumberBoundTypeVar], RLPSerializable):
+class ProofClaim(CamelModel):
+    """The claim `(target, key, msg)` a proof frame proves, less its target."""
+
+    key: Hash
+    msg: Hash
+
+
+class FrameGeneric(CamelModel, Generic[NumberBoundTypeVar]):
     """
     Frame within an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
     frame transaction.
+
+    A frame with a `claim` is encoded as a `ProofFrame`, which carries no
+    value and no data; a frame without a `target` as an
+    `ImplicitTargetFrame`; and any other as a `BasicFrame`.
     """
 
     mode: NumberBoundTypeVar = Field(0)  # type: ignore
@@ -332,22 +343,7 @@ class FrameGeneric(CamelModel, Generic[NumberBoundTypeVar], RLPSerializable):
     )
     value: NumberBoundTypeVar = Field(0)  # type: ignore
     data: Bytes = Field(Bytes(b""))
-
-    rlp_fields: ClassVar[List[str]] = [
-        "mode",
-        "flags",
-        "target",
-        "gas_limits",
-        "value",
-        "data",
-    ]
-
-    @property
-    def gas_limits(self) -> List[NumberBoundTypeVar]:
-        """
-        Return the frame's nested `limits = [execution, state]` RLP list.
-        """
-        return [self.gas_limit, self.state_gas_limit]
+    claim: ProofClaim | None = None
 
 
 class _RequiresResolution:
@@ -444,6 +440,12 @@ class Frame(FrameGeneric[HexNumber]):
     """
     The signer whose signature over the canonical signature hash fills
     a proof frame's proof when its transaction is signed.
+    """
+
+    proof_bytes: Optional[Bytes] = Field(None, exclude=True)
+    """
+    A proof frame's proof, which its transaction carries in `proofs`
+    unless the transaction sets `proofs` itself.
     """
 
     _resolved: bool = PrivateAttr(False)
@@ -552,38 +554,87 @@ class Frame(FrameGeneric[HexNumber]):
                 PROTOCOL_VERIFIER_ENTRY_GAS
                 + PROTOCOL_VERIFIER_GAS[Address(target)]
             )
-        overrides["data"] = Bytes(claim_key + claim_msg + Bytes(proof))
+        overrides["claim"] = ProofClaim(key=claim_key, msg=claim_msg)
+        overrides["proof_bytes"] = Bytes(proof)
         if sign_later:
             overrides["signed_by"] = signer
         return cls(**overrides)
 
+    def copy(self, **kwargs: Any) -> Self:
+        """
+        Create a copy of the frame with the updated fields that are
+        validated, keeping the fields left out of its serialization, such
+        as its expectations and a proof frame's proof.
+        """
+        kept = {
+            name: getattr(self, name)
+            for name, field in type(self).model_fields.items()
+            if field.exclude and name in self.model_fields_set
+        }
+        return super().copy(**(kept | kwargs))
+
     @property
     def proof_claim(self) -> Bytes:
-        """Return a proof frame's claim, `key || msg`."""
-        return Bytes(self.data[:PROOF_CLAIM_LENGTH])
+        """Return a proof frame's claim, `key || msg`, or nothing."""
+        if self.claim is None:
+            return Bytes(b"")
+        return Bytes(self.claim.key + self.claim.msg)
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
-    def proof_bytes(self) -> Bytes:
-        """Return a proof frame's proof, the rest of its data."""
-        return Bytes(self.data[PROOF_CLAIM_LENGTH:])
+    def proof_length(self) -> int | None:
+        """Return the length of a proof frame's proof."""
+        if self.claim is None:
+            return None
+        assert self.proof_bytes is not None, "a proof frame needs a proof"
+        return len(self.proof_bytes)
 
-    def signing_form(self) -> "Frame | List[Any]":
-        """
-        Return the frame as the canonical signature hash includes it: a
-        proof frame's `data` is replaced by its claim and its proof's
-        length.
-        """
-        if int(self.mode) != FrameMode.PROOF:
-            return self
-        elided: List[Any] = [self.proof_claim, len(self.proof_bytes)]
-        return [
-            int(self.mode),
-            int(self.flags),
-            self.target,
-            [int(self.gas_limit), int(self.state_gas_limit)],
-            int(self.value),
-            elided,
-        ]
+    def to_ssz(self) -> frame_ssz.Frame:
+        """Return the frame as the SSZ option its fields select."""
+        limits = frame_ssz.FrameGasAmounts(
+            execution=int(self.gas_limit), state=int(self.state_gas_limit)
+        )
+        if self.claim is not None:
+            assert int(self.value) == 0 and len(self.data) == 0, (
+                "a proof frame carries no value and no data"
+            )
+            assert self.target is not None, "a proof frame names its target"
+            assert self.proof_length is not None
+            return frame_ssz.Frame(
+                selector=frame_ssz.PROOF_FRAME,
+                data=frame_ssz.ProofFrame(
+                    mode=int(self.mode),
+                    flags=int(self.flags),
+                    target=bytes(self.target),
+                    limits=limits,
+                    claim=frame_ssz.ProofClaim(
+                        key=bytes(self.claim.key), msg=bytes(self.claim.msg)
+                    ),
+                    proof_length=self.proof_length,
+                ),
+            )
+        if self.target is None:
+            return frame_ssz.Frame(
+                selector=frame_ssz.IMPLICIT_TARGET_FRAME,
+                data=frame_ssz.ImplicitTargetFrame(
+                    mode=int(self.mode),
+                    flags=int(self.flags),
+                    limits=limits,
+                    value=int(self.value),
+                    data=bytes(self.data),
+                ),
+            )
+        return frame_ssz.Frame(
+            selector=frame_ssz.BASIC_FRAME,
+            data=frame_ssz.BasicFrame(
+                mode=int(self.mode),
+                flags=int(self.flags),
+                target=bytes(self.target),
+                limits=limits,
+                value=int(self.value),
+                data=bytes(self.data),
+            ),
+        )
 
     @classmethod
     def expiry(cls, **overrides: Any) -> Self:
@@ -725,6 +776,7 @@ class TransactionGeneric(BaseModel, Generic[NumberBoundTypeVar]):
     access_list: List[AccessList] | None = None
     max_fee_per_blob_gas: NumberBoundTypeVar | None = None
     blob_versioned_hashes: Sequence[Hash] | None = None
+    proofs: List[Bytes] | None = None
 
     v: NumberBoundTypeVar = Field(0)  # type: ignore
     r: NumberBoundTypeVar = Field(0)  # type: ignore
@@ -1197,24 +1249,60 @@ class Transaction(
             + bytes([v])
         )
 
-    @property
-    def fees(self) -> List[HexNumber]:
+    def to_ssz(self) -> frame_ssz.Transaction:
         """
-        Return the frame transaction's nested `fees` RLP list:
-        `[max_fee, max_priority_fee_per_gas]`.
+        Return the frame transaction as its SSZ `Transaction`. The proofs
+        are those of the proof frames, in frame order, unless `proofs` is
+        set.
         """
+        assert self.frames is not None, "not a frame transaction"
+        assert all(
+            frame.resolved or not frame.requires_resolution
+            for frame in self.frames
+        ), (
+            "the frames' expectations only take effect once resolved: call "
+            "`resolve_frames` before encoding the transaction"
+        )
+        assert self.sender is not None
+        assert self.nonce_keys is not None
         assert self.max_fee is not None
         assert self.max_priority_fee_per_gas is not None
-        return [self.max_fee, self.max_priority_fee_per_gas]
+        assert self.blob_versioned_hashes is not None
+        payload = frame_ssz.BasicFrameTransactionPayload(
+            chain_id=int(self.chain_id),
+            nonce_keys=[int(key) for key in self.nonce_keys],
+            nonce=int(self.nonce),
+            sender=bytes(Address(self.sender)),
+            frames=[frame.to_ssz() for frame in self.frames],
+            fees=frame_ssz.FrameTxFees(
+                max_fee=int(self.max_fee),
+                max_priority_fee_per_gas=int(self.max_priority_fee_per_gas),
+            ),
+            blob_versioned_hashes=[
+                bytes(h) for h in self.blob_versioned_hashes
+            ],
+        )
+        return frame_ssz.Transaction(
+            payload=frame_ssz.TransactionPayload(selector=1, data=payload),
+            proofs=[bytes(proof) for proof in self._frame_proofs()],
+        )
 
-    @property
-    def signing_frames(self) -> List[Any]:
-        """
-        Return the frames as included in the canonical frame transaction
-        signature hash: each proof frame's proof is elided.
-        """
+    def _frame_proofs(self) -> List[Bytes]:
+        """Return the proofs the transaction carries."""
         assert self.frames is not None
-        return [frame.signing_form() for frame in self.frames]
+        if self.proofs is not None:
+            return list(self.proofs)
+        proofs = []
+        for frame in self.frames:
+            if frame.claim is not None:
+                assert frame.proof_bytes is not None
+                proofs.append(frame.proof_bytes)
+        return proofs
+
+    @cached_property
+    def signature_hash(self) -> Hash:
+        """Return a frame transaction's canonical signature hash."""
+        return frame_ssz.signature_hash(self.to_ssz())
 
     def _prove_sender(self) -> None:
         """
@@ -1412,26 +1500,20 @@ class Transaction(
         placeholders the proofs replace give the same hash.
         """
         assert self.frames is not None
-        assert all(
-            frame.resolved or not frame.requires_resolution
-            for frame in self.frames
-        ), (
-            "the frames' expectations only take effect once resolved: call "
-            "`resolve_frames` before encoding the transaction"
-        )
         unsigned = [f for f in self.frames if f.signed_by is not None]
-        if not unsigned:
-            return
-        sig_hash = self.rlp_signing_bytes().keccak256()
-        for frame in unsigned:
-            signer = frame.signed_by
-            assert signer is not None
-            frame.data = Bytes(
-                frame.proof_claim + signer.sign_message(sig_hash)
-            )
-            # `signed_by` marks a frame still to be signed, so a later
-            # `sign()` leaves this one alone.
-            frame.signed_by = None
+        if unsigned:
+            sig_hash = frame_ssz.signature_hash(self.to_ssz())
+            for frame in unsigned:
+                signer = frame.signed_by
+                assert signer is not None
+                frame.proof_bytes = Bytes(signer.sign_message(sig_hash))
+                # `signed_by` marks a frame still to be signed, so a later
+                # `sign()` leaves this one alone.
+                frame.signed_by = None
+        if self.proofs is None:
+            # Serialized with the transaction, so set once the proofs are
+            # signed.
+            self.proofs = self._frame_proofs()
 
     def sign(self: "Transaction") -> None:
         """
@@ -1744,16 +1826,10 @@ class Transaction(
         """
         field_list: List[str]
         if self.ty == TransactionType.FRAME:
-            # EIP-8141: https://eips.ethereum.org/EIPS/eip-8141
-            field_list = [
-                "chain_id",
-                "nonce_keys",
-                "nonce",
-                "sender",
-                "signing_frames",
-                "fees",
-                "blob_versioned_hashes",
-            ]
+            raise NotImplementedError(
+                "an EIP-8141 frame transaction is SSZ-encoded and signs "
+                "`signature_hash`"
+            )
         elif self.ty == 4:
             # EIP-7702: https://eips.ethereum.org/EIPS/eip-7702
             field_list = [
@@ -1838,13 +1914,6 @@ class Transaction(
         depending on the transaction type.
         """
         fields = self.get_rlp_signing_fields()
-        if self.ty == TransactionType.FRAME and self.frames is not None:
-            # EIP-8141: The transaction is not wrapped in a signature;
-            # the full encoding carries the proof frames' proofs.
-            return [
-                "frames" if field == "signing_frames" else field
-                for field in fields
-            ]
         if self.ty == 0 and self.protected:
             fields = fields[:-3]
         return fields + ["v", "r", "s"]
@@ -1873,32 +1942,45 @@ class Transaction(
             return None
         return self.metadata.to_json()
 
+    def rlp(self) -> Bytes:
+        """
+        Return the serialized transaction. An EIP-8141 frame transaction
+        is its type followed by its SSZ encoding.
+        """
+        if self.frames is None or self.rlp_override is not None:
+            return super().rlp()
+        self.sign()
+        return Bytes(self.get_rlp_prefix() + self.to_ssz().encode_bytes())
+
+    def rlp_size(self) -> int:
+        """Return `len(self.rlp())`."""
+        if self.frames is None:
+            return super().rlp_size()
+        return len(self.rlp())
+
+    def trie_value(self) -> Bytes:
+        """
+        Return the transaction's value in the transactions trie: its
+        encoding, or for an EIP-8141 frame transaction its type and its
+        root.
+        """
+        if self.frames is None:
+            return self.rlp()
+        self.sign()
+        return Bytes(self.get_rlp_prefix() + self.to_ssz().hash_tree_root())
+
     @cached_property
     def hash(self) -> Hash:
         """
         Returns hash of the transaction.
 
-        An EIP-8141 frame transaction is identified by its canonical
-        signature hash and the digest of each of its proofs, in frame
-        order, and not by the hash of its encoding.
+        An EIP-8141 frame transaction is identified by its type and its
+        hash tree root, not by the hash of its encoding.
         """
         if self.frames is None:
             return self.rlp().keccak256()
-        # `self.rlp()` signs the transaction in the branch above. Nothing
-        # below encodes the whole transaction, so sign it here before
-        # reading the proofs.
         self.sign()
-        proof_digests = b"".join(
-            keccak256(frame.proof_bytes)
-            for frame in self.frames
-            if int(frame.mode) == FrameMode.PROOF
-        )
-        signature_hash = self.rlp_signing_bytes().keccak256()
-        witness_hash = keccak256(proof_digests)
-        return Bytes(
-            self.get_rlp_prefix()
-            + eth_rlp.encode([signature_hash, witness_hash])
-        ).keccak256()
+        return frame_ssz.transaction_hash(self.to_ssz())
 
     @cached_property
     def serializable_list(self) -> Any:
@@ -2205,7 +2287,8 @@ class NetworkWrappedTransaction(CamelModel, RLPSerializable):
 
         rlp_fields: List[str] = [  # structure explained in
             # https://eips.ethereum.org/EIPS/eip-7594#Networking
-            "tx",  # tx_payload_body
+            # tx_payload_body
+            "tx" if self.tx.frames is None else "_frame_tx_payload_body",
             *wrapper,  # wrapper_version, which is always 1 for osaka (was non-
             # existing before)
             "blobs",  # Blob.data
@@ -2221,6 +2304,14 @@ class NetworkWrappedTransaction(CamelModel, RLPSerializable):
         # logger.debug(f"Ended up with this rlp field list: {rlp_fields}")
 
         return rlp_fields
+
+    @property
+    def _frame_tx_payload_body(self) -> Bytes:
+        """
+        Return an EIP-8141 frame transaction's SSZ encoding, which the
+        wrapper holds as a byte string.
+        """
+        return Bytes(self.tx.rlp()[1:])
 
     @property
     def hash(self) -> Hash:

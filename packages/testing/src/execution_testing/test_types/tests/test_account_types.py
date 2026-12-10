@@ -236,7 +236,8 @@ def test_p256_signer_proof_frame() -> None:
     signer = P256Signer(1)
     frame = Frame.proof(signer)
     assert frame.target == P256_VERIFIER
-    assert frame.data[:32] == bytes(signer).rjust(32, b"\x00")
+    assert frame.claim is not None
+    assert frame.claim.key == bytes(signer).rjust(32, b"\x00")
     assert frame.signed_by is signer
 
 

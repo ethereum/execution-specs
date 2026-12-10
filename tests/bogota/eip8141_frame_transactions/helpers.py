@@ -157,18 +157,18 @@ def fee_budget(
 
 class TransactionHashVectorProofInput(CamelModel):
     """
-    A proof as a partially stripped transaction supplies it: by its
-    digest alone, or by its bytes.
+    A proof as a partially stripped transaction supplies it: by its root
+    alone, or by its bytes.
     """
 
-    digest: Optional[Hash] = None
+    root: Optional[Hash] = None
     proof: Optional[Bytes] = None
 
 
 class TransactionHashVectorPartial(CamelModel):
     """
     A vector's transaction with its proofs supplied apart: the signing
-    preimage, and each proof frame's proof, by digest or by bytes.
+    preimage, and each proof frame's proof, by root or by bytes.
     """
 
     signing_preimage: Bytes
@@ -180,9 +180,11 @@ class TransactionHashVector(CamelModel):
 
     name: str
     raw_transaction: Bytes
+    payload_root: Hash
     sig_hash: Hash
-    proof_digests: List[Hash]
-    witness_hash: Hash
+    proof_roots: List[Hash]
+    proofs_root: Hash
+    tx_root: Hash
     tx_hash: Hash
     partial: Optional[TransactionHashVectorPartial] = None
 
@@ -191,13 +193,13 @@ TRANSACTION_HASH_VECTORS_PATH = (
     Path(__file__).parent / "transaction_hash_vectors.json"
 )
 """
-The EIP's transaction hash vectors: a copy of its
+The EIP's transaction hash vectors, from
 `assets/eip-8141/transaction-hash-vectors.json`.
 """
 
 
 def load_transaction_hash_vectors() -> Dict[str, TransactionHashVector]:
-    """Return the EIP's transaction hash vectors, by name."""
+    """Return the transaction hash vectors, by name."""
     vectors = TypeAdapter(List[TransactionHashVector]).validate_json(
         TRANSACTION_HASH_VECTORS_PATH.read_text()
     )

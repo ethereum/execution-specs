@@ -26,7 +26,13 @@ from ethereum.state import Address
 from ethereum.utils.byte import left_pad_zero_bytes
 
 from ..block_access_lists import BlockAccessList, BlockAccessListBuilder
-from ..blocks import FrameReceipt, Log, Receipt, Withdrawal
+from ..blocks import (
+    BasicFrameReceipt,
+    FrameTransactionReceipt,
+    Log,
+    Receipt,
+    Withdrawal,
+)
 from ..fork_types import Authorization, ExecutionGas, StateGas, VersionedHash
 from ..state_tracker import (
     BlockState,
@@ -105,6 +111,9 @@ class BlockOutput:
         Trie root of all the receipts in the block.
     receipt_keys :
         Keys of all the receipts in the block.
+    frame_receipts :
+        The receipts of the block's frame transactions, by receipt key. The
+        receipts trie holds only their roots.
     block_logs : `Bloom`
         Logs bloom of all the logs included in all the transactions of the
         block.
@@ -128,6 +137,9 @@ class BlockOutput:
         default_factory=lambda: Trie(secured=False, default=None)
     )
     receipt_keys: Tuple[Bytes, ...] = field(default_factory=tuple)
+    frame_receipts: Dict[Bytes, FrameTransactionReceipt] = field(
+        default_factory=dict
+    )
     block_logs: Tuple[Log, ...] = field(default_factory=tuple)
     withdrawals_trie: Trie[Bytes, Optional[Bytes | Withdrawal]] = field(
         default_factory=lambda: Trie(secured=False, default=None)
@@ -223,7 +235,7 @@ class FrameContext:
     loop.
     """
 
-    frame_receipts: List[FrameReceipt]
+    frame_receipts: List[BasicFrameReceipt]
     """
     Receipts of the completed frames, growing as frames complete.
 

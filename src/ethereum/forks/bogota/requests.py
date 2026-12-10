@@ -39,10 +39,8 @@ from ethereum_types.bytes import Bytes
 from ethereum_types.numeric import Uint, ulen
 
 from ethereum.exceptions import InvalidBlock
-from ethereum.merkle_patricia_trie import trie_get
 from ethereum.utils.hexadecimal import hex_to_bytes32
 
-from .blocks import FrameTransactionReceipt, decode_receipt
 from .utils.hexadecimal import hex_to_address
 from .vm import BlockOutput
 
@@ -273,8 +271,8 @@ def extract_deposit_data(data: Bytes) -> Bytes:
 
 def parse_deposit_requests(block_output: BlockOutput) -> Bytes:
     """
-    Walk the receipts produced during block execution, concatenating the
-    raw payload of every valid deposit event into a single byte string.
+    Walk the logs of the block's transactions, in order, concatenating
+    the raw payload of every valid deposit event into a single byte string.
 
     A log is considered a deposit when it originates from
     [`DEPOSIT_CONTRACT_ADDRESS`][addr] and its first topic matches
@@ -288,28 +286,14 @@ def parse_deposit_requests(block_output: BlockOutput) -> Bytes:
     [dt]: ref:ethereum.forks.bogota.requests.DEPOSIT_REQUEST_TYPE
     """
     deposit_requests: Bytes = b""
-    for key in block_output.receipt_keys:
-        receipt = trie_get(block_output.receipts_trie, key)
-        assert receipt is not None
-        decoded_receipt = decode_receipt(receipt)
-        if isinstance(decoded_receipt, FrameTransactionReceipt):
-            # A frame transaction's logs are its frames' logs, in
-            # frame order.
-            logs = tuple(
-                log
-                for frame_receipt in decoded_receipt.frame_receipts
-                for log in frame_receipt.logs
-            )
-        else:
-            logs = decoded_receipt.logs
-        for log in logs:
-            if log.address == DEPOSIT_CONTRACT_ADDRESS:
-                if (
-                    len(log.topics) > 0
-                    and log.topics[0] == DEPOSIT_EVENT_SIGNATURE_HASH
-                ):
-                    request = extract_deposit_data(log.data)
-                    deposit_requests += request
+    for log in block_output.block_logs:
+        if log.address == DEPOSIT_CONTRACT_ADDRESS:
+            if (
+                len(log.topics) > 0
+                and log.topics[0] == DEPOSIT_EVENT_SIGNATURE_HASH
+            ):
+                request = extract_deposit_data(log.data)
+                deposit_requests += request
 
     return deposit_requests
 

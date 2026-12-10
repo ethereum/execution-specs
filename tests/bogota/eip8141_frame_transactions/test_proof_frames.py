@@ -272,16 +272,48 @@ STATIC_CONSTRAINT_CASES = [
     pytest.param(
         "state_gas", id="state_gas", marks=pytest.mark.exception_test
     ),
-    pytest.param("value", id="value", marks=pytest.mark.exception_test),
     pytest.param(
-        "empty_data", id="empty_data", marks=pytest.mark.exception_test
-    ),
-    pytest.param(
-        "data_63_bytes",
-        id="data_63_bytes",
+        "basic_frame_in_proof_mode",
+        id="basic_frame_in_proof_mode",
         marks=pytest.mark.exception_test,
     ),
-    pytest.param("data_64_bytes", id="data_64_bytes"),
+    pytest.param(
+        "proof_frame_in_default_mode",
+        id="proof_frame_in_default_mode",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "proof_frame_in_verify_mode",
+        id="proof_frame_in_verify_mode",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "proof_frame_in_sender_mode",
+        id="proof_frame_in_sender_mode",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "implicit_target_frame_in_proof_mode",
+        id="implicit_target_frame_in_proof_mode",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "proof_shorter_than_length",
+        id="proof_shorter_than_length",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "proof_longer_than_length",
+        id="proof_longer_than_length",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        "proof_missing", id="proof_missing", marks=pytest.mark.exception_test
+    ),
+    pytest.param(
+        "extra_proof", id="extra_proof", marks=pytest.mark.exception_test
+    ),
+    pytest.param("empty_proof", id="empty_proof"),
     pytest.param("zero_key", id="zero_key", marks=pytest.mark.exception_test),
     pytest.param(
         "reserved_flag", id="reserved_flag", marks=pytest.mark.exception_test
@@ -294,7 +326,7 @@ as an exception test.
 
 
 def static_constraint_tx(
-    pre: Alloc, case: str
+    pre: Alloc, fork: Fork, case: str
 ) -> Tuple[EOA, Address, Transaction]:
     """
     Return the sender, the body frame's target and the transaction of a
@@ -303,22 +335,29 @@ def static_constraint_tx(
     sender = pre.fund_eoa()
     target = body_target(pre)
     verifier = accepting_verifier(pre)
-    proof: Frame = contract_proof(verifier)
+    proof_bytes = b"\x5a"
+    proof: Frame = contract_proof(verifier, proof=proof_bytes)
     error: TransactionException | None = INVALID_FORMAT
     verify = Frame.verify()
     body_frame = body(target)
     frames: List[Frame]
+    sender_proof = Frame.proof(sender)
+    # The sender's proof is signed with the transaction, so a case that
+    # sets the proofs itself starts from its placeholder, signed below.
+    signed_later = sender_proof.proof_bytes
+    assert signed_later is not None
+    proofs: List[bytes] | None = None
 
     match case:
         case "valid":
             error = None
         case "after_verify_frame":
-            frames = [Frame.proof(sender), verify, proof, body_frame]
+            frames = [sender_proof, verify, proof, body_frame]
         case "after_sender_frame":
-            frames = [Frame.proof(sender), verify, body_frame, proof]
+            frames = [sender_proof, verify, body_frame, proof]
         case "between_proofs_and_default":
             frames = [
-                Frame.proof(sender),
+                sender_proof,
                 Frame.default(target=target),
                 proof,
                 verify,
@@ -329,21 +368,60 @@ def static_constraint_tx(
         case "approve_execution_flag":
             proof.flags = HexNumber(FrameFlag.APPROVE_EXECUTION)
         case "atomic_batch_flag":
-            proof.flags = HexNumber(FrameFlag.ATOMIC_BATCH)
+            # The sender's proof is followed by another proof frame, so
+            # no batch rule rejects the flag.
+            sender_proof.flags = HexNumber(FrameFlag.ATOMIC_BATCH)
         case "state_gas":
             proof.state_gas_limit = HexNumber(1)
-        case "value":
-            proof.value = HexNumber(1)
-        case "empty_data":
-            proof.data = Bytes(b"")
-        case "data_63_bytes":
-            proof.data = Bytes(proof.data[:63])
-        case "data_64_bytes":
-            # The proof is empty; the claim still reaches the verifier.
+        case "basic_frame_in_proof_mode":
+            # Without a claim the frame is a `BasicFrame`, whose proof the
+            # transaction still carries, so only its option is wrong.
+            proof = Frame(
+                mode=Spec.MODE_PROOF,
+                target=verifier,
+                gas_limit=proof.gas_limit,
+                state_gas_limit=0,
+            )
+            proofs = [signed_later, proof_bytes]
+        case "implicit_target_frame_in_proof_mode":
+            # Without a target the frame is an `ImplicitTargetFrame`.
+            proof = Frame(
+                mode=Spec.MODE_PROOF,
+                gas_limit=proof.gas_limit,
+                state_gas_limit=0,
+            )
+            proofs = [signed_later, proof_bytes]
+        case "proof_frame_in_default_mode":
+            # The frame keeps its claim, so it is a `ProofFrame`, and the
+            # transaction carries a proof for the `PROOF` frames alone.
+            proof.mode = HexNumber(Spec.MODE_DEFAULT)
+            proofs = [signed_later]
+        case "proof_frame_in_verify_mode":
+            # After the sender is approved, where a `VERIFY` frame whose
+            # verifier stops without approving is valid.
+            proof.mode = HexNumber(Spec.MODE_VERIFY)
+            frames = [sender_proof, verify, proof, body_frame]
+            proofs = [signed_later]
+        case "proof_frame_in_sender_mode":
+            # After the sender is approved, as a `SENDER` frame must be.
+            proof.mode = HexNumber(Spec.MODE_SENDER)
+            frames = [sender_proof, verify, proof, body_frame]
+            proofs = [signed_later]
+        case "proof_shorter_than_length":
+            proofs = [signed_later, proof_bytes[:-1]]
+        case "proof_longer_than_length":
+            proofs = [signed_later, proof_bytes + b"\x00"]
+        case "proof_missing":
+            proofs = [signed_later]
+        case "extra_proof":
+            proofs = [signed_later, proof_bytes, b""]
+        case "empty_proof":
+            # The claim still reaches the verifier.
+            proof = contract_proof(verifier)
             error = None
         case "zero_key":
-            proof = contract_proof(verifier)
-            proof.data = Bytes(bytes(32) + proof.data[32:])
+            assert proof.claim is not None
+            proof.claim = proof.claim.copy(key=Hash(0))
         case "reserved_flag":
             proof.flags = HexNumber(Spec.RESERVED_FLAG)
         case _:
@@ -353,10 +431,22 @@ def static_constraint_tx(
         "after_verify_frame",
         "after_sender_frame",
         "between_proofs_and_default",
+        "proof_frame_in_verify_mode",
+        "proof_frame_in_sender_mode",
     ):
-        frames = [Frame.proof(sender), proof, verify, body_frame]
+        frames = [sender_proof, proof, verify, body_frame]
 
-    tx = Transaction(sender=sender, frames=frames, error=error)
+    tx = Transaction(
+        sender=sender,
+        frames=frames,
+        error=error,
+        proofs=proofs,
+    )
+    if proofs is not None:
+        assert proofs[0] == signed_later
+        tx = tx.resolve_frames(fork)
+        signature = sender.sign_message(tx.signature_hash)
+        tx.proofs = [Bytes(proof) for proof in [signature, *proofs[1:]]]
     return sender, target, tx
 
 
@@ -371,7 +461,7 @@ def test_proof_frame_static_constraints(
     Check each static constraint on proof frames, with a valid
     counterpart where one exists.
     """
-    sender, target, tx = static_constraint_tx(pre, case)
+    sender, target, tx = static_constraint_tx(pre, fork, case)
     if tx.error is None:
         expect_outcome(state_test, pre, fork, sender, target, tx, True)
         return
@@ -397,8 +487,52 @@ def test_proof_frame_static_constraints_transaction(
     Assert the static constraints of `test_proof_frame_static_constraints`
     on the transaction itself rather than on a block containing it.
     """
-    _, _, tx = static_constraint_tx(pre, case)
+    _, _, tx = static_constraint_tx(pre, fork, case)
     transaction_test(pre=pre, tx=tx.resolve_frames(fork))
+
+
+@pytest.mark.parametrize(
+    "proofs",
+    [
+        pytest.param([], id="no_proof"),
+        pytest.param(
+            [b"\x5a"], id="one_proof", marks=pytest.mark.exception_test
+        ),
+        pytest.param(
+            [b""], id="one_empty_proof", marks=pytest.mark.exception_test
+        ),
+    ],
+)
+def test_proof_without_proof_frame(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    proofs: List[bytes],
+) -> None:
+    """
+    Reject a transaction that carries a proof but no proof frame: the
+    proofs are counted against the proof frames even when there is none.
+    """
+    # A contract sender approves through its code, so the transaction is
+    # valid without a proof frame and only the proof makes it invalid.
+    sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**18)
+    target = body_target(pre)
+    valid = not proofs
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[Frame.verify(code=APPROVE_ALL), body(target)],
+        proofs=[Bytes(proof) for proof in proofs],
+        error=None if valid else INVALID_FORMAT,
+    ).resolve_frames(fork)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=2 if valid else 1),
+            target: Account(storage={SLOT_EXECUTED: 1} if valid else {}),
+        },
+    )
 
 
 @pytest.mark.parametrize("proof_count", [2, 4])
@@ -426,9 +560,18 @@ def test_leading_proof_frames(
 # --- Protocol verifiers ----------------------------------------------------
 
 
+def with_claim_and_proof(frame: Frame, claim: bytes, proof: bytes) -> Frame:
+    """Return the proof frame `frame` proving `claim` with `proof`."""
+    assert frame.claim is not None
+    frame.claim = frame.claim.copy(key=claim[:32], msg=claim[32:])
+    frame.proof_bytes = Bytes(proof)
+    return frame
+
+
 def secp256k1_invalid_proof(signer: EOA, variant: str) -> Frame:
     """Return a secp256k1 proof of `DIGEST` varied as `variant` says."""
     frame = Frame.proof(signer, msg=DIGEST)
+    assert frame.proof_bytes is not None
     proof = bytes(frame.proof_bytes)
     claim = bytes(frame.proof_claim)
     match variant:
@@ -469,8 +612,7 @@ def secp256k1_invalid_proof(signer: EOA, variant: str) -> Frame:
             claim = claim[:32] + bytes(Hash(2))
         case _:
             raise ValueError(variant)
-    frame.data = Bytes(claim + proof)
-    return frame
+    return with_claim_and_proof(frame, claim, proof)
 
 
 P256_KEY_VARIANTS = (
@@ -530,8 +672,7 @@ def p256_invalid_proof(variant: str) -> Frame:
             raise ValueError(variant)
     if variant in P256_KEY_VARIANTS:
         claim = bytes(p256_key(proof)) + claim[32:]
-    frame.data = Bytes(claim + proof)
-    return frame
+    return with_claim_and_proof(frame, claim, proof)
 
 
 def leansphincs_invalid_proof(variant: str) -> Frame:
@@ -1029,6 +1170,27 @@ def test_protocol_verifier_cold_after_its_proof_frame(
     )
 
 
+def self_verifying_sender(pre: Alloc) -> Tuple[Address, Bytecode]:
+    """
+    Deploy a contract sender that proves the claim `(sender, 1, DIGEST)`
+    itself and approves once `HASCLAIM` finds it, and return it with the
+    code its proof frame runs.
+    """
+    verifier_path = (
+        Op.JUMPI(Op.ADD(Op.PC, 0), Op.CALLDATASIZE) + Op.JUMPDEST + Op.STOP
+    )
+    code = Conditional(
+        condition=Op.CALLDATASIZE,
+        if_true=Op.STOP,
+        if_false=Conditional(
+            condition=Op.HASCLAIM(Op.ADDRESS, Hash(1), DIGEST),
+            if_true=APPROVE_ALL,
+            if_false=Op.REVERT(0, 0),
+        ),
+    )
+    return pre.deploy_contract(code=code, balance=10**18), verifier_path
+
+
 @pytest.mark.parametrize(
     "gas_delta",
     [
@@ -1043,24 +1205,12 @@ def test_sender_as_verifier(
     gas_delta: int,
 ) -> None:
     """
-    Resolve a proof frame with an empty target to the sender, whose code
-    is then the verifier: it runs in the pure context, its entry access
-    is charged as cold although the sender is warm in every other frame,
-    and `HASCLAIM` finds the claim under the sender as its verifier.
+    Name the sender as a proof frame's verifier: its code runs in the
+    pure context, its entry access is charged as cold although the
+    sender is warm in every other frame, and `HASCLAIM` finds the claim
+    under the sender as its verifier.
     """
-    verifier_path = (
-        Op.JUMPI(Op.ADD(Op.PC, 0), Op.CALLDATASIZE) + Op.JUMPDEST + Op.STOP
-    )
-    code = Conditional(
-        condition=Op.CALLDATASIZE,
-        if_true=Op.STOP,
-        if_false=Conditional(
-            condition=Op.HASCLAIM(Op.ADDRESS, Hash(1), DIGEST),
-            if_true=APPROVE_ALL,
-            if_false=Op.REVERT(0, 0),
-        ),
-    )
-    sender = pre.deploy_contract(code=code, balance=10**18)
+    sender, verifier_path = self_verifying_sender(pre)
     target = body_target(pre)
     valid = gas_delta >= 0
     tx = Transaction(
@@ -1071,6 +1221,7 @@ def test_sender_as_verifier(
                 key=Hash(1),
                 msg=DIGEST,
                 proof=b"",
+                target=sender,
                 code=verifier_path,
                 gas_limit_delta=gas_delta,
             ),
@@ -1095,12 +1246,44 @@ def test_sender_as_verifier(
     )
 
 
+@pytest.mark.exception_test
+def test_sender_as_verifier_with_approve_execution(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    Reject a proof frame that sets `APPROVE_EXECUTION`, even though it
+    targets the sender, as an approving frame must.
+    """
+    sender, verifier_path = self_verifying_sender(pre)
+    target = body_target(pre)
+    proof = Frame.proof(
+        key=Hash(1),
+        msg=DIGEST,
+        proof=b"",
+        target=sender,
+        code=verifier_path,
+    )
+    proof.flags = HexNumber(FrameFlag.APPROVE_EXECUTION)
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[proof, Frame.verify(pin_gas=False), body(target)],
+        error=INVALID_FORMAT,
+    ).resolve_frames(fork, pin_total_gas=False)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce=1), target: Account(storage={})},
+    )
+
+
 @pytest.mark.parametrize(
     "verifier_kind",
     [
         pytest.param("empty_account", id="empty_account"),
         pytest.param("nonexistent", id="nonexistent"),
-        pytest.param("sender_default", id="sender_resolved"),
         pytest.param("delegated", id="delegated_to_accepting"),
         pytest.param("delegated_to_identity", id="delegated_to_identity"),
     ],
@@ -1126,10 +1309,6 @@ def test_contract_verifier_without_code(
             proof = contract_proof(pre.fund_eoa(amount=1))
         case "nonexistent":
             proof = contract_proof(Address(0xDEAD0001))
-        case "sender_default":
-            # An empty target resolves to the sender, an EOA.
-            proof = contract_proof(sender)
-            proof.target = None
         case "delegated":
             proof = contract_proof(
                 pre.fund_eoa(delegation=accepting_verifier(pre))
@@ -1444,7 +1623,7 @@ def pure_context_verifier_code(op: Opcode) -> Bytecode:
     if op in PURE_CONTEXT_ADMITTED_OP_CODE:
         return PURE_CONTEXT_ADMITTED_OP_CODE[op]
     # Read the `VERIFY` frame of `proving_tx`, frame 2, whose data other
-    # frames may read: a proof frame's data halts every reader.
+    # frames may read: reading a proof frame halts every reader.
     if op == Op.FRAMEDATALOAD:
         return Op.POP(Op.FRAMEDATALOAD(offset=0, frame_index=2)) + Op.STOP
     if op == Op.FRAMEDATACOPY:
@@ -1690,9 +1869,9 @@ def test_sig_hash_elides_proofs(
         )
 
     tx = build(proof_bytes).resolve_frames(fork)
-    other = build(bytes(b ^ 0x5A for b in proof_bytes))
-    sig_hash = tx.rlp_signing_bytes().keccak256()
-    other_sig_hash = other.rlp_signing_bytes().keccak256()
+    other = build(bytes(b ^ 0x5A for b in proof_bytes)).resolve_frames(fork)
+    sig_hash = tx.signature_hash
+    other_sig_hash = other.signature_hash
     assert sig_hash == other_sig_hash
 
     state_test(
@@ -1742,9 +1921,7 @@ def test_sig_hash_covers_proof_claims(
     state_test(
         pre=pre,
         tx=tx,
-        post={
-            recorder: Account(storage={0: tx.rlp_signing_bytes().keccak256()})
-        },
+        post={recorder: Account(storage={0: tx.signature_hash})},
     )
 
 
@@ -1832,8 +2009,9 @@ def test_default_code_claim(
                 accepting_verifier(pre),
                 msg=None,
             )
-            proof.data = Bytes(
-                bytes(sender).rjust(32, b"\x00") + proof.data[32:]
+            assert proof.claim is not None
+            proof.claim = proof.claim.copy(
+                key=Hash(bytes(sender), left_padding=True)
             )
             proofs = [proof]
         case _:
@@ -2077,8 +2255,8 @@ def test_frameparam_of_proof_frames(
 ) -> None:
     """
     Read a proof frame's fields with `FRAMEPARAM`, for a contract
-    verifier and a protocol verifier: its full data length, its mode and
-    flags, its success, and its full budget as gas used.
+    verifier and a protocol verifier: its full data length, its mode,
+    flags and value, its success, and its full budget as gas used.
     """
     sender = pre.fund_eoa()
     verifier = accepting_verifier(pre)
@@ -2087,9 +2265,8 @@ def test_frameparam_of_proof_frames(
         Spec.FRAMEPARAM_RESOLVED_TARGET: verifier,
         Spec.FRAMEPARAM_EXECUTION_GAS_LIMIT: 50_000,
         Spec.FRAMEPARAM_MODE: int(Spec.MODE_PROOF),
-        # A proof frame sets no flags, so the slot is pre-set to a
-        # sentinel that only the read clears.
         Spec.FRAMEPARAM_FLAGS: 0,
+        Spec.FRAMEPARAM_VALUE: 0,
         Spec.FRAMEPARAM_DATA_LENGTH: 74,
         Spec.FRAMEPARAM_STATUS: int(Spec.STATUS_SUCCESS),
         Spec.FRAMEPARAM_STATE_GAS_LIMIT: 0,
@@ -2114,8 +2291,11 @@ def test_frameparam_of_proof_frames(
         code += Op.SSTORE(param, Op.FRAMEPARAM(1, param))
     for param in sender_proof_params:
         code += Op.SSTORE(sender_proof_slots + param, Op.FRAMEPARAM(0, param))
+    # A slot that should read zero is pre-set to a sentinel only the read
+    # clears.
     recorder = pre.deploy_contract(
-        code=code + Op.STOP, storage={Spec.FRAMEPARAM_FLAGS: 0xFF}
+        code=code + Op.STOP,
+        storage={param: 0xFF for param, value in params.items() if value == 0},
     )
     tx = Transaction(
         sender=sender,
@@ -2166,8 +2346,8 @@ def test_verify_frame_cannot_read_proof(
     read: str,
 ) -> None:
     """
-    Halt a `VERIFY` frame reading a proof frame's data, even with a
-    zero-length copy, invalidating the transaction: only its verifier
+    Halt a `VERIFY` frame reading a proof frame, which has no data, even
+    with a zero-length copy, invalidating the transaction: only its verifier
     receives the proof. The account approves when a read returns the
     encoded data, so a read that does not halt validates the transaction.
     """
@@ -2302,8 +2482,8 @@ def test_non_verify_frame_cannot_read_proof(
     opcode: str,
 ) -> None:
     """
-    Halt a non-`VERIFY` frame reading a proof frame's data, even with a
-    zero-length copy; the frame fails alone, forfeiting its budget.
+    Halt a non-`VERIFY` frame reading a proof frame, which has no data,
+    even with a zero-length copy; the frame fails alone, forfeiting its budget.
     """
     sender = pre.fund_eoa()
     match opcode:
@@ -2350,7 +2530,8 @@ def test_non_verify_frame_cannot_read_proof_in_nested_call(
 ) -> None:
     """
     Halt a contract that a non-`VERIFY` frame calls when it reads a
-    proof frame's data: the call fails alone and the frame carries on.
+    proof frame, which has no data: the call fails alone and the frame
+    carries on.
     """
     sender = pre.fund_eoa()
     reader = pre.deploy_contract(

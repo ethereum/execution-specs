@@ -20,6 +20,7 @@ from execution_testing.base_types import (
     SignableRLPSerializable,
     ZeroPaddedHexNumber,
 )
+from execution_testing.test_types import frame_ssz
 from execution_testing.test_types.account_types import Address
 from execution_testing.test_types.receipt_types import (
     ReceiptDelegation,
@@ -112,6 +113,8 @@ class FixtureFrame(FrameGeneric[ZeroPaddedHexNumber]):
     # model_dump(), which may include extra fields.
     model_config = CamelModel.model_config | {"extra": "ignore"}
 
+    proof_length: ZeroPaddedHexNumber | None = None
+
 
 class FixtureTransactionLog(CamelModel, RLPSerializable):
     """Fixture variant of the TransactionLog type."""
@@ -128,6 +131,15 @@ class FixtureTransactionLog(CamelModel, RLPSerializable):
         "data",
     ]
 
+    def to_ssz(self) -> frame_ssz.Log:
+        """Return the log as the SSZ `Log` of a frame receipt."""
+        assert self.address is not None
+        return frame_ssz.Log(
+            address=bytes(self.address),
+            topics=[bytes(topic) for topic in self.topics or []],
+            data=bytes(self.data or b""),
+        )
+
 
 class FixtureReceiptDelegation(ReceiptDelegation):
     """Fixture variant of the ReceiptDelegation type."""
@@ -135,12 +147,12 @@ class FixtureReceiptDelegation(ReceiptDelegation):
     nonce: ZeroPaddedHexNumber
 
 
-class FixtureFrameReceipt(CamelModel, RLPSerializable):
+class FixtureFrameReceipt(CamelModel):
     """
     Fixture variant of the EIP-8141 FrameReceipt type.
 
-    The consensus encoding nests the frame's gas usage as the pair
-    `gas_used = [execution, state]`; here the two dimensions are the
+    The consensus encoding nests the frame's gas usage as
+    `gas_used = {execution, state}`; here the two dimensions are the
     flat `gas_used` and `state_gas_used` fields.
     """
 
@@ -150,20 +162,6 @@ class FixtureFrameReceipt(CamelModel, RLPSerializable):
     gas_used: ZeroPaddedHexNumber
     state_gas_used: ZeroPaddedHexNumber
     logs: List[FixtureTransactionLog]
-
-    rlp_fields: ClassVar[List[str]] = [
-        "status",
-        "gas_used_pair",
-        "logs",
-    ]
-
-    @property
-    def gas_used_pair(self) -> List[ZeroPaddedHexNumber]:
-        """
-        Return the receipt's nested `gas_used = [execution, state]`
-        RLP list.
-        """
-        return [self.gas_used, self.state_gas_used]
 
 
 class FixtureTransactionReceipt(CamelModel, RLPSerializable):
@@ -189,15 +187,6 @@ class FixtureTransactionReceipt(CamelModel, RLPSerializable):
     ]
     rlp_exclude_none: ClassVar[bool] = True
 
-    def get_rlp_fields(self) -> List[str]:
-        """
-        Return the RLP field list, using the EIP-8141 frame receipt
-        payload for frame transactions.
-        """
-        if self.payer is not None:
-            return ["cumulative_gas_used", "payer", "frame_receipts"]
-        return self.rlp_fields
-
     @model_validator(mode="before")
     @classmethod
     def _drop_computed_fields(cls, data: Any) -> Any:
@@ -211,6 +200,49 @@ class FixtureTransactionReceipt(CamelModel, RLPSerializable):
     def rlp_field(self) -> Bytes:
         """Return the RLP."""
         return self.rlp()
+
+    def to_ssz(self) -> frame_ssz.Receipt:
+        """Return an EIP-8141 frame transaction receipt as its SSZ type."""
+        assert self.payer is not None and self.frame_receipts is not None
+        return frame_ssz.Receipt(
+            selector=0x01,
+            data=frame_ssz.FrameTransactionReceipt(
+                cumulative_gas_used=int(self.cumulative_gas_used),
+                payer=bytes(self.payer),
+                frame_receipts=[
+                    frame_ssz.FrameReceipt(
+                        selector=0x01,
+                        data=frame_ssz.BasicFrameReceipt(
+                            status=int(frame.status),
+                            gas_used=frame_ssz.FrameGasAmounts(
+                                execution=int(frame.gas_used),
+                                state=int(frame.state_gas_used),
+                            ),
+                            logs=[log.to_ssz() for log in frame.logs],
+                        ),
+                    )
+                    for frame in self.frame_receipts
+                ],
+            ),
+        )
+
+    def rlp(self) -> Bytes:
+        """
+        Return the serialized receipt. An EIP-8141 frame transaction's
+        receipt is its type followed by its SSZ encoding.
+        """
+        if self.payer is None:
+            return super().rlp()
+        return Bytes(self.get_rlp_prefix() + self.to_ssz().encode_bytes())
+
+    def trie_value(self) -> Bytes:
+        """
+        Return the receipt's value in the receipts trie: its encoding, or
+        for an EIP-8141 frame transaction its type and its root.
+        """
+        if self.payer is None:
+            return self.rlp()
+        return Bytes(self.get_rlp_prefix() + self.to_ssz().hash_tree_root())
 
     def get_rlp_prefix(self) -> bytes:
         """

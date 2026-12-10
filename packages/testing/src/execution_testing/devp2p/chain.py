@@ -26,6 +26,7 @@ from execution_testing.fixtures.blockchain import (
     FixtureNewPayloadRequest,
 )
 from execution_testing.forks import Requests
+from execution_testing.test_types import frame_ssz
 from execution_testing.test_types.block_types import Withdrawal
 
 from .protocol import encode_list, encode_transactions
@@ -39,11 +40,24 @@ class ChainReconstructionError(Exception):
     """Raised when a payload cannot be turned back into a valid block."""
 
 
+def _transaction_trie_value(transaction: Bytes) -> bytes:
+    """
+    Return a raw transaction's value in the transactions trie: its bytes,
+    or for an EIP-8141 frame transaction its type and its root.
+    """
+    if transaction[:1] == bytes([frame_ssz.FRAME_TX_TYPE]):
+        decoded = frame_ssz.Transaction.decode_bytes(bytes(transaction[1:]))
+        return bytes(transaction[:1]) + bytes(decoded.hash_tree_root())
+    return transaction
+
+
 def _transactions_root(transactions: Sequence[Bytes]) -> bytes:
     """Return the transactions trie root over raw transaction bytes."""
     trie = HexaryTrie(db={})
     for index, transaction in enumerate(transactions):
-        trie.set(eth_rlp.encode(Uint(index)), transaction)
+        trie.set(
+            eth_rlp.encode(Uint(index)), _transaction_trie_value(transaction)
+        )
     return trie.root_hash
 
 

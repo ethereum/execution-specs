@@ -588,7 +588,7 @@ def credit_frame_state_gas_refund(
         # A refund only ever undoes a charge, so the pool never
         # exceeds the frame's declared budget.
         frame = frame_context.tx.frames[int(owner)]
-        assert frame_context.state_gas_left <= Uint(frame.gas_limits.state)
+        assert frame_context.state_gas_left <= Uint(frame.limits.state)
     else:
         receipt = frame_context.frame_receipts[int(owner)]
         frame_context.frame_receipts[int(owner)] = replace(

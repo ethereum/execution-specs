@@ -72,7 +72,7 @@ def test_proof_frame() -> None:
     key = LeanSphincsKey(SEED)
     frame = Frame.proof(key)
     assert frame.target == LEANSPHINCS_VERIFIER
-    assert frame.data[:32] == bytes(key)
+    assert frame.claim is not None and frame.claim.key == bytes(key)
     assert frame.signed_by is key
 
 

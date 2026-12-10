@@ -63,6 +63,7 @@ class FixtureTransaction(TransactionFixtureConverter):
     frames: List[FixtureFrame] | None = None
     max_fee_per_blob_gas: ZeroPaddedHexNumber | None = None
     blob_versioned_hashes: Sequence[Hash] | None = None
+    proofs: List[Bytes] | None = None
     sender: Address | None = None
     secret_key: Hash | None = None
 

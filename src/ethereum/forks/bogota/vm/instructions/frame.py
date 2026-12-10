@@ -20,6 +20,8 @@ from ...transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
     FrameFlag,
     FrameMode,
+    ProofFrame,
+    frame_value,
     proves_claim,
     resolve_frame_target,
 )
@@ -191,8 +193,8 @@ def readable_frame_data(
     if frame_index >= U256(len(tx.frames)):
         raise InvalidParameter("frame index out of bounds")
     frame = tx.frames[int(frame_index)]
-    if frame.mode == FrameMode.PROOF:
-        raise InvalidParameter("proof frame data is not readable")
+    if isinstance(frame, ProofFrame):
+        raise InvalidParameter("a proof frame has no data")
     return frame.data
 
 
@@ -287,13 +289,17 @@ def frameparam(evm: Evm) -> None:
     if param == FrameParameter.RESOLVED_TARGET:
         value = U256.from_be_bytes(resolve_frame_target(tx, frame))
     elif param == FrameParameter.EXECUTION_GAS_LIMIT:
-        value = U256(frame.gas_limits.execution)
+        value = U256(frame.limits.execution)
     elif param == FrameParameter.MODE:
         value = U256(frame.mode)
     elif param == FrameParameter.FLAGS:
         value = U256(frame.flags)
     elif param == FrameParameter.DATA_LENGTH:
-        value = U256(len(frame.data))
+        # A proof frame's length is that of its input, `key || msg || proof`.
+        if isinstance(frame, ProofFrame):
+            value = U256(64) + U256(frame.proof_length)
+        else:
+            value = U256(len(frame.data))
     elif param == FrameParameter.STATUS:
         if frame_index >= U256(frame_context.current_frame_index):
             raise InvalidParameter(
@@ -309,9 +315,9 @@ def frameparam(evm: Evm) -> None:
         else:
             value = U256(0)
     elif param == FrameParameter.VALUE:
-        value = frame.value
+        value = frame_value(frame)
     elif param == FrameParameter.STATE_GAS_LIMIT:
-        value = U256(frame.gas_limits.state)
+        value = U256(frame.limits.state)
     elif param == FrameParameter.EXECUTION_GAS_USED:
         if frame_index >= U256(frame_context.current_frame_index):
             raise InvalidParameter(
