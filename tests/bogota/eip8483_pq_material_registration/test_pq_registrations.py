@@ -33,6 +33,7 @@ from execution_testing import (
 )
 
 from .helpers import (
+    PQ_REQUEST_CLASSES,
     PQRequestClass,
     RelayCall,
     deploy_relay,
@@ -164,58 +165,299 @@ def test_registrations(
 
 
 @with_both_registrations
+@pytest.mark.parametrize(
+    "case",
+    [
+        "bls_key_of_another_request",
+        "xmss_key_of_another_request",
+        "proof_of_another_request",
+        "bit_in_bls_key",
+        "bit_in_key_root",
+        "bit_in_key_parameter",
+        "bit_in_proof_leaf",
+        "bit_in_proof_randomizer",
+        "bit_in_first_chain_value",
+        "bit_in_first_sibling",
+        "bit_in_last_proof_byte",
+        pytest.param(
+            "request_of_other_contract",
+            marks=EIPChecklist.SystemContract.Test.Inputs.Invalid.Checks(),
+        ),
+    ],
+)
 @EIPChecklist.SystemContract.Test.Inputs.Invalid(exact=True)
 @EIPChecklist.SystemContract.Test.Inputs.Invalid.Crypto()
 @EIPChecklist.SystemContract.Test.Inputs.Invalid.Corrupted()
-def test_invalid_proof_rejected(
+def test_invalid_request_rejected(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: type[FeeSystemContractRequest],
+    request_class: PQRequestClass,
+    case: str,
 ) -> None:
     """
-    A registration whose proof doesn't verify reverts and writes nothing:
-    the same relay's registration with the valid proof is then stored as the
-    queue's first item.
+    A registration that one check of the predeploy rejects reverts with no
+    data and leaves no storage, log or fee behind; the same relay's valid
+    registration is then stored as the queue's first item.
     """
     predeploy = request_class.system_contract_address
     fee = request_class.get_fee(0)
     accepted = request_class.from_index(0).copy(fee=fee)
-    # Flip one bit of the proof's last path node so the verifier runs in full
-    # and only then misses the root.
-    rejected = accepted.copy(
-        calldata_modifier=lambda data: data[:-1] + bytes([data[-1] ^ 1])
-    )
-    size = len(accepted.calldata)
-    relay_storage = Storage()
-    relay_code = (
-        Op.CALLDATACOPY(0, 0, size)
-        + Op.SSTORE(
-            relay_storage.store_next(0, "rejected_success"),
-            Op.CALL(Op.GAS, predeploy, fee, 0, size, 0, 0),
+    data = accepted.calldata
+    other = request_class.from_index(1).calldata
+    # BLS key, then leanXMSS key (an 18-byte root and an 18-byte parameter),
+    # then for validators the unsigned bytes, then the proof.
+    key_root, key_parameter = 48, 48 + 18
+    proof = len(data) - len(accepted.signature)
+
+    def flip(index: int) -> bytes:
+        return data[:index] + bytes([data[index] ^ 1]) + data[index + 1 :]
+
+    if case == "bls_key_of_another_request":
+        rejected = other[:48] + data[48:]
+    elif case == "xmss_key_of_another_request":
+        rejected = data[:48] + other[48:84] + data[84:]
+    elif case == "proof_of_another_request":
+        rejected = data[:proof] + other[proof:]
+    elif case == "bit_in_bls_key":
+        rejected = flip(0)
+    elif case == "bit_in_key_root":
+        rejected = flip(key_root)
+    elif case == "bit_in_key_parameter":
+        rejected = flip(key_parameter)
+    elif case == "bit_in_proof_leaf":
+        # The leaf index comes first, so this signs at leaf 1, not 0.
+        rejected = flip(proof + 3)
+    elif case == "bit_in_proof_randomizer":
+        rejected = flip(proof + 4)
+    elif case == "bit_in_first_chain_value":
+        rejected = flip(proof + 22)
+    elif case == "bit_in_first_sibling":
+        rejected = flip(proof + 1318)
+    elif case == "bit_in_last_proof_byte":
+        # The verifier runs in full and only then misses the root.
+        rejected = flip(len(data) - 1)
+    elif case == "request_of_other_contract":
+        (other_class,) = (
+            cls for cls in PQ_REQUEST_CLASSES if cls is not request_class
         )
-        + Op.CALLDATACOPY(0, size, size)
-        + Op.SSTORE(
-            relay_storage.store_next(1, "accepted_success"),
-            Op.CALL(Op.GAS, predeploy, fee, 0, size, 0, 0),
-        )
+        rejected = other_class.from_index(0).calldata
+    else:
+        raise ValueError(f"unknown case {case}")
+    assert rejected != data
+    address, made = deploy_relay(
+        pre,
+        predeploy,
+        RelayCall(rejected, fee, success=False),
+        RelayCall(accepted.calldata, fee, success=True),
     )
-    relay = pre.deploy_contract(
-        relay_code, balance=2 * fee, storage=relay_storage.canary()
-    )
-    data = rejected.calldata + accepted.calldata
-    record = accepted.with_source_address(relay)
+    record = accepted.with_source_address(address)
 
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
-                txs=[Transaction(sender=pre.fund_eoa(), to=relay, data=data)],
+                txs=[
+                    Transaction(
+                        sender=pre.fund_eoa(),
+                        to=address,
+                        data=made.calldata,
+                        expected_receipt=TransactionReceipt(
+                            logs=registration_logs(predeploy, record)
+                        ),
+                    )
+                ],
                 header_verify=Header(requests_hash=Requests(record)),
             )
         ],
         post={
-            relay: Account(storage=relay_storage, balance=fee),
+            address: Account(storage=made.storage, balance=made.kept),
             predeploy: Account(balance=fee, storage=record_storage(record, 0)),
+        },
+    )
+
+
+TOO_SHORT = EIPChecklist.SystemContract.Test.InputLengths.Static.TooShort()
+TOO_LONG = EIPChecklist.SystemContract.Test.InputLengths.Static.TooLong()
+
+
+@with_both_registrations
+@pytest.mark.parametrize(
+    "case",
+    [
+        *(
+            pytest.param(case, marks=TOO_SHORT)
+            for case in (
+                "one_byte",
+                "two_bytes",
+                "31_bytes",
+                "32_bytes",
+                "33_bytes",
+                "64_bytes",
+                "input_without_proof",
+                "proof_without_input",
+                "32_bytes_short",
+                "one_byte_short",
+            )
+        ),
+        *(
+            pytest.param(case, marks=TOO_LONG)
+            for case in (
+                "one_byte_long",
+                "32_bytes_long",
+                "64_bytes_long",
+                "256_bytes_long",
+                "65536_bytes_long",
+                "selector_prefix",
+                "two_requests",
+            )
+        ),
+    ],
+)
+def test_wrong_size_rejected(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: PQRequestClass,
+    case: str,
+) -> None:
+    """
+    A call whose calldata is neither empty nor exactly a request reverts
+    with no data, with or without the fee attached, and leaves no storage,
+    log or fee behind; the same relay's valid registration is then queued.
+    """
+    predeploy = request_class.system_contract_address
+    fee = request_class.get_fee(0)
+    accepted = request_class.from_index(0).copy(fee=fee)
+    data = accepted.calldata
+    proof = len(data) - len(accepted.signature)
+    if case == "one_byte":
+        rejected = data[:1]
+    elif case == "two_bytes":
+        rejected = data[:2]
+    elif case == "31_bytes":
+        rejected = data[:31]
+    elif case == "32_bytes":
+        rejected = data[:32]
+    elif case == "33_bytes":
+        rejected = data[:33]
+    elif case == "64_bytes":
+        rejected = data[:64]
+    elif case == "input_without_proof":
+        rejected = data[:proof]
+    elif case == "proof_without_input":
+        rejected = data[proof:]
+    elif case == "32_bytes_short":
+        rejected = data[:-32]
+    elif case == "one_byte_short":
+        rejected = data[:-1]
+    elif case == "one_byte_long":
+        rejected = data + bytes(1)
+    elif case == "32_bytes_long":
+        rejected = data + bytes(32)
+    elif case == "64_bytes_long":
+        rejected = data + bytes(64)
+    elif case == "256_bytes_long":
+        # Equal to the right size in its low byte.
+        rejected = data + bytes(256)
+    elif case == "65536_bytes_long":
+        # Equal to the right size in its low two bytes.
+        rejected = data + bytes(65536)
+    elif case == "selector_prefix":
+        rejected = bytes.fromhex("deadbeef") + data
+    elif case == "two_requests":
+        rejected = data + data
+    else:
+        raise ValueError(f"unknown case {case}")
+    assert len(rejected) not in (0, len(data))
+    address, made = deploy_relay(
+        pre,
+        predeploy,
+        RelayCall(rejected, fee, success=False),
+        RelayCall(rejected, 0, success=False),
+        RelayCall(accepted.calldata, fee, success=True),
+    )
+    record = accepted.with_source_address(address)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=pre.fund_eoa(),
+                        to=address,
+                        data=made.calldata,
+                        expected_receipt=TransactionReceipt(
+                            logs=registration_logs(predeploy, record)
+                        ),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests(record)),
+            )
+        ],
+        post={
+            address: Account(storage=made.storage, balance=made.kept),
+            predeploy: Account(balance=fee, storage=record_storage(record, 0)),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "unsigned",
+    [
+        pytest.param(
+            bytes(36),
+            id="all_zeros",
+            marks=EIPChecklist.SystemContract.Test.Inputs.AllZeros(),
+        ),
+        pytest.param(
+            b"\xff" * 36,
+            id="all_ones",
+            marks=EIPChecklist.SystemContract.Test.Inputs.MaxValues(),
+        ),
+        pytest.param(b"\x80" + bytes(35), id="first_bit"),
+        pytest.param(bytes(35) + b"\x01", id="last_bit"),
+    ],
+)
+def test_unsigned_validator_pq_data(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    unsigned: bytes,
+) -> None:
+    """
+    The proof of possession doesn't sign the last 36 bytes of a validator's
+    `pq_data`, so any value there registers, and the record carries the
+    bytes as sent.
+    """
+    request_class = ValidatorPQRegistrationRequest
+    predeploy = request_class.system_contract_address
+    fee = request_class.get_fee(0)
+    signed = request_class.from_index(0)
+    request = signed.copy(
+        pq_data=bytes(signed.pq_data)[:36] + unsigned, fee=fee
+    )
+    sender = pre.fund_eoa()
+    record = request.with_source_address(sender)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=sender,
+                        to=predeploy,
+                        value=fee,
+                        data=request.calldata,
+                        expected_receipt=TransactionReceipt(
+                            logs=registration_logs(predeploy, record)
+                        ),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests(record)),
+            )
+        ],
+        post={
+            predeploy: Account(balance=fee, storage=record_storage(record, 0))
         },
     )
 
