@@ -16,18 +16,18 @@ See `contracts/README.md`.
 https://eips.ethereum.org/EIPS/eip-8483
 """
 
-import json
-import pkgutil
-from typing import ClassVar, List, Literal, Mapping, Self, Tuple, Type
+from typing import ClassVar, List, Literal, Mapping, Self, Type
 
 from execution_testing.base_types import (
     Address,
     BLSPublicKey,
+    CamelModel,
     FixedSizeBytes,
+    HexNumber,
 )
 
 from ....base_fork import BaseFork, SystemCallPhase
-from ....bytecode import load_contract_bytecode
+from ....bytecode import load_contract_bytecode, load_contract_resource
 from ....requests import FeeSystemContractRequest, SystemContractRequest
 
 # The EIP doesn't set the addresses yet. These are provisional: the addresses
@@ -76,27 +76,29 @@ class LeanXmssSignature(FixedSizeBytes[1894]):  # type: ignore
     pass
 
 
-_Proof = Tuple[BLSPublicKey, LeanXmssPublicKey, LeanXmssSignature]
+class LeanXmssProofOfPossession(CamelModel):
+    """
+    A leanXMSS proof of possession: a signature by `xmss_pubkey` that binds
+    it to `bls_pubkey` on one chain.
+    """
+
+    bls_pubkey: BLSPublicKey
+    xmss_pubkey: LeanXmssPublicKey
+    signature: LeanXmssSignature
 
 
-def _load_proofs(filename: str) -> Tuple[_Proof, ...]:
-    """Load chain-1 proofs of possession from a file next to the contracts."""
-    data = pkgutil.get_data(__name__, f"contracts/{filename}")
-    if data is None:
-        raise FileNotFoundError(f"Unable to read `contracts/{filename}`")
-    vectors = json.loads(data)
-    assert int(vectors["chainId"], 16) == 1, "proofs must be for chain 1"
-    return tuple(
-        (
-            BLSPublicKey(entry["blsPubkey"]),
-            LeanXmssPublicKey(entry["xmssPubkey"]),
-            LeanXmssSignature(entry["signature"]),
-        )
-        for entry in vectors["proofs"]
-    )
+class LeanXmssProofVectors(CamelModel):
+    """Proofs of possession signed for one chain, as the generator writes."""
+
+    chain_id: HexNumber
+    proofs: List[LeanXmssProofOfPossession]
 
 
-_PROOFS = _load_proofs("leanxmss_pop_chain_1.json")
+_VECTORS = LeanXmssProofVectors.model_validate_json(
+    load_contract_resource(__name__, "leanxmss_pop_chain_1.json")
+)
+assert _VECTORS.chain_id == 1, "proofs must be for chain 1"
+_PROOFS = _VECTORS.proofs
 
 
 class ValidatorPQRegistrationRequest(FeeSystemContractRequest):
@@ -167,11 +169,11 @@ class ValidatorPQRegistrationRequest(FeeSystemContractRequest):
         isn't zero, which the tests that need a value in every storage slot
         of a record rely on.
         """
-        bls_pubkey, xmss_pubkey, signature = _PROOFS[index % len(_PROOFS)]
+        proof = _PROOFS[index % len(_PROOFS)]
         return cls(
-            validator_pubkey=bls_pubkey,
-            pq_data=bytes(xmss_pubkey) + index.to_bytes(36, "big"),
-            signature=signature,
+            validator_pubkey=proof.bls_pubkey,
+            pq_data=bytes(proof.xmss_pubkey) + index.to_bytes(36, "big"),
+            signature=proof.signature,
         )
 
 
@@ -239,11 +241,11 @@ class BuilderPQRegistrationRequest(FeeSystemContractRequest):
         Build a registration from a sequential index. All of `pq_data` is
         signed, so indices that share a proof give the same request.
         """
-        bls_pubkey, xmss_pubkey, signature = _PROOFS[index % len(_PROOFS)]
+        proof = _PROOFS[index % len(_PROOFS)]
         return cls(
-            builder_pubkey=bls_pubkey,
-            pq_data=xmss_pubkey,
-            signature=signature,
+            builder_pubkey=proof.bls_pubkey,
+            pq_data=proof.xmss_pubkey,
+            signature=proof.signature,
         )
 
 
