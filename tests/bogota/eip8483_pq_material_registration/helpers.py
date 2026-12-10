@@ -1,0 +1,219 @@
+"""Helpers shared by the EIP-8483 tests."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from execution_testing import (
+    Address,
+    Alloc,
+    BuilderPQRegistrationRequest,
+    Bytecode,
+    FeeSystemContractRequest,
+    Op,
+    Storage,
+    TransactionLog,
+    ValidatorPQRegistrationRequest,
+)
+
+from ...amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
+
+PQRequestClass = (
+    type[ValidatorPQRegistrationRequest] | type[BuilderPQRegistrationRequest]
+)
+"""Either request class, both of which build requests from a proof."""
+
+PQ_REQUEST_CLASSES: tuple[PQRequestClass, ...] = (
+    ValidatorPQRegistrationRequest,
+    BuilderPQRegistrationRequest,
+)
+"""The request classes of the two registration predeploys."""
+
+with_both_registrations = pytest.mark.with_all_system_contract_request_types(
+    selector=lambda request_class: request_class in PQ_REQUEST_CLASSES
+)
+"""Parametrize a test with the validator and the builder request classes."""
+
+FACTORY_DEPLOYMENT_NAMES: dict[PQRequestClass, str] = {
+    ValidatorPQRegistrationRequest: "validator_pq_registration",
+    BuilderPQRegistrationRequest: "builder_pq_registration",
+}
+"""The prefix of each predeploy's `*_factory_deploy.json` file."""
+
+
+def factory_deployment_path(request_class: PQRequestClass) -> Path:
+    """
+    Return the file with the EIP-7997 factory deployment of
+    `request_class`'s predeploy, which has the init code of sys-asm.
+    """
+    name = FACTORY_DEPLOYMENT_NAMES[request_class]
+    return Path(__file__).parent / f"{name}_factory_deploy.json"
+
+
+def record_storage(
+    record: FeeSystemContractRequest, queue_index: int
+) -> dict[int, int]:
+    """
+    Return the slots the predeploy writes for `record` at `queue_index`.
+
+    Slot 0 holds the 20-byte `source_address` right-aligned (as `CALLER`
+    leaves it); the remaining slots pack `pubkey ++ pq_data` into 32-byte
+    words, right-padded with zeros in the final slot (120 B -> 4 slots with 8
+    trailing zero bytes for validators, 84 B -> 3 slots with 12 trailing zero
+    bytes for builders). The signature that follows them in calldata is never
+    stored.
+    """
+    serialized = bytes(record)
+    source, data = serialized[:20], serialized[20:]
+    # Right-pad the final slot with zeros (`ljust` does not truncate,
+    # so assert the payload fits in the remaining slots).
+    data_width = 32 * (record.slots_per_request - 1)
+    words = data.ljust(data_width, b"\0")
+    assert len(words) == data_width
+    values = [int.from_bytes(source, "big")] + [
+        int.from_bytes(words[i : i + 32], "big")
+        for i in range(0, len(words), 32)
+    ]
+    return dict(zip(record.record_slots(queue_index, 1), values, strict=True))
+
+
+def seeded_records(
+    request_class: type[FeeSystemContractRequest], count: int
+) -> list[FeeSystemContractRequest]:
+    """
+    Return `count` records to put in a predeploy's pre-state, none of them
+    from a source that registers in the tests. Each has a source of its own,
+    so they all differ, even the builder ones that share a proof.
+    """
+    return [
+        request_class.from_index(index).with_source_address(
+            Address(0x5EED0000 + index)
+        )
+        for index in range(count)
+    ]
+
+
+def queue_storage(
+    records: Sequence[FeeSystemContractRequest], *, head: int = 0
+) -> dict[int, int]:
+    """
+    Return the storage of a queue whose items from `head` on are `records`,
+    leaving out the slots that hold zero.
+    """
+    request_class = type(records[0])
+    storage = {
+        request_class.queue_head_slot: head,
+        request_class.queue_tail_slot: head + len(records),
+    }
+    for index, record in enumerate(records, start=head):
+        storage |= record_storage(record, index)
+    return {slot: value for slot, value in storage.items() if value != 0}
+
+
+def registration_logs(
+    predeploy: Address, *records: FeeSystemContractRequest
+) -> list[TransactionLog]:
+    """
+    Return the logs of queuing `records`, each sent by its `source_address`
+    with its fee: the fee's transfer (EIP-7708), then the anonymous log of
+    the record, which leaves the proof out.
+    """
+    logs: list[TransactionLog] = []
+    for record in records:
+        if record.value:
+            logs.append(
+                transfer_log(record.source_address, predeploy, record.value)
+            )
+        logs.append(
+            TransactionLog(address=predeploy, topics=[], data=bytes(record))
+        )
+    return logs
+
+
+@dataclass(frozen=True)
+class RelayCall:
+    """
+    A call that a relay makes to a predeploy, and how it has to end.
+
+    A call with `fee` set is a fee query: it must return that fee. Any other
+    call must return no data, whether it succeeds or reverts.
+    """
+
+    data: bytes
+    value: int
+    success: bool
+    fee: int | None = None
+    gas: int | None = None
+
+
+@dataclass(frozen=True)
+class Relay:
+    """The code of a relay that makes `calls`, with what it stores."""
+
+    code: Bytecode
+    storage: Storage
+    calldata: bytes
+    calls: tuple[RelayCall, ...]
+
+    @property
+    def funds(self) -> int:
+        """Return the value the relay needs to make every call."""
+        return sum(call.value for call in self.calls)
+
+    @property
+    def kept(self) -> int:
+        """Return the value of the failing calls, which the relay keeps."""
+        return sum(call.value for call in self.calls if not call.success)
+
+
+def relay(predeploy: Address, *calls: RelayCall) -> Relay:
+    """
+    Return a relay that makes `calls` to `predeploy` in order, each with its
+    data read from the transaction's calldata, and stores how each ended:
+    whether it succeeded, the size of its return data and, for a fee query,
+    the fee it returned.
+    """
+    storage = Storage()
+    code = Bytecode()
+    offset = 0
+    for call in calls:
+        size = len(call.data)
+        gas = Op.GAS if call.gas is None else call.gas
+        success = int(call.success)
+        if call.fee is None:
+            code += Op.CALLDATACOPY(0, offset, size) + Op.SSTORE(
+                storage.store_next(success),
+                Op.CALL(gas, predeploy, call.value, 0, size, 0, 0),
+            )
+            return_size = 0
+        else:
+            assert size == 0, "a fee query has no calldata"
+            code += Op.MSTORE(0, 0) + Op.SSTORE(
+                storage.store_next(success),
+                Op.CALL(gas, predeploy, call.value, 0, 0, 0, 32),
+            )
+            return_size = 32 if call.success else 0
+        code += Op.SSTORE(storage.store_next(return_size), Op.RETURNDATASIZE)
+        if call.fee is not None:
+            code += Op.SSTORE(
+                storage.store_next(call.fee if call.success else 0),
+                Op.MLOAD(0),
+            )
+        offset += size
+    calldata = b"".join(call.data for call in calls)
+    return Relay(code, storage, calldata, tuple(calls))
+
+
+def deploy_relay(
+    pre: Alloc, predeploy: Address, *calls: RelayCall
+) -> tuple[Address, Relay]:
+    """
+    Deploy a relay that makes `calls`, funded for them and with its storage
+    pre-set so that a slot that stays zero tells a failure from no call.
+    """
+    made = relay(predeploy, *calls)
+    address = pre.deploy_contract(
+        made.code, balance=made.funds, storage=made.storage.canary()
+    )
+    return address, made
