@@ -170,7 +170,7 @@ class GasCosts:
 
     # Authorization
     AUTH_TUPLE_BYTES: Final[Uint] = Uint(101)
-    AUTH_SIGNATURE_RECOVERY: Final[Uint] = Uint(3000)
+    AUTH_SIGNATURE_RECOVERY: Final[ExecutionGas] = ExecutionGas(Uint(3000))
     """
     Signature recovery component of an authorization's base cost. It is
     priced apart from the `ecrecover` precompile, whose base cost is lower.
