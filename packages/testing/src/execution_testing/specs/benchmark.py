@@ -384,20 +384,16 @@ class BenchmarkTest(BaseTest):
         def copy() -> Transaction:
             template = frame_tx() if callable(frame_tx) else frame_tx
             assert template.frames is not None, "not a frame transaction"
-            assert template.signatures is not None
             assert template.sender is not None
             sender = Address(template.sender)
             nonce = template.nonce + sent[sender]
             sent[sender] += 1
-            # Resolving sets fields on each frame and signing on each
-            # signature, so every copy needs its own.
+            # Resolving and signing set fields on each frame, so every
+            # copy needs its own.
             return template.model_copy(
                 update={
                     "nonce": HexNumber(nonce),
                     "frames": [f.model_copy() for f in template.frames],
-                    "signatures": [
-                        sig.model_copy() for sig in template.signatures
-                    ],
                 }
             ).resolve_frames(fork, payer=self.payer, pin_total_gas=False)
 

@@ -5,10 +5,8 @@ Benchmark the frame transaction introspection instructions of
 Supported Opcodes:
 - TXPARAM
 - FRAMEPARAM
-- SIGPARAM
 - FRAMEDATALOAD
 - FRAMEDATACOPY
-- SIGDATACOPY
 """
 
 import math
@@ -19,20 +17,15 @@ from execution_testing import (
     Alloc,
     BenchmarkTestFiller,
     Bytecode,
-    Bytes,
     ExtCallGenerator,
     Fork,
     Frame,
     FrameOutcome,
-    FrameSignature,
     JumpLoopGenerator,
     Op,
     Transaction,
 )
 
-from tests.bogota.eip8141_frame_transactions.signature_helpers import (
-    canonical_entry,
-)
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -41,17 +34,15 @@ REFERENCE_SPEC_VERSION = ref_spec_8141.version
 pytestmark = pytest.mark.valid_from("Bogota")
 
 READABLE_LENGTH = 32
-"""Bytes of data per readable frame and per `ARBITRARY` signature."""
+"""Bytes of data per readable frame."""
 
 LOOP_FRAME = Spec.MAX_FRAMES - 1
 
 READABLE_FRAMES = range(LOOP_FRAME)
 """Frames completed before the loop runs, so every parameter is readable."""
 
-DATA_FRAMES = range(1, LOOP_FRAME)
-
-ARBITRARY_ENTRIES = DATA_FRAMES
-"""One `ARBITRARY` entry per data frame; entry 0 is the sender's."""
+DATA_FRAMES = range(2, LOOP_FRAME)
+"""Frames after the sender's proof frame and its `VERIFY` frame."""
 
 
 def sweep(instruction: Any, indices: range, param: int) -> Bytecode:
@@ -111,11 +102,6 @@ def sweep(instruction: Any, indices: range, param: int) -> Bytecode:
             Op.TXPARAM,
             Op.TXPARAM(Spec.TXPARAM_CURRENT_FRAME_INDEX),
             id="txparam_current_frame_index",
-        ),
-        pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_SIGNATURE_COUNT),
-            id="txparam_signature_count",
         ),
         pytest.param(
             Op.TXPARAM,
@@ -230,39 +216,6 @@ def sweep(instruction: Any, indices: range, param: int) -> Bytecode:
             ),
             id="frameparam_state_gas_used",
         ),
-        # Each selector reads only the entries it is defined for.
-        pytest.param(
-            Op.SIGPARAM,
-            Op.POP(Op.SIGPARAM(0, Spec.SIGPARAM_RESOLVED_SIGNER)),
-            id="sigparam_resolved_signer",
-        ),
-        pytest.param(
-            Op.SIGPARAM,
-            sweep(
-                Op.SIGPARAM,
-                READABLE_FRAMES,
-                Spec.SIGPARAM_SCHEME,
-            ),
-            id="sigparam_scheme",
-        ),
-        pytest.param(
-            Op.SIGPARAM,
-            sweep(
-                Op.SIGPARAM,
-                READABLE_FRAMES,
-                Spec.SIGPARAM_MSG,
-            ),
-            id="sigparam_msg",
-        ),
-        pytest.param(
-            Op.SIGPARAM,
-            sweep(
-                Op.SIGPARAM,
-                ARBITRARY_ENTRIES,
-                Spec.SIGPARAM_SIGNATURE_LENGTH,
-            ),
-            id="sigparam_signature_length",
-        ),
         pytest.param(
             Op.FRAMEDATALOAD,
             sum(
@@ -298,28 +251,6 @@ def sweep(instruction: Any, indices: range, param: int) -> Bytecode:
                 Bytecode(),
             ),
             id="framedatacopy_size_32",
-        ),
-        pytest.param(
-            Op.SIGDATACOPY,
-            sum(
-                (
-                    Op.SIGDATACOPY(0, 0, 0, entry)
-                    for entry in ARBITRARY_ENTRIES
-                ),
-                Bytecode(),
-            ),
-            id="sigdatacopy_size_0",
-        ),
-        pytest.param(
-            Op.SIGDATACOPY,
-            sum(
-                (
-                    Op.SIGDATACOPY(0, 0, 32, entry)
-                    for entry in ARBITRARY_ENTRIES
-                ),
-                Bytecode(),
-            ),
-            id="sigdatacopy_size_32",
         ),
     ],
 )
@@ -369,18 +300,6 @@ def test_frame_introspection(
                     gas_limit=frame_gas,
                     state_gas_limit=0,
                     outcome=FrameOutcome.HALT,
-                ),
-            ],
-            signatures=[
-                canonical_entry(sender),
-                *(
-                    FrameSignature(
-                        scheme=Spec.SCHEME_ARBITRARY,
-                        signature=Bytes(
-                            entry.to_bytes(READABLE_LENGTH, "big")
-                        ),
-                    )
-                    for entry in ARBITRARY_ENTRIES
                 ),
             ],
             **overrides,

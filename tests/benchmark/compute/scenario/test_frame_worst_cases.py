@@ -4,8 +4,8 @@ Benchmark the worst cases of an
 
 Each test fills a block with work a client repeats per frame or per
 call that the frame itself does not pay for. Senders are contracts
-approving from their own code, so no transaction carries a signature
-entry of its own.
+approving from their own code, so no transaction carries a proof frame
+of its own.
 """
 
 from typing import Any, List
@@ -16,14 +16,14 @@ from execution_testing import (
     Alloc,
     BenchmarkTestFiller,
     Bytecode,
-    Bytes,
     Environment,
     ExtCallGenerator,
     Fork,
     Frame,
     FrameOutcome,
-    FrameSignature,
+    Hash,
     Op,
+    P256Signer,
     Transaction,
 )
 
@@ -31,11 +31,7 @@ from tests.benchmark.helper.transactions import (
     even_transaction_gas,
 )
 from tests.bogota.eip8141_frame_transactions.helpers import APPROVE_ALL
-from tests.bogota.eip8141_frame_transactions.signature_helpers import (
-    DIGEST,
-    canonical_entry,
-    valid_p256_entry,
-)
+from tests.bogota.eip8141_frame_transactions.proof_helpers import DIGEST
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -48,39 +44,34 @@ pytestmark = pytest.mark.valid_from("Bogota")
 @pytest.mark.parametrize(
     "scheme",
     [
-        pytest.param(Spec.SCHEME_SECP256K1, id="secp256k1"),
-        pytest.param(Spec.SCHEME_P256, id="p256"),
+        pytest.param("secp256k1", id="secp256k1"),
+        pytest.param("p256", id="p256"),
     ],
 )
 @pytest.mark.parametrize(
     "batch_size",
-    [1, 16, 256],
+    [1, 16, pytest.param(Spec.MAX_FRAMES - 2, id="batch_size_max")],
 )
 def test_signature_batch_size(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
-    scheme: int,
+    scheme: str,
     batch_size: int,
 ) -> None:
     """
-    Fill a block with signature entries batched `batch_size` per
-    transaction.
+    Fill a block with proof frames batched `batch_size` per transaction.
 
-    The EIP caps frames but not signatures, and every entry is verified
-    before any frame runs.
+    Every proof frame runs before any other frame.
     """
     sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
     target = pre.deploy_contract(code=Op.STOP)
 
-    def entry() -> FrameSignature:
+    def proof(index: int) -> Frame:
         match scheme:
-            case Spec.SCHEME_SECP256K1:
-                return canonical_entry(
-                    pre.fund_eoa(amount=0), msg=Bytes(DIGEST)
-                )
-            case Spec.SCHEME_P256:
-                # P256 signing is randomized, so reuse the suite's signature.
-                return valid_p256_entry()
+            case "secp256k1":
+                return Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
+            case "p256":
+                return Frame.proof(P256Signer(index + 1), msg=DIGEST)
             case _:
                 raise ValueError(f"unknown signature scheme: {scheme}")
 
@@ -90,6 +81,7 @@ def test_signature_batch_size(
             sender=sender,
             nonce=1,
             frames=[
+                *(proof(index) for index in range(batch_size)),
                 Frame.verify(
                     code=APPROVE_ALL,
                     gas_limit_delta=0,
@@ -102,7 +94,6 @@ def test_signature_batch_size(
                     state_gas_limit_delta=0,
                 ),
             ],
-            signatures=[entry() for _ in range(batch_size)],
         ),
     )
 
@@ -242,7 +233,7 @@ def test_late_frame_calls(
     "carrier",
     [
         pytest.param("frame_data", id="frame_data"),
-        pytest.param("signature", id="arbitrary_signature"),
+        pytest.param("proof", id="proof"),
     ],
 )
 def test_oversized_payload(
@@ -252,13 +243,14 @@ def test_oversized_payload(
 ) -> None:
     """
     Fill a block with one large payload per transaction, as frame data
-    or as an `ARBITRARY` signature.
+    or as a proof.
 
-    The signature hash commits to both, so each hash pass walks the
-    whole payload.
+    The signature hash walks frame data but elides a proof, so only the
+    proof's verifier reads it.
     """
     sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
     target = pre.deploy_contract(code=Op.STOP)
+    accepting_verifier = pre.deploy_contract(code=Op.STOP)
     payload = b"\xff" * (128 * 1024)
 
     benchmark_test(
@@ -267,6 +259,20 @@ def test_oversized_payload(
             sender=sender,
             nonce=1,
             frames=[
+                *(
+                    [
+                        Frame.proof(
+                            target=accepting_verifier,
+                            key=Hash(1),
+                            msg=DIGEST,
+                            proof=payload,
+                            code=Op.STOP,
+                            gas_limit_delta=0,
+                        )
+                    ]
+                    if carrier == "proof"
+                    else []
+                ),
                 Frame.verify(
                     code=APPROVE_ALL,
                     gas_limit_delta=0,
@@ -280,17 +286,6 @@ def test_oversized_payload(
                     state_gas_limit_delta=0,
                 ),
             ],
-            signatures=(
-                [
-                    FrameSignature(
-                        scheme=Spec.SCHEME_ARBITRARY,
-                        msg=Bytes(DIGEST),
-                        signature=Bytes(payload),
-                    )
-                ]
-                if carrier == "signature"
-                else []
-            ),
         ),
     )
 
@@ -720,20 +715,15 @@ def test_signature_hash_reads(
     reader = ExtCallGenerator(
         attack_block=Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
     ).deploy_contracts(pre=pre, fork=fork)
-    signatures = []
-    if envelope_bytes:
-        signatures.append(
-            FrameSignature(
-                scheme=Spec.SCHEME_ARBITRARY,
-                msg=Bytes(DIGEST),
-                signature=Bytes(b"\xff" * envelope_bytes),
-            )
-        )
 
     def frames(frame_gas: int) -> List[Frame]:
         return [
+            # The signature hash commits to the envelope as frame data.
             Frame.verify(
-                code=APPROVE_ALL, gas_limit_delta=0, state_gas_limit_delta=0
+                code=APPROVE_ALL,
+                data=b"\xff" * envelope_bytes,
+                gas_limit_delta=0,
+                state_gas_limit_delta=0,
             ),
             Frame.default(
                 target=reader,
@@ -751,7 +741,6 @@ def test_signature_hash_reads(
         sender=sender,
         nonce=0,
         frames=frames(probe_gas),
-        signatures=signatures,
     ).resolve_frames(fork, pin_total_gas=False)
     overhead = probe.frame_settlement(fork).execution_gas - probe_gas
     frame_gas = payload_gas - overhead
@@ -764,6 +753,5 @@ def test_signature_hash_reads(
             sender=sender,
             nonce=1,
             frames=frames(frame_gas),
-            signatures=signatures,
         ),
     )

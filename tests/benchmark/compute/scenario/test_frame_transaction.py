@@ -5,7 +5,7 @@ transactions.
 A transaction occupies the larger of its two EIP-8037 gas dimensions,
 `block_gas_used`, while its payer is charged their sum,
 `payer_gas_used`. Senders are contracts approving from their own code,
-so no transaction carries a signature entry of its own.
+so no transaction carries a proof frame of its own.
 """
 
 from typing import List
@@ -15,12 +15,12 @@ from execution_testing import (
     Alloc,
     BenchmarkTestFiller,
     Bytecode,
-    Bytes,
     Environment,
     Fork,
     Frame,
-    FrameSignature,
+    Hash,
     Op,
+    P256Signer,
     Transaction,
 )
 
@@ -29,12 +29,7 @@ from tests.bogota.eip8141_frame_transactions.helpers import (
     APPROVE_ALL,
     expiry_verifier_gas,
 )
-from tests.bogota.eip8141_frame_transactions.signature_helpers import (
-    DIGEST,
-    P256_SIGNATURE,
-    canonical_entry,
-    valid_p256_entry,
-)
+from tests.bogota.eip8141_frame_transactions.proof_helpers import DIGEST
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -94,35 +89,36 @@ def test_frame_count(
 @pytest.mark.parametrize(
     "scheme",
     [
-        pytest.param(Spec.SCHEME_SECP256K1, id="secp256k1"),
-        pytest.param(Spec.SCHEME_P256, id="p256"),
-        pytest.param(Spec.SCHEME_ARBITRARY, id="arbitrary"),
+        pytest.param("secp256k1", id="secp256k1"),
+        pytest.param("p256", id="p256"),
+        pytest.param("arbitrary", id="arbitrary"),
     ],
 )
 def test_signature_entries(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
-    scheme: int,
+    scheme: str,
 ) -> None:
-    """Fill a block with `scheme` signature entries over a fixed digest."""
+    """Fill a block with `scheme` proof frames over a fixed digest."""
     sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
     target = pre.deploy_contract(code=Op.STOP)
+    accepting_verifier = pre.deploy_contract(code=Op.STOP)
 
-    def entry() -> FrameSignature:
+    def proof(index: int) -> Frame:
         match scheme:
-            case Spec.SCHEME_SECP256K1:
-                return canonical_entry(
-                    pre.fund_eoa(amount=0), msg=Bytes(DIGEST)
-                )
-            case Spec.SCHEME_P256:
-                # P256 signing is randomized, so reuse the suite's signature.
-                return valid_p256_entry()
-            case Spec.SCHEME_ARBITRARY:
+            case "secp256k1":
+                return Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
+            case "p256":
+                return Frame.proof(P256Signer(index + 1), msg=DIGEST)
+            case "arbitrary":
                 # The unverified control, sized like a P256 signature.
-                return FrameSignature(
-                    scheme=Spec.SCHEME_ARBITRARY,
-                    msg=Bytes(DIGEST),
-                    signature=Bytes(b"\xff" * len(P256_SIGNATURE)),
+                return Frame.proof(
+                    target=accepting_verifier,
+                    key=Hash(index + 1),
+                    msg=DIGEST,
+                    proof=b"\xff" * P256Signer.signature_length,
+                    code=Op.STOP,
+                    gas_limit_delta=0,
                 )
             case _:
                 raise ValueError(f"unknown signature scheme: {scheme}")
@@ -133,6 +129,8 @@ def test_signature_entries(
             sender=sender,
             nonce=1,
             frames=[
+                # Proof frames lead, filling every frame the others leave.
+                *(proof(index) for index in range(Spec.MAX_FRAMES - 2)),
                 Frame.verify(
                     code=APPROVE_ALL,
                     gas_limit_delta=0,
@@ -145,7 +143,6 @@ def test_signature_entries(
                     state_gas_limit_delta=0,
                 ),
             ],
-            signatures=[entry() for _ in range(256)],
         ),
     )
 
