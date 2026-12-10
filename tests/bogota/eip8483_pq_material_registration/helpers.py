@@ -64,13 +64,14 @@ def record_storage(
 
     Slot 0 holds the 20-byte `source_address` right-aligned (as `CALLER`
     leaves it); the remaining slots pack `pubkey ++ pq_data` into 32-byte
-    words, right-padded with 12 zero bytes in the final slot (116 B -> 4
-    slots for validators, 84 B -> 3 slots for builders). The signature that
-    follows them in calldata is never stored.
+    words, right-padded with zeros in the final slot (120 B -> 4 slots with 8
+    trailing zero bytes for validators, 84 B -> 3 slots with 12 trailing zero
+    bytes for builders). The signature that follows them in calldata is never
+    stored.
     """
     serialized = bytes(record)
     source, data = serialized[:20], serialized[20:]
-    # Right-pad the trailing 12 bytes with zeros (`ljust` does not truncate,
+    # Right-pad the final slot with zeros (`ljust` does not truncate,
     # so assert the payload fits in the remaining slots).
     data_width = 32 * (record.slots_per_request - 1)
     words = data.ljust(data_width, b"\0")
