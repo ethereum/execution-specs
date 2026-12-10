@@ -18,6 +18,7 @@ from execution_testing import (
     BlockException,
     BuilderDepositRequest,
     BuilderExitRequest,
+    BuilderPQRegistrationRequest,
     Bytecode,
     Bytes,
     ConsolidationRequest,
@@ -29,8 +30,6 @@ from execution_testing import (
     Header,
     Op,
     ParameterSet,
-    PQBuilderRegistrationRequest,
-    PQValidatorRegistrationRequest,
     Requests,
     Storage,
     SystemContractInteractionContract,
@@ -38,6 +37,7 @@ from execution_testing import (
     SystemContractRequest,
     TestAddress,
     Transaction,
+    ValidatorPQRegistrationRequest,
     Withdrawal,
     WithdrawalRequest,
 )
@@ -77,8 +77,8 @@ REQUEST_TYPES: List[type[SystemContractRequest]] = [
     ConsolidationRequest,
     BuilderDepositRequest,
     BuilderExitRequest,
-    PQValidatorRegistrationRequest,
-    PQBuilderRegistrationRequest,
+    ValidatorPQRegistrationRequest,
+    BuilderPQRegistrationRequest,
 ]
 REQUEST_TYPE_BY_ADDRESS = {
     rt.system_contract_address: rt for rt in REQUEST_TYPES
@@ -90,8 +90,8 @@ UNCAPPED_REQUEST_SAMPLE = 18
 # either kind of PQ registration costs more gas than a transaction can have,
 # and than the block has.
 OVER_CAP_EXCLUDED_REQUEST_TYPES: List[type[SystemContractRequest]] = [
-    PQValidatorRegistrationRequest,
-    PQBuilderRegistrationRequest,
+    ValidatorPQRegistrationRequest,
+    BuilderPQRegistrationRequest,
 ]
 # Up to this many request types, the tests try every order of them. Past it
 # the number of orders grows too fast, so they try each rotation and its

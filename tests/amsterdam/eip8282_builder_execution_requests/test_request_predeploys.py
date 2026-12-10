@@ -24,6 +24,7 @@ from execution_testing import (
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
+    BuilderPQRegistrationRequest,
     Bytecode,
     Environment,
     FeeSystemContractRequest,
@@ -31,8 +32,6 @@ from execution_testing import (
     GasConsumer,
     Header,
     Op,
-    PQBuilderRegistrationRequest,
-    PQValidatorRegistrationRequest,
     Requests,
     Storage,
     SystemContractInteractionContract,
@@ -41,6 +40,7 @@ from execution_testing import (
     Transaction,
     TransactionException,
     TransactionReceipt,
+    ValidatorPQRegistrationRequest,
     compute_create_address,
     create_op,
     relay_contract_code,
@@ -167,7 +167,7 @@ def fee_probe(
 )
 @pytest.mark.filter_combinations(
     lambda request_class, beyond_target, **_: not (
-        beyond_target and request_class is PQValidatorRegistrationRequest
+        beyond_target and request_class is ValidatorPQRegistrationRequest
     ),
     reason=TOO_LARGE_FOR_ONE_TRANSACTION,
 )
@@ -316,7 +316,7 @@ def test_fee_getter(
 
 @pytest.mark.filter_combinations(
     lambda request_class, **_: (
-        request_class is not PQValidatorRegistrationRequest
+        request_class is not ValidatorPQRegistrationRequest
     ),
     reason=TOO_LARGE_FOR_ONE_TRANSACTION,
 )
@@ -1001,8 +1001,8 @@ def test_request_gas_boundary(
     # the measured one. EIP-8483 registrations repeat the measured second
     # request because different proofs can cost different gas.
     repeat_measured = request_class in (
-        PQValidatorRegistrationRequest,
-        PQBuilderRegistrationRequest,
+        ValidatorPQRegistrationRequest,
+        BuilderPQRegistrationRequest,
     )
     requests: List[FeeSystemContractRequest] = [
         request_class.from_index(min(i, 1) if repeat_measured else i).copy(
@@ -1104,7 +1104,7 @@ def test_request_gas_boundary(
 @pytest.mark.filter_combinations(
     lambda request_class, **_: (
         request_class
-        not in (PQValidatorRegistrationRequest, PQBuilderRegistrationRequest)
+        not in (ValidatorPQRegistrationRequest, BuilderPQRegistrationRequest)
     ),
     reason=TOO_LARGE_FOR_ONE_BLOCK,
 )

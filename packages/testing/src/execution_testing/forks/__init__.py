@@ -6,8 +6,8 @@ from .forks.eips.amsterdam.eip_8282 import (
     BuilderExitRequest,
 )
 from .forks.eips.bogota.eip_8483 import (
-    PQBuilderRegistrationRequest,
-    PQValidatorRegistrationRequest,
+    BuilderPQRegistrationRequest,
+    ValidatorPQRegistrationRequest,
 )
 from .forks.eips.prague.eip_6110 import (
     DepositRequest,
@@ -107,8 +107,8 @@ __all__ = [
     "ConsolidationRequest",
     "DepositRequest",
     "FeeSystemContractRequest",
-    "PQBuilderRegistrationRequest",
-    "PQValidatorRegistrationRequest",
+    "BuilderPQRegistrationRequest",
+    "ValidatorPQRegistrationRequest",
     "RequestBase",
     "Requests",
     "SystemCallPhase",

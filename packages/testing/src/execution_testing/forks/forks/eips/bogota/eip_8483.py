@@ -99,7 +99,7 @@ def _load_proofs(filename: str) -> Tuple[_Proof, ...]:
 _PROOFS = _load_proofs("leanxmss_pop_chain_1.json")
 
 
-class PQValidatorRegistrationRequest(FeeSystemContractRequest):
+class ValidatorPQRegistrationRequest(FeeSystemContractRequest):
     """
     Post-quantum registration request of a validator (EIP-8483).
 
@@ -175,7 +175,7 @@ class PQValidatorRegistrationRequest(FeeSystemContractRequest):
         )
 
 
-class PQBuilderRegistrationRequest(FeeSystemContractRequest):
+class BuilderPQRegistrationRequest(FeeSystemContractRequest):
     """
     Post-quantum registration request of a builder (EIP-8483).
 
@@ -263,26 +263,26 @@ class EIP8483(BaseFork):
         """Add block-level access list elements for an empty block."""
         return (
             super(EIP8483, cls).empty_block_bal_item_count()
-            + PQValidatorRegistrationRequest.empty_block_bal_item_count()
-            + PQBuilderRegistrationRequest.empty_block_bal_item_count()
+            + ValidatorPQRegistrationRequest.empty_block_bal_item_count()
+            + BuilderPQRegistrationRequest.empty_block_bal_item_count()
         )
 
     @classmethod
     def system_contracts(cls) -> List[Address]:
         """Add the two registration predeploy contracts."""
         return [
-            PQValidatorRegistrationRequest.system_contract_address,
-            PQBuilderRegistrationRequest.system_contract_address,
+            ValidatorPQRegistrationRequest.system_contract_address,
+            BuilderPQRegistrationRequest.system_contract_address,
         ] + super(EIP8483, cls).system_contracts()
 
     @classmethod
     def system_contract_call_phases(cls) -> Mapping[Address, SystemCallPhase]:
         """Call the registration predeploys after the transactions."""
         return {
-            PQValidatorRegistrationRequest.system_contract_address: (
+            ValidatorPQRegistrationRequest.system_contract_address: (
                 SystemCallPhase.AFTER_TRANSACTIONS
             ),
-            PQBuilderRegistrationRequest.system_contract_address: (
+            BuilderPQRegistrationRequest.system_contract_address: (
                 SystemCallPhase.AFTER_TRANSACTIONS
             ),
             **super(EIP8483, cls).system_contract_call_phases(),
@@ -294,8 +294,8 @@ class EIP8483(BaseFork):
     ) -> List[Type[SystemContractRequest]]:
         """Add the two registration request types."""
         request_types: List[Type[SystemContractRequest]] = [
-            PQValidatorRegistrationRequest,
-            PQBuilderRegistrationRequest,
+            ValidatorPQRegistrationRequest,
+            BuilderPQRegistrationRequest,
         ]
         return (
             request_types + super(EIP8483, cls).system_contract_request_types()

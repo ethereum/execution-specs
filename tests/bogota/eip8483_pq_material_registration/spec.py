@@ -2,8 +2,8 @@
 Reference spec for [EIP-8483: Post-Quantum Material Registration][8483].
 
 The parameters of the two predeploys, the fixed fee before the fork among
-them, live on the framework's `PQValidatorRegistrationRequest` and
-`PQBuilderRegistrationRequest`.
+them, live on the framework's `ValidatorPQRegistrationRequest` and
+`BuilderPQRegistrationRequest`.
 
 [8483]: https://eips.ethereum.org/EIPS/eip-8483
 """

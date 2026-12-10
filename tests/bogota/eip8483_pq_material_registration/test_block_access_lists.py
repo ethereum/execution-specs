@@ -14,14 +14,14 @@ from execution_testing import (
     BlockAccessListExpectation,
     BlockchainTestFiller,
     BlockException,
+    BuilderPQRegistrationRequest,
     Environment,
     FeeSystemContractRequest,
     Fork,
     Header,
-    PQBuilderRegistrationRequest,
-    PQValidatorRegistrationRequest,
     Requests,
     Transaction,
+    ValidatorPQRegistrationRequest,
 )
 
 from .helpers import (
@@ -160,8 +160,8 @@ def test_bal_dequeues_at_item_cap(
     items, and invalid with one gas less.
     """
     request_classes: list[type[FeeSystemContractRequest]] = [
-        PQValidatorRegistrationRequest,
-        PQBuilderRegistrationRequest,
+        ValidatorPQRegistrationRequest,
+        BuilderPQRegistrationRequest,
     ]
     records_per_contract = 4
     records: list[FeeSystemContractRequest] = []

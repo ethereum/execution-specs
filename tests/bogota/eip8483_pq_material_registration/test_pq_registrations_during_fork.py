@@ -15,19 +15,19 @@ from execution_testing import (
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
+    BuilderPQRegistrationRequest,
     EIPChecklist,
     FactoryDeployment,
     FeeSystemContractRequest,
     Header,
     Op,
-    PQBuilderRegistrationRequest,
-    PQValidatorRegistrationRequest,
     Requests,
     Storage,
     SystemContractInteractionTransaction,
     Transaction,
     TransactionReceipt,
     TransitionFork,
+    ValidatorPQRegistrationRequest,
     compute_create2_address,
 )
 
@@ -43,8 +43,8 @@ REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
 
 REQUEST_CLASSES: list[PQRequestClass] = [
-    PQValidatorRegistrationRequest,
-    PQBuilderRegistrationRequest,
+    ValidatorPQRegistrationRequest,
+    BuilderPQRegistrationRequest,
 ]
 
 

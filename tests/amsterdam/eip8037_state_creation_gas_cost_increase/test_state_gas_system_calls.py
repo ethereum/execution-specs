@@ -12,6 +12,7 @@ from execution_testing import (
     BlockException,
     BuilderDepositRequest,
     BuilderExitRequest,
+    BuilderPQRegistrationRequest,
     Bytecode,
     ConsolidationRequest,
     EIPChecklist,
@@ -19,8 +20,7 @@ from execution_testing import (
     Fork,
     Header,
     Op,
-    PQBuilderRegistrationRequest,
-    PQValidatorRegistrationRequest,
+    ValidatorPQRegistrationRequest,
     WithdrawalRequest,
 )
 
@@ -60,13 +60,13 @@ SYSTEM_CONTRACTS: List[
     ),
     (BuilderExitRequest.system_contract_address, True, "builder_exit", ()),
     (
-        PQValidatorRegistrationRequest.system_contract_address,
+        ValidatorPQRegistrationRequest.system_contract_address,
         True,
         "pq_validator_registration",
         (FROM_BOGOTA,),
     ),
     (
-        PQBuilderRegistrationRequest.system_contract_address,
+        BuilderPQRegistrationRequest.system_contract_address,
         True,
         "pq_builder_registration",
         (FROM_BOGOTA,),

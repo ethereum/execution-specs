@@ -965,7 +965,7 @@ def process_general_purpose_requests(
             + system_builder_exit_tx_output.return_data
         )
 
-    system_pq_validator_registration_tx_output = (
+    system_validator_pq_registration_tx_output = (
         process_checked_system_transaction(
             block_env=block_env,
             target_address=VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
@@ -973,13 +973,13 @@ def process_general_purpose_requests(
         )
     )
 
-    if len(system_pq_validator_registration_tx_output.return_data) > 0:
+    if len(system_validator_pq_registration_tx_output.return_data) > 0:
         requests_from_execution.append(
             VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
-            + system_pq_validator_registration_tx_output.return_data
+            + system_validator_pq_registration_tx_output.return_data
         )
 
-    system_pq_builder_registration_tx_output = (
+    system_builder_pq_registration_tx_output = (
         process_checked_system_transaction(
             block_env=block_env,
             target_address=BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
@@ -987,10 +987,10 @@ def process_general_purpose_requests(
         )
     )
 
-    if len(system_pq_builder_registration_tx_output.return_data) > 0:
+    if len(system_builder_pq_registration_tx_output.return_data) > 0:
         requests_from_execution.append(
             BUILDER_PQ_REGISTRATION_REQUEST_TYPE
-            + system_pq_builder_registration_tx_output.return_data
+            + system_builder_pq_registration_tx_output.return_data
         )
 
 

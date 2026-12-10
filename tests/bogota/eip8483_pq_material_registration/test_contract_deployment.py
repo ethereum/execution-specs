@@ -8,14 +8,14 @@ from typing import Any, Generator
 from execution_testing import (
     Alloc,
     Block,
+    BuilderPQRegistrationRequest,
     EIPChecklist,
     FeeSystemContractRequest,
     Header,
-    PQBuilderRegistrationRequest,
-    PQValidatorRegistrationRequest,
     Requests,
     Transaction,
     TransitionFork,
+    ValidatorPQRegistrationRequest,
     generate_system_contract_deploy_test,
 )
 from execution_testing.forks import Bogota
@@ -57,8 +57,8 @@ def registration_block(
 @EIPChecklist.SystemContract.Test.Deployment.Missing()
 @generate_system_contract_deploy_test(
     fork=Bogota,
-    factory_json_path=factory_deployment_path(PQValidatorRegistrationRequest),
-    expected_deploy_address=PQValidatorRegistrationRequest.system_contract_address,
+    factory_json_path=factory_deployment_path(ValidatorPQRegistrationRequest),
+    expected_deploy_address=ValidatorPQRegistrationRequest.system_contract_address,
     fail_on_empty_code=True,
 )
 def test_pq_validator_registration_contract_deployment(
@@ -68,16 +68,16 @@ def test_pq_validator_registration_contract_deployment(
     **kwargs: Any,
 ) -> Generator[Block, None, None]:
     """Verify a validator's registration after the contract is deployed."""
-    yield registration_block(pre, PQValidatorRegistrationRequest)
+    yield registration_block(pre, ValidatorPQRegistrationRequest)
 
 
 @EIPChecklist.SystemContract.Test.Deployment.Address()
 @EIPChecklist.SystemContract.Test.Deployment.Missing()
 @generate_system_contract_deploy_test(
     fork=Bogota,
-    factory_json_path=factory_deployment_path(PQBuilderRegistrationRequest),
+    factory_json_path=factory_deployment_path(BuilderPQRegistrationRequest),
     expected_deploy_address=(
-        PQBuilderRegistrationRequest.system_contract_address
+        BuilderPQRegistrationRequest.system_contract_address
     ),
     fail_on_empty_code=True,
 )
@@ -88,4 +88,4 @@ def test_pq_builder_registration_contract_deployment(
     **kwargs: Any,
 ) -> Generator[Block, None, None]:
     """Verify a builder's registration after the contract is deployed."""
-    yield registration_block(pre, PQBuilderRegistrationRequest)
+    yield registration_block(pre, BuilderPQRegistrationRequest)

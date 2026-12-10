@@ -17,16 +17,16 @@ from execution_testing import (
     BlockAccessListExpectation,
     BlockchainTestFiller,
     BlockException,
+    BuilderPQRegistrationRequest,
     Environment,
     FeeSystemContractRequest,
     Fork,
     Header,
     Macros,
-    PQBuilderRegistrationRequest,
-    PQValidatorRegistrationRequest,
     SystemCallPhase,
     SystemContractInteractionTransaction,
     Transaction,
+    ValidatorPQRegistrationRequest,
 )
 from execution_testing.test_types.block_access_list.modifiers import (
     insert_storage_read,
@@ -45,8 +45,8 @@ BLOCK_GAS_LIMIT = 100_000_000
 # queue's header. Two blocks' worth of EIP-8483 registrations of either kind
 # don't fit in a block.
 IDLE_REQUEST_TYPES: list[Type[FeeSystemContractRequest]] = [
-    PQValidatorRegistrationRequest,
-    PQBuilderRegistrationRequest,
+    ValidatorPQRegistrationRequest,
+    BuilderPQRegistrationRequest,
 ]
 
 

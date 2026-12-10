@@ -9,14 +9,14 @@ from execution_testing import (
     Alloc,
     Block,
     BlockchainTestFiller,
+    BuilderPQRegistrationRequest,
     Bytes,
     EIPChecklist,
     FeeSystemContractRequest,
     Header,
     Op,
-    PQBuilderRegistrationRequest,
-    PQValidatorRegistrationRequest,
     Requests,
+    ValidatorPQRegistrationRequest,
     generate_system_contract_error_test,
 )
 
@@ -36,11 +36,11 @@ pytestmark = [
     "system_contract",
     [
         pytest.param(
-            PQValidatorRegistrationRequest.system_contract_address,
+            ValidatorPQRegistrationRequest.system_contract_address,
             id="validator",
         ),
         pytest.param(
-            PQBuilderRegistrationRequest.system_contract_address,
+            BuilderPQRegistrationRequest.system_contract_address,
             id="builder",
         ),
     ],
@@ -115,8 +115,8 @@ def test_system_call_order(
         0, 32
     )
     for request_class in (
-        PQValidatorRegistrationRequest,
-        PQBuilderRegistrationRequest,
+        ValidatorPQRegistrationRequest,
+        BuilderPQRegistrationRequest,
     ):
         pre[request_class.system_contract_address] = Account(
             code=caller_code, nonce=1
@@ -124,11 +124,11 @@ def test_system_call_order(
     expected = Requests(
         requests_lists=[
             Bytes(
-                bytes([PQValidatorRegistrationRequest.type])
+                bytes([ValidatorPQRegistrationRequest.type])
                 + (1).to_bytes(32, "big")
             ),
             Bytes(
-                bytes([PQBuilderRegistrationRequest.type])
+                bytes([BuilderPQRegistrationRequest.type])
                 + (2).to_bytes(32, "big")
             ),
         ]

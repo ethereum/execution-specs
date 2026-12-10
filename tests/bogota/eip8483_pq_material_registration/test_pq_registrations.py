@@ -12,6 +12,7 @@ from execution_testing import (
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
+    BuilderPQRegistrationRequest,
     EIPChecklist,
     Environment,
     FeeSystemContractRequest,
@@ -19,8 +20,6 @@ from execution_testing import (
     Header,
     Op,
     ParameterSet,
-    PQBuilderRegistrationRequest,
-    PQValidatorRegistrationRequest,
     Requests,
     Storage,
     SystemContractInteractionBase,
@@ -28,6 +27,7 @@ from execution_testing import (
     SystemContractInteractionTransaction,
     Transaction,
     TransactionException,
+    ValidatorPQRegistrationRequest,
 )
 
 from .helpers import (
@@ -83,8 +83,8 @@ def registration_scenarios() -> list[ParameterSet]:
     """
     scenarios: list[ParameterSet] = []
     for cls, name in (
-        (PQValidatorRegistrationRequest, "validator"),
-        (PQBuilderRegistrationRequest, "builder"),
+        (ValidatorPQRegistrationRequest, "validator"),
+        (BuilderPQRegistrationRequest, "builder"),
     ):
         cases = {
             "multiple_from_same_eoa": [[from_eoa(cls, 0, 1, 2)]],
