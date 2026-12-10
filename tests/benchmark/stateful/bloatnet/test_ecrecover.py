@@ -1,10 +1,12 @@
 """Benchmark ECRECOVER recovering signers that exist on-chain."""
 
 from functools import cache
+from typing import Any
 
 import pytest
 from execution_testing import (
     EOA,
+    AccessList,
     Address,
     Alloc,
     BenchmarkTestFiller,
@@ -48,17 +50,22 @@ def signature(base_key: int, index: int) -> bytes:
     "signer_kind",
     [kind for kind in SignerKind if kind is not SignerKind.EMPTY_CODE_ABSENT],
 )
-def test_ecrecover_success_cold(
+@pytest.mark.parametrize(
+    "address_warm",
+    [pytest.param(False, id="cold"), pytest.param(True, id="warm")],
+)
+def test_ecrecover_success_distinct_signers(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     fork: Fork,
     gas_benchmark_value: int,
     signer_kind: SignerKind,
+    address_warm: bool,
     verified_accounts: dict,
 ) -> None:
     """
     Benchmark ECRECOVER recovering a different existing signer on every
-    call, so that every account code check reads a cold account.
+    call, cold or warmed by the access list.
     """
     match signer_kind:
         case SignerKind.EMPTY_CODE_EXISTING:
@@ -112,7 +119,7 @@ def test_ecrecover_success_cold(
             body=recovery, condition=Op.GT(Op.CALLDATASIZE, Op.DUP1)
         ),
         iterating_subcall=fork.ecrecover_gas(
-            recovered=True, address_warm=False
+            recovered=True, address_warm=address_warm
         ),
     )
 
@@ -124,6 +131,19 @@ def test_ecrecover_success_cold(
             )
         )
 
+    def access_list(
+        iteration_count: int, start_iteration: int
+    ) -> list[AccessList]:
+        return [
+            AccessList(address=EOA(key=base_key + index), storage_keys=[])
+            for index in range(
+                start_iteration, start_iteration + iteration_count
+            )
+        ]
+
+    tx_kwargs: dict[str, Any] = (
+        {"access_list": access_list} if address_warm else {}
+    )
     txs = list(
         code.transactions_by_gas_limit(
             fork=fork,
@@ -131,6 +151,7 @@ def test_ecrecover_success_cold(
             sender=pre.fund_eoa(),
             to=pre.deploy_contract(code=code),
             calldata=calldata,
+            **tx_kwargs,
         )
     )
 
