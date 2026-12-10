@@ -21,11 +21,6 @@ from ethereum.utils.byte import left_pad_zero_bytes
 
 from ...state_tracker import get_account, get_code, get_transient_storage
 from ...vm import Evm
-from ...vm.eoa_delegation import (
-    EOA_DELEGATED_CODE_LENGTH,
-    EOA_DELEGATION_MARKER,
-    EOA_DELEGATION_MARKER_LENGTH,
-)
 from ...vm.gas import GasCosts, charge_gas
 from ...vm.memory import buffer_read
 
@@ -54,6 +49,14 @@ def ecrecover(evm: Evm) -> None:
     key, decides whether the signature counts. Looking up the vouch is free
     and is not an access to the account's storage.
     """
+    # These imports cause a circular import error
+    # if they're not moved inside this method
+    from ...vm.eoa_delegation import (
+        EOA_DELEGATED_CODE_LENGTH,
+        EOA_DELEGATION_MARKER,
+        EOA_DELEGATION_MARKER_LENGTH,
+    )
+
     data = evm.call_data
 
     # GAS
