@@ -35,7 +35,8 @@ class GasCosts:
     # Introduced by EIP-1052, zero before Constantinople.
     OPCODE_EXTCODEHASH: int = 0
     # Introduced by EIP-7851, zero before it.
-    OPCODE_SETSELFDELEGATE: int = 0
+    OPCODE_SETSELFDELEGATE_ACCESS: int = 0
+    OPCODE_SETSELFDELEGATE_WRITE: int = 0
 
     # Storage
     STORAGE_SET: int

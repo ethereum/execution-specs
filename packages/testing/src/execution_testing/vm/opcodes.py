@@ -5278,7 +5278,8 @@ class Opcodes(Opcode, Enum):
         0xA7,
         popped_stack_items=1,
         kwargs=["delegate_address"],
-        metadata={"address_warm": False},
+        terminating=True,
+        metadata={"indicator_unchanged": False},
     )
     """
     SETSELFDELEGATE(delegate_address)
@@ -5286,9 +5287,12 @@ class Opcodes(Opcode, Enum):
 
     Description
     ----
-    Set the current account's delegation to `delegate_address` with the
-    ECDSA-disabled prefix `0xef0101`, written when the top-level frame ends.
-    Halts when `delegate_address` has no code to run or can lose it
+    Record `0xef0101 || delegate_address`, an ECDSA-disabled delegation,
+    as the current account's pending delegation indicator and end the
+    frame as an empty `RETURN` would. The indicator is written to the
+    account's code when the top-level frame ends successfully. Halts in a
+    static context, in an account whose code is not a delegation
+    indicator, and on a zero `delegate_address`
 
     Inputs
     ----
@@ -5304,12 +5308,15 @@ class Opcodes(Opcode, Enum):
 
     Gas
     ----
-    - static_gas = 9500
-    - dynamic_gas = account access of `delegate_address`
+    - static_gas = 100
+    - dynamic_gas = 9000 unless `0xef0101 || delegate_address` is the
+      account's pending indicator, or its code if none is pending
 
     Metadata
     ----
-    - address_warm: whether the delegate is already warm (default: False)
+    - indicator_unchanged: whether `0xef0101 || delegate_address` is the
+      account's pending indicator, or its code if none is pending
+      (default: False)
 
     Source: [EIP-7851](https://eips.ethereum.org/EIPS/eip-7851)
     """
