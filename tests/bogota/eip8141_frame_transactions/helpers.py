@@ -25,7 +25,12 @@ from execution_testing import (
 from execution_testing.base_types import CamelModel
 from pydantic import TypeAdapter
 
+from tests.cancun.eip4788_beacon_root.spec import Spec as Spec4788
+
 from .spec import Spec
+
+SYSTEM_ADDRESS = Address(Spec4788.SYSTEM_ADDRESS)
+"""The caller of the block's system calls, which holds no key."""
 
 MAX_FLOOR_PADDING = 1 << 16
 """Default upper bound of the floor-binding padding search."""
