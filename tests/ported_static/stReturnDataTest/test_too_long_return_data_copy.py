@@ -5,6 +5,7 @@ The original tests were written by Ori Pomerantz (qbzzt1@gmail.com).
 
 Ported from:
 state_tests/stReturnDataTest/tooLongReturnDataCopyFiller.yml
+state_tests/stReturnDataTest/returndatacopy_overrunFiller.json
 
 @manually-enhanced: Do not overwrite. Parametrized on the returned length,
 the copied range and the callee's exit, with the outcome derived from
@@ -30,7 +31,10 @@ SUCCESS = 0xDEAD
 
 
 @pytest.mark.ported_from(
-    ["state_tests/stReturnDataTest/tooLongReturnDataCopyFiller.yml"],
+    [
+        "state_tests/stReturnDataTest/tooLongReturnDataCopyFiller.yml",
+        "state_tests/stReturnDataTest/returndatacopy_overrunFiller.json",
+    ],
 )
 @pytest.mark.valid_from("Byzantium")
 @pytest.mark.parametrize(
@@ -51,6 +55,8 @@ SUCCESS = 0xDEAD
         (0x10, 0x10, 0x8),
         (0x10, 0x10, 0x10),
         (0x10, 0x20, 0x10),
+        # The offset is so large that offset + length wraps past 2**256.
+        (0x20, 2**256 - 4, 0x64),
     ],
 )
 def test_too_long_return_data_copy(

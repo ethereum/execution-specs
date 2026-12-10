@@ -1,14 +1,18 @@
 """
-Test RETURNDATACOPY of the data a successful call returned.
+Test RETURNDATACOPY of the data a callee returned or reverted with.
 
 Ported from:
 state_tests/stReturnDataTest/returndatacopy_after_successful_callcodeFiller.json
 state_tests/stReturnDataTest/returndatacopy_after_successful_delegatecallFiller.json
 state_tests/stReturnDataTest/returndatacopy_after_successful_staticcallFiller.json
+state_tests/stReturnDataTest/returndatacopy_following_callFiller.json
+state_tests/stReturnDataTest/returndatacopy_following_revertFiller.json
+state_tests/stReturnDataTest/returndatacopy_after_revert_in_staticcallFiller.json
 
-@manually-enhanced: Do not overwrite. Three fillers parametrized by call
-opcode (plus CALL). Every callee returns its CALLER, so the copied word
-also shows the call context; the CALLCODE filler returned a constant.
+@manually-enhanced: Do not overwrite. Six fillers parametrized by call
+opcode and by whether the callee returns or reverts. Every callee outputs
+its CALLER, so the copied word also shows the call context; the CALLCODE,
+CALL and CALL-revert fillers output a constant.
 """
 
 import pytest
@@ -34,17 +38,28 @@ PRESET_VALUE = 0xFFFFFFFFFFFF
         "state_tests/stReturnDataTest/returndatacopy_after_successful_callcodeFiller.json",  # noqa: E501
         "state_tests/stReturnDataTest/returndatacopy_after_successful_delegatecallFiller.json",  # noqa: E501
         "state_tests/stReturnDataTest/returndatacopy_after_successful_staticcallFiller.json",  # noqa: E501
+        "state_tests/stReturnDataTest/returndatacopy_following_callFiller.json",  # noqa: E501
+        "state_tests/stReturnDataTest/returndatacopy_following_revertFiller.json",  # noqa: E501
+        "state_tests/stReturnDataTest/returndatacopy_after_revert_in_staticcallFiller.json",  # noqa: E501
     ],
 )
 @pytest.mark.valid_from("Byzantium")
 @pytest.mark.with_all_call_opcodes
-def test_returndatacopy_after_successful_call(
+@pytest.mark.parametrize(
+    "callee_exit",
+    [
+        pytest.param(Op.RETURN, id="return"),
+        pytest.param(Op.REVERT, id="revert"),
+    ],
+)
+def test_returndatacopy_after_call(
     state_test: StateTestFiller,
     pre: Alloc,
     call_opcode: Opcode,
+    callee_exit: Opcode,
 ) -> None:
     """
-    Copy the 32 bytes a callee returned and store them.
+    Copy the 32 bytes a callee returned or reverted with and store them.
 
     The callee returns its CALLER: the transaction sender under DELEGATECALL,
     which keeps the calling frame's caller, and the calling contract under
@@ -52,7 +67,7 @@ def test_returndatacopy_after_successful_call(
     """
     callee = pre.deploy_contract(
         code=Op.MSTORE(offset=0, value=Op.CALLER)
-        + Op.RETURN(offset=0, size=32)
+        + callee_exit(offset=0, size=32)
     )
     target = pre.deploy_contract(
         code=Op.POP(call_opcode(address=callee))

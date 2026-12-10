@@ -1,21 +1,31 @@
 """
-Transaction calls A (CALL B(CALL C(RETURN) OOG) 'check buffers').
+Test the return data after a callee whose own sub-call returned data fails.
 
 Ported from:
 state_tests/stReturnDataTest/returndatasize_after_oog_after_deeperFiller.json
+
+@manually-enhanced: Do not overwrite. The hand-built out-of-gas loop is
+Om.OOG, the hardcoded call gas is dropped, and the caller's buffer and
+memory are pre-set so the expected empty buffer and untouched memory are
+observable.
 """
 
 import pytest
 from execution_testing import (
     Account,
     Alloc,
+    Bytecode,
+    Op,
     StateTestFiller,
     Transaction,
 )
-from execution_testing.vm import Op
+from execution_testing import Macros as Om
 
 REFERENCE_SPEC_GIT_PATH = "N/A"
 REFERENCE_SPEC_VERSION = "N/A"
+
+PRESET_VALUE = 0xFFFFFFFF
+MEMORY_WORD = 0x112233445566778899AABBCCDDEEFF
 
 
 @pytest.mark.ported_from(
@@ -23,67 +33,37 @@ REFERENCE_SPEC_VERSION = "N/A"
         "state_tests/stReturnDataTest/returndatasize_after_oog_after_deeperFiller.json"  # noqa: E501
     ],
 )
-@pytest.mark.valid_from("Cancun")
+@pytest.mark.valid_from("Byzantium")
 def test_returndatasize_after_oog_after_deeper(
     state_test: StateTestFiller,
     pre: Alloc,
+    prefill_buffer_call: Bytecode,
 ) -> None:
-    """Transaction calls A (CALL B(CALL C(RETURN) OOG) 'check buffers')."""
-    sender = pre.fund_eoa(amount=0x100000000000)
+    """
+    Call a contract that receives return data and then runs out of gas.
 
-    addr = pre.fund_eoa(amount=0x1000000000)  # noqa: F841
-    # Source: lll
-    # { (seq (MSTORE 0 255) (RETURN 0 32) )}
-    addr_3 = pre.deploy_contract(
-        code=Op.MSTORE(offset=0x0, value=0xFF)
-        + Op.RETURN(offset=0x0, size=0x20)
-        + Op.STOP,
+    The data its own sub-call returned dies with the failed frame: the
+    caller sees a failed call, an empty buffer and unwritten output memory.
+    """
+    deepest = pre.deploy_contract(
+        code=Op.MSTORE(offset=0, value=0xFF) + Op.RETURN(offset=0, size=32)
     )
-    # Source: lll
-    # { (seq (CALL 100000 <contract:0xbb00000000000000000000000000000000000000> 0 0 0 0 0) (while 1 (SSTORE 0 1)) )}  # noqa: E501
-    addr_2 = pre.deploy_contract(
-        code=Op.POP(
-            Op.CALL(
-                gas=0x186A0,
-                address=Op.PUSH20[addr_3],
-                value=0x0,
-                args_offset=0x0,
-                args_size=0x0,
-                ret_offset=0x0,
-                ret_size=0x0,
-            )
-        )
-        + Op.JUMPDEST
-        + Op.JUMPI(pc=0x34, condition=Op.ISZERO(0x1))
-        + Op.SSTORE(key=0x0, value=0x1)
-        + Op.JUMP(pc=0x25)
-        + Op.JUMPDEST
-        + Op.STOP,
-        balance=0x6400000000,
+    failing = pre.deploy_contract(
+        code=Op.POP(Op.CALL(address=deepest)) + Om.OOG
     )
-    # Source: lll
-    # { (seq (SSTORE 2 (CALL 100000 <contract:0x1000000000000000000000000000000000000002> 0 0 0 0 32)) (SSTORE 0 (RETURNDATASIZE))) (SSTORE 1 (MLOAD 0))}  # noqa: E501
     target = pre.deploy_contract(
-        code=Op.SSTORE(
-            key=0x2,
-            value=Op.CALL(
-                gas=0x186A0,
-                address=addr_2,
-                value=0x0,
-                args_offset=0x0,
-                args_size=0x0,
-                ret_offset=0x0,
-                ret_size=0x20,
-            ),
-        )
-        + Op.SSTORE(key=0x0, value=Op.RETURNDATASIZE)
-        + Op.SSTORE(key=0x1, value=Op.MLOAD(offset=0x0))
+        # Fill the buffer, so an untouched stale buffer would show.
+        code=prefill_buffer_call
+        + Op.MSTORE(offset=0, value=MEMORY_WORD)
+        + Op.SSTORE(key=2, value=Op.CALL(address=failing, ret_size=32))
+        + Op.SSTORE(key=0, value=Op.RETURNDATASIZE)
+        + Op.SSTORE(key=1, value=Op.MLOAD(offset=0))
         + Op.STOP,
-        storage={0: 0xFFFFFFFF, 1: 0xFFFFFFFF, 2: 0xFFFFFFFF},
+        storage={0: PRESET_VALUE, 1: PRESET_VALUE, 2: PRESET_VALUE},
     )
 
-    tx = Transaction(sender=sender, to=target, gas_limit=200000)
+    tx = Transaction(sender=pre.fund_eoa(), to=target)
 
-    post = {target: Account(storage={0: 0, 1: 0, 2: 0})}
+    post = {target: Account(storage={0: 0, 1: MEMORY_WORD, 2: 0})}
 
     state_test(pre=pre, post=post, tx=tx)
