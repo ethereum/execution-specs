@@ -5,6 +5,7 @@ Deployment tests for
 
 from typing import Any, Generator
 
+import pytest
 from execution_testing import (
     Alloc,
     Block,
@@ -53,6 +54,7 @@ def registration_block(
     )
 
 
+@pytest.mark.eels_base_coverage
 @EIPChecklist.SystemContract.Test.Deployment.Address()
 @EIPChecklist.SystemContract.Test.Deployment.Missing()
 @generate_system_contract_deploy_test(
@@ -71,6 +73,7 @@ def test_pq_validator_registration_contract_deployment(
     yield registration_block(pre, ValidatorPQRegistrationRequest)
 
 
+@pytest.mark.eels_base_coverage
 @EIPChecklist.SystemContract.Test.Deployment.Address()
 @EIPChecklist.SystemContract.Test.Deployment.Missing()
 @generate_system_contract_deploy_test(

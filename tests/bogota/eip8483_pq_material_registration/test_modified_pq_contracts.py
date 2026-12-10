@@ -20,7 +20,7 @@ from execution_testing import (
     generate_system_contract_error_test,
 )
 
-from .helpers import with_both_registrations
+from .helpers import PQ_REQUEST_CLASSES, with_both_registrations
 from .spec import ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
@@ -32,24 +32,18 @@ pytestmark = [
 ]
 
 
-@pytest.mark.parametrize(
-    "system_contract",
-    [
-        pytest.param(
-            ValidatorPQRegistrationRequest.system_contract_address,
-            id="validator",
-        ),
-        pytest.param(
-            BuilderPQRegistrationRequest.system_contract_address,
-            id="builder",
-        ),
-    ],
+@pytest.mark.with_all_system_contracts(
+    selector=lambda system_contract: (
+        system_contract
+        in {cls.system_contract_address for cls in PQ_REQUEST_CLASSES}
+    )
 )
 @EIPChecklist.SystemContract.Test.ContractSubstitution.RaisesException()
 @EIPChecklist.SystemContract.Test.ContractSubstitution.GasLimitSuccess()
 @EIPChecklist.SystemContract.Test.ContractSubstitution.GasLimitFailure()
 @EIPChecklist.SystemContract.Test.ExcessiveGas.SystemCall()
 @generate_system_contract_error_test()  # type: ignore[arg-type]
+@pytest.mark.eels_base_coverage
 def test_system_contract_errors() -> None:
     """
     A registration predeploy that runs out of gas, reverts or throws in the

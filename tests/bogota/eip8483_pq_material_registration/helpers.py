@@ -18,12 +18,14 @@ PQRequestClass = (
 )
 """Either request class, both of which build requests from a proof."""
 
-with_both_registrations = pytest.mark.parametrize(
-    "request_class",
-    [
-        pytest.param(ValidatorPQRegistrationRequest, id="validator"),
-        pytest.param(BuilderPQRegistrationRequest, id="builder"),
-    ],
+PQ_REQUEST_CLASSES: tuple[PQRequestClass, ...] = (
+    ValidatorPQRegistrationRequest,
+    BuilderPQRegistrationRequest,
+)
+"""The request classes of the two registration predeploys."""
+
+with_both_registrations = pytest.mark.with_all_system_contract_request_types(
+    selector=lambda request_class: request_class in PQ_REQUEST_CLASSES
 )
 """Parametrize a test with the validator and the builder request classes."""
 
