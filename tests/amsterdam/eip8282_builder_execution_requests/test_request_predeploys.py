@@ -180,7 +180,7 @@ def test_fee_getter(
 ) -> None:
     """
     A relay queues requests and then calls the predeploy with empty calldata,
-    which returns the current fee; calling it again with value attached
+    which returns the current fee; calling it again with any value attached
     reverts.
     """
     predeploy = request_class.system_contract_address
@@ -255,16 +255,20 @@ def test_fee_getter(
             storage.store_next(32, "getter_return_size"), Op.RETURNDATASIZE
         )
         + Op.SSTORE(storage.store_next(quoted_fee, "fee"), Op.MLOAD(0))
-        + Op.SSTORE(
-            storage.store_next(0, "getter_with_value_success"),
-            Op.CALL(Op.GAS, predeploy, 1, 0, 0, 0, 0),
-        )
     )
+    # Neither a small value, nor the fee, nor more than it.
+    rejected_values = (1, 2, quoted_fee, 10**18)
+    for value in rejected_values:
+        fee_getter += Op.SSTORE(
+            storage.store_next(0, f"getter_with_{value}_wei_success"),
+            Op.CALL(Op.GAS, predeploy, value, 0, 0, 0, 0),
+        )
     relay = pre.deploy_contract(
         relay_contract_code(
             requests, call_type=Op.CALL, extra_code=fee_getter
         ),
-        balance=queued_value + 1,
+        balance=queued_value + sum(rejected_values),
+        storage=storage.canary(),
     )
     tx = Transaction(
         sender=pre.fund_eoa(),
@@ -308,7 +312,7 @@ def test_fee_getter(
             )
         ],
         post={
-            relay: Account(storage=storage, balance=1),
+            relay: Account(storage=storage, balance=sum(rejected_values)),
             predeploy: Account(balance=queued_value),
         },
     )
