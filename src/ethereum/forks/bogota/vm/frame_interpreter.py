@@ -24,13 +24,13 @@ from ..exceptions import FrameTransactionExecutionError
 from ..fork_types import ExecutionGas, StateGas
 from ..state_tracker import (
     TransactionState,
-    commit_all_pending_delegations,
+    commit_pending_delegations,
     copy_tx_state,
     get_account,
     get_code,
     is_account_alive,
     restore_tx_state,
-    set_pending_delegation,
+    set_code,
 )
 from ..transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
@@ -56,7 +56,7 @@ from . import (
 )
 from .eoa_delegation import (
     ECDSA_DISABLED_DELEGATION_MARKER,
-    check_ecdsa_disabled_delegate,
+    NULL_ADDRESS,
     is_valid_delegation,
     resolve_delegated_code_address,
 )
@@ -411,7 +411,6 @@ def execute_default_set_delegate_code(
     tx_env: TransactionEnvironment,
     frame: Frame,
     gas_meter: GasMeter,
-    accessed_addresses: Set[Address],
 ) -> FrameStatus:
     """
     Execute the set-delegate operation of the protocol default code,
@@ -419,16 +418,12 @@ def execute_default_set_delegate_code(
     ECDSA-disabled delegation ([EIP-7851]) to the address in the
     frame's data.
 
-    The frame must open an atomic batch whose next frame is a `SENDER`
-    frame at the sender, so the new delegate runs in the same batch,
-    and the transaction must prove the sender's secp256k1 signature
-    over the canonical signature hash. Anything else reverts the frame.
-
-    The operation then applies `SETSELFDELEGATE` for the sender: the
-    delegate's access is charged and the delegate is checked as the
-    instruction does, halting the frame exceptionally on a delegate it
-    refuses. The instruction's own cost is not charged; the new
-    indicator is paid as state gas instead.
+    Malformed data, a zero delegate, or a transaction that does not prove
+    the sender's secp256k1 signature over the canonical signature hash,
+    reverts the frame. Otherwise the operation writes the indicator for
+    the sender at the write cost of `SETSELFDELEGATE`, and pays, as state
+    gas, for the new indicator and for the sender's account if it does
+    not exist yet.
 
     [EIP-7851]: https://eips.ethereum.org/EIPS/eip-7851
     """
@@ -437,40 +432,23 @@ def execute_default_set_delegate_code(
     tx = frame_context.tx
     tx_state = tx_env.state
 
-    # The selector, 12 bytes of zero padding, then the address.
+    # The selector, then the address.
     data = frame.data
-    if len(data) != SET_DELEGATE_DATA_LENGTH or any(data[4:16]):
+    if len(data) != SET_DELEGATE_DATA_LENGTH:
         return FrameStatus.FAILURE
-    delegate_address = Address(data[16:])
-
-    if FrameFlag.ATOMIC_BATCH not in frame.flags:
-        return FrameStatus.FAILURE
-    next_index = int(frame_context.current_frame_index) + 1
-    if next_index >= len(tx.frames):
-        return FrameStatus.FAILURE
-    next_frame = tx.frames[next_index]
-    if (
-        next_frame.mode != FrameMode.SENDER
-        or resolve_frame_target(tx, next_frame) != tx.sender
-    ):
+    delegate_address = Address(data[4:])
+    if delegate_address == NULL_ADDRESS:
         return FrameStatus.FAILURE
 
     if not proves_secp256k1_signature(tx_env, tx.sender):
         return FrameStatus.FAILURE
 
-    if delegate_address in accessed_addresses:
-        charge_gas_from_meter(gas_meter, GasCosts.WARM_ACCESS)
-    else:
-        accessed_addresses.add(delegate_address)
-        charge_gas_from_meter(gas_meter, GasCosts.COLD_ACCOUNT_ACCESS)
-
-    check_ecdsa_disabled_delegate(tx_state, delegate_address)
-
-    charge_frame_state_gas(frame_context, StateGasCosts.AUTH_BASE)
     if not is_account_alive(tx_state, tx.sender):
         charge_frame_state_gas(frame_context, StateGasCosts.NEW_ACCOUNT)
 
-    set_pending_delegation(
+    charge_gas_from_meter(gas_meter, GasCosts.OPCODE_SETSELFDELEGATE_WRITE)
+    charge_frame_state_gas(frame_context, StateGasCosts.AUTH_BASE)
+    set_code(
         tx_state,
         tx.sender,
         ECDSA_DISABLED_DELEGATION_MARKER + delegate_address,
@@ -723,12 +701,13 @@ def execute_frame(
     ):
         try:
             status = execute_default_set_delegate_code(
-                tx_env, frame, gas_meter, accessed_addresses
+                tx_env, frame, gas_meter
             )
         except ExceptionalHalt:
-            # A charge its pool could not cover, or a delegate the
-            # instruction refuses: the frame halts exceptionally,
-            # consuming its execution budget.
+            # A charge its pool could not cover: the frame halts
+            # exceptionally, consuming its execution budget.
+            # The state needs no rollback: the write, the operation's only
+            # state change, is its last step.
             restore_frame_context(tx_env, entry_snapshot)
             return FrameOutcome(
                 receipt=FrameReceipt(
@@ -743,7 +722,6 @@ def execute_frame(
                 accounts_to_delete=set(),
             )
         if status == FrameStatus.SUCCESS:
-            commit_all_pending_delegations(tx_state)
             journal.warm_addresses.update(accessed_addresses)
         return FrameOutcome(
             receipt=FrameReceipt(
@@ -798,7 +776,7 @@ def execute_frame(
         state=state_budget - Uint(frame_context.state_gas_left),
     )
     if evm.error is None:
-        commit_all_pending_delegations(tx_env.state)
+        commit_pending_delegations(tx_env.state)
         journal.warm_addresses.update(evm.accessed_addresses)
         journal.warm_storage_keys.update(evm.accessed_storage_keys)
         receipt = FrameReceipt(
