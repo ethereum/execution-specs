@@ -49,8 +49,8 @@ def ecrecover(evm: Evm) -> None:
     key, decides whether the signature counts. Looking up the vouch is free
     and is not an access to the account's storage.
     """
-    # Imported here so that the precompile mapping can import this module
-    # while `eoa_delegation` is itself being imported.
+    # These imports cause a circular import error
+    # if they're not moved inside this method
     from ...vm.eoa_delegation import (
         EOA_DELEGATED_CODE_LENGTH,
         EOA_DELEGATION_MARKER,
