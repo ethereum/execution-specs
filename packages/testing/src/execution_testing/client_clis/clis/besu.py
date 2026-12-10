@@ -471,12 +471,25 @@ class BesuExceptionMapper(ExceptionMapper):
             r"frame signature signer does not match the recovered signer|"
             r"Frame signature msg must be empty or a 32-byte digest|"
             r"Frame signature signer must be empty or a 20-byte address|"
-            r"Frame transaction must have at least one frame"
+            r"Frame transaction must have at least one frame|"
+            # PROOF frames (#4123).
+            r"frame flags \d+ not valid in mode \d+|"
+            r"proof frame \d+ does not lead the frames|"
+            r"proof frame \d+ has a state gas limit|"
+            r"proof frame \d+ has no claim or a zero key|"
+            # Decode-time rejections.
+            r"nonce keys must be empty|"
+            r"frame (?:state|execution) gas limit exceeds 2\^64-1"
         ),
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"SENDER frame \d+ executed before execution approval|"
             r"VERIFY frame \d+ failed|"
-            r"no frame approved payment for the transaction"
+            r"no frame approved payment for the transaction|"
+            r"the claim of PROOF frame \d+ does not hold"
+        ),
+        TransactionException.GASPRICE_OVERFLOW: (r"max fee exceeds 2\^256-1"),
+        TransactionException.PRIORITY_OVERFLOW: (
+            r"max priority fee per gas exceeds 2\^256-1"
         ),
         TransactionException.NONCE_MISMATCH_TOO_LOW: (
             r"(?:transaction invalid )?transaction nonce \d+ "
