@@ -14,6 +14,9 @@ state-dimension halves of those rollback scenarios are pinned in
 `test_state_gas.py`.
 """
 
+from typing import Any, Dict, List
+
+import ethereum_rlp as rlp
 import pytest
 from execution_testing import (
     Account,
@@ -30,9 +33,15 @@ from execution_testing import (
     Transaction,
 )
 
+from tests.amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
+
 from .helpers import (
+    blob_versioned_hashes,
     floor_binding_padding,
+    floor_boundary_tx,
+    floor_padding_code,
 )
+from .proof_helpers import DIGEST, protocol_verifier_proof
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -90,7 +99,7 @@ def test_calldata_floor_with_state_gas(
     state growth never rides free under the data floor. The frame data
     is the fewest bytes that bind the floor, or one byte less in
     `below_floor`, where the execution dimension binds again. An EOA
-    sender's signature bytes count toward the floor, while a contract
+    sender's proof frame counts toward the floor, while a contract
     sender carries none.
     """
     sender: Address
@@ -106,9 +115,9 @@ def test_calldata_floor_with_state_gas(
     write = Op.SSTORE(
         SLOT_CREATED, 1, key_warm=False, original_value=0, new_value=1
     )
-    # Pad execution so the signature bytes alone never bind the floor.
-    # The sender seeds the warm set, so its balance reads are warm.
-    padding = Op.POP(Op.BALANCE(address=sender, address_warm=True)) * 20
+    # Pad execution so the proof frame's bytes alone never bind the
+    # floor. The sender seeds the warm set, so its balance reads are warm.
+    padding = Op.POP(Op.BALANCE(address=sender, address_warm=True)) * 100
     worker_code = (
         padding + (write if with_state_write else Bytecode()) + Op.STOP
     )
@@ -137,16 +146,7 @@ def test_calldata_floor_with_state_gas(
             ],
         ).resolve_frames(fork)
 
-    def floor_binds(data_length: int) -> bool:
-        return build(data_length).frame_settlement(fork).floor_binds()
-
-    data_length = floor_binding_padding(floor_binds)
-    if not floor_bound:
-        data_length -= 1
-    tx = build(data_length)
-    # The premise of the test: the floor binds, or in `below_floor`
-    # falls short by the last byte.
-    assert tx.frame_settlement(fork).floor_binds() == floor_bound
+    tx = floor_boundary_tx(fork, floor_bound, build)
 
     state_test(
         pre=pre,
@@ -157,6 +157,203 @@ def test_calldata_floor_with_state_gas(
                 storage={SLOT_CREATED: 1 if with_state_write else 0}
             ),
         },
+    )
+
+
+RLP_PREFIXED_BYTE_MIN = 0x80
+"""The smallest byte RLP encodes behind a prefix rather than as itself."""
+
+RLP_SHORT_STRING_MAX = 55
+"""The longest string RLP encodes behind a one-byte prefix."""
+
+
+@pytest.mark.parametrize(
+    "floor_bound", [True, False], ids=["floor", "below_floor"]
+)
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "no_target",
+        "explicit_target",
+        "value_two_bytes",
+        "value_full_word",
+        "value_to_other_account",
+        "unused_budgets",
+        "data_one_low_byte",
+        "data_one_high_byte",
+        "data_short_string_max",
+        "data_long_string_min",
+        "blob_hashes",
+    ],
+)
+def test_calldata_floor_prices_encoded_frames(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    shape: str,
+    floor_bound: bool,
+) -> None:
+    """
+    Bind the calldata floor by its last byte, or fall one byte short, on
+    a transaction whose last frame varies one field's encoding. The floor
+    prices every encoded frame byte and nothing else: the per-frame and
+    value transfer costs and the blob versioned hashes stay out of it.
+    """
+    sender = pre.fund_eoa()
+    # Every candidate transaction is built with the same nonce.
+    nonce = int(sender.nonce)
+    post = {sender: Account(nonce=nonce + 1)}
+    # The values on each RLP encoding edge, and the premise that each
+    # encodes as its edge says.
+    low_byte = bytes([RLP_PREFIXED_BYTE_MIN - 1])
+    high_byte = bytes([RLP_PREFIXED_BYTE_MIN])
+    short_max = b"\x01" * RLP_SHORT_STRING_MAX
+    long_min = b"\x01" * (RLP_SHORT_STRING_MAX + 1)
+    assert rlp.encode(low_byte) == b"\x7f"
+    assert rlp.encode(high_byte) == b"\x81\x80"
+    assert len(rlp.encode(short_max)) == RLP_SHORT_STRING_MAX + 1
+    assert len(rlp.encode(long_min)) == RLP_SHORT_STRING_MAX + 3
+    blob_hashes = None
+    probe: Dict[str, Any] = {}
+    if shape == "no_target":
+        pass
+    elif shape == "explicit_target":
+        probe = {"target": sender}
+    elif shape == "value_two_bytes":
+        # An integer encodes as its big-endian bytes.
+        probe = {"value": int.from_bytes(high_byte, "big")}
+    elif shape == "value_full_word":
+        # No sender can cover it, so the frame reverts at entry; the
+        # floor prices its encoding all the same.
+        probe = {"value": 1 << 255, "outcome": FrameOutcome.REVERT}
+    elif shape == "value_to_other_account":
+        recipient = pre.fund_eoa(amount=1)
+        probe = {
+            "target": recipient,
+            "value": 1,
+            "logs": [transfer_log(sender, recipient, 1)],
+        }
+        post[recipient] = Account(balance_change=1)
+    elif shape == "unused_budgets":
+        # Unused budgets are refunded, so their bytes cost only the floor.
+        probe = {"gas_limit_delta": 1 << 20, "state_gas_limit_delta": 1 << 20}
+    elif shape == "data_one_low_byte":
+        probe = {"data": low_byte}
+    elif shape == "data_one_high_byte":
+        probe = {"data": high_byte}
+    elif shape == "data_short_string_max":
+        probe = {"data": short_max}
+    elif shape == "data_long_string_min":
+        probe = {"data": long_min}
+    elif shape == "blob_hashes":
+        blob_hashes = blob_versioned_hashes(fork.max_blobs_per_tx())
+    else:
+        raise ValueError(f"unknown probe shape: {shape}")
+    # The probe pays an account without code, so only its entry access.
+    probe = {
+        "logs": [],
+        "gas_limit_delta": 0,
+        "state_gas_limit_delta": 0,
+        **probe,
+    }
+
+    def frames(
+        worker: Address, worker_code: Bytecode, data_length: int
+    ) -> List[Frame]:
+        # Each frame is budgeted exactly what it spends, so the execution
+        # dimension is known to the byte.
+        return [
+            Frame.proof(sender),
+            # The default code approves without drawing execution gas.
+            Frame.verify(
+                code=Bytecode(), gas_limit_delta=0, state_gas_limit_delta=0
+            ),
+            Frame.default(
+                target=worker,
+                code=worker_code,
+                gas_limit_delta=0,
+                state_gas_limit_delta=0,
+                data=bytes(data_length),
+            ),
+            Frame.sender(**probe),
+        ]
+
+    # Any address stands in for the worker: all encode to the same size.
+    worker_code = floor_padding_code(fork, frames(sender, Bytecode(), 0))
+    worker = pre.deploy_contract(code=worker_code)
+
+    def build(data_length: int) -> Transaction:
+        return Transaction(
+            sender=sender,
+            nonce=nonce,
+            blob_versioned_hashes=blob_hashes,
+            frames=frames(worker, worker_code, data_length),
+        ).resolve_frames(fork)
+
+    state_test(
+        pre=pre, tx=floor_boundary_tx(fork, floor_bound, build), post=post
+    )
+
+
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.parametrize(
+    "floor_bound", [True, False], ids=["floor", "below_floor"]
+)
+def test_calldata_floor_prices_proof_frames(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    floor_bound: bool,
+) -> None:
+    """
+    Bind the calldata floor by its last byte, or fall one byte short, on
+    a transaction carrying a proof for each protocol verifier. The floor
+    prices a proof frame's whole encoding, proof included, while the
+    standard intrinsic prices the proof by its length.
+    """
+    sender = pre.fund_eoa()
+    # Every candidate transaction is built with the same nonce.
+    nonce = int(sender.nonce)
+
+    def frames(
+        worker: Address, worker_code: Bytecode, data_length: int
+    ) -> List[Frame]:
+        proofs = [Frame.proof(sender)]
+        if protocol_verifier != sender.proof_verifier:
+            # The default code needs the sender's own proof besides.
+            proofs.append(
+                protocol_verifier_proof(protocol_verifier, sender, msg=DIGEST)
+            )
+        return proofs + [
+            # The default code approves without drawing execution gas.
+            Frame.verify(
+                code=Bytecode(), gas_limit_delta=0, state_gas_limit_delta=0
+            ),
+            Frame.default(
+                target=worker,
+                code=worker_code,
+                gas_limit_delta=0,
+                state_gas_limit_delta=0,
+                data=bytes(data_length),
+            ),
+        ]
+
+    # Any address stands in for the worker: all encode to the same size.
+    worker_code = floor_padding_code(fork, frames(sender, Bytecode(), 0))
+    worker = pre.deploy_contract(code=worker_code)
+
+    def build(data_length: int) -> Transaction:
+        return Transaction(
+            sender=sender,
+            nonce=nonce,
+            frames=frames(worker, worker_code, data_length),
+        ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=floor_boundary_tx(fork, floor_bound, build),
+        post={sender: Account(nonce=nonce + 1)},
     )
 
 

@@ -11,7 +11,7 @@ Rules decidable from the transaction alone are in
 transaction level.
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import pytest
 from execution_testing import (
@@ -136,7 +136,10 @@ cross it in either dimension.
 """
 
 CAPACITY_EXECUTION_GAS = 50_000
-"""Execution budget of the state-dimension capacity cases."""
+"""Execution budget of the state- and floor-dimension capacity cases."""
+
+CAPACITY_FLOOR_DATA_LENGTH = 3_000
+"""Frame data whose calldata floor outweighs `CAPACITY_EXECUTION_GAS`."""
 
 
 @pytest.mark.parametrize(
@@ -156,6 +159,13 @@ CAPACITY_EXECUTION_GAS = 50_000
             id="state_reservation_above_limit",
             marks=pytest.mark.exception_test,
         ),
+        pytest.param("floor", 0, id="floor_reservation_at_limit"),
+        pytest.param(
+            "floor",
+            1,
+            id="floor_reservation_above_limit",
+            marks=pytest.mark.exception_test,
+        ),
     ],
 )
 def test_block_capacity_reservations(
@@ -170,10 +180,10 @@ def test_block_capacity_reservations(
 
     A frame transaction's explicit budgets make its reservations exact:
     the intrinsic cost plus the frames' execution budgets in the
-    execution dimension, the frames' state budgets in the state
-    dimension. A reservation at the block's gas limit is includable;
-    one unit above leaves the transaction unincludable and the block
-    invalid.
+    execution dimension, or the calldata floor where it is larger, and
+    the frames' state budgets in the state dimension. A reservation at
+    the block's gas limit is includable; one unit above leaves the
+    transaction unincludable and the block invalid.
     """
     sender = pre.deploy_contract(
         code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT),
@@ -185,21 +195,48 @@ def test_block_capacity_reservations(
         frames=1,
         return_cost_deducted_prior_execution=True,
     )
+    block_gas_limit = BLOCK_GAS_LIMIT
+    frames: List[Frame]
     if dimension == "execution":
-        execution_budget = BLOCK_GAS_LIMIT - intrinsic + excess
-        state_budget = 0
+        frames = [
+            Frame.verify(
+                gas_limit=BLOCK_GAS_LIMIT - intrinsic + excess,
+                state_gas_limit=0,
+            )
+        ]
+    elif dimension == "state":
+        frames = [
+            Frame.verify(
+                gas_limit=CAPACITY_EXECUTION_GAS,
+                state_gas_limit=BLOCK_GAS_LIMIT + excess,
+            )
+        ]
+    elif dimension == "floor":
+        frames = [
+            Frame.verify(gas_limit=CAPACITY_EXECUTION_GAS, state_gas_limit=0),
+            Frame.default(
+                gas_limit=0,
+                state_gas_limit=0,
+                data=bytes(CAPACITY_FLOOR_DATA_LENGTH),
+            ),
+        ]
+        # The floor moves in whole bytes, so the block limit is set to it.
+        block_gas_limit = (
+            fork.frame_transaction_data_floor_cost_calculator()(frames=frames)
+            - excess
+        )
+        # The premise of the case: only the floor reaches the limit.
+        standard = fork.frame_transaction_intrinsic_cost_calculator()(
+            frames=frames, return_cost_deducted_prior_execution=True
+        ) + sum(int(frame.gas_limit) for frame in frames)
+        assert standard < block_gas_limit
     else:
-        execution_budget = CAPACITY_EXECUTION_GAS
-        state_budget = BLOCK_GAS_LIMIT + excess
+        raise ValueError(f"unknown dimension: {dimension}")
 
     tx = Transaction(
         sender=sender,
         nonce=1,
-        frames=[
-            Frame.verify(
-                gas_limit=execution_budget, state_gas_limit=state_budget
-            )
-        ],
+        frames=frames,
         error=(
             TransactionException.GAS_ALLOWANCE_EXCEEDED if excess else None
         ),
@@ -210,7 +247,7 @@ def test_block_capacity_reservations(
         blocks=[
             Block(
                 txs=[tx],
-                gas_limit=BLOCK_GAS_LIMIT,
+                gas_limit=block_gas_limit,
                 exception=(
                     [
                         BlockException.GAS_USED_OVERFLOW,
@@ -222,5 +259,5 @@ def test_block_capacity_reservations(
             )
         ],
         post={sender: Account(nonce=1 if excess else 2)},
-        genesis_environment=Environment(gas_limit=BLOCK_GAS_LIMIT),
+        genesis_environment=Environment(gas_limit=block_gas_limit),
     )

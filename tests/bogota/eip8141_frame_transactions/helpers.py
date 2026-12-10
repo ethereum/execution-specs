@@ -16,9 +16,11 @@ from execution_testing import (
     Bytes,
     Fork,
     Frame,
+    GasConsumer,
     Hash,
     Op,
     Transaction,
+    add_kzg_version,
 )
 from execution_testing.base_types import CamelModel
 from pydantic import TypeAdapter
@@ -26,18 +28,20 @@ from pydantic import TypeAdapter
 from .spec import Spec
 
 MAX_FLOOR_PADDING = 1 << 16
-"""Upper bound of the floor-binding padding search, far above any case."""
+"""Default upper bound of the floor-binding padding search."""
 
 
-def floor_binding_padding(floor_binds: Callable[[int], bool]) -> int:
+def floor_binding_padding(
+    floor_binds: Callable[[int], bool], upper_bound: int = MAX_FLOOR_PADDING
+) -> int:
     """
     Return the fewest bytes of frame data for which `floor_binds` holds.
 
     With that padding the calldata floor binds by the smallest margin the
     data allows, and one byte less leaves it unbound, so a client that
-    miscounts the charged data by a single byte charges the wrong side.
+    miscounts the encoded frames by a single byte charges the wrong side.
     """
-    low, high = 0, MAX_FLOOR_PADDING
+    low, high = 0, upper_bound
     assert not floor_binds(low) and floor_binds(high)
     while high - low > 1:
         middle = (low + high) // 2
@@ -46,6 +50,43 @@ def floor_binding_padding(floor_binds: Callable[[int], bool]) -> int:
         else:
             low = middle
     return high
+
+
+def floor_boundary_tx(
+    fork: Fork, floor_bound: bool, build: Callable[[int], Transaction]
+) -> Transaction:
+    """
+    Return `build`'s transaction with the fewest padding bytes that bind
+    the calldata floor, or one byte fewer when not `floor_bound`.
+    """
+
+    def floor_binds(data_length: int) -> bool:
+        return build(data_length).frame_settlement(fork).floor_binds()
+
+    data_length = floor_binding_padding(floor_binds)
+    if not floor_bound:
+        data_length -= 1
+    # The premise of the pair: one byte more or fewer flips the side.
+    neighbor = data_length + 1 if not floor_bound else data_length - 1
+    assert floor_binds(neighbor) != floor_bound
+    tx = build(data_length)
+    assert tx.frame_settlement(fork).floor_binds() == floor_bound
+    return tx
+
+
+def floor_padding_code(fork: Fork, frames: Sequence[Frame]) -> GasConsumer:
+    """
+    Return code burning the calldata floor of `frames`, so that a
+    transaction running it alongside them never binds the floor before
+    it carries padding data.
+    """
+    floor = fork.frame_transaction_data_floor_cost_calculator()
+    return GasConsumer(gas=floor(frames=frames), fork=fork)
+
+
+def blob_versioned_hashes(count: int) -> List[Hash]:
+    """Return `count` versioned hashes for a transaction to carry."""
+    return add_kzg_version(list(range(1, count + 1)), 1)
 
 
 def expiry_verifier_gas(fork: Fork) -> int:
