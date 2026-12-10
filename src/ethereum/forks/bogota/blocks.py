@@ -19,13 +19,11 @@ from ethereum_types.numeric import U64, U256, Uint
 
 from ethereum.crypto.hash import Hash32
 from ethereum.state import Address, Root
+from ethereum.utils import ssz
 from ethereum.utils.ssz import (
     ProgressiveSszContainer,
     SszContainer,
     compatible_union,
-    decode,
-    encode,
-    hash_tree_root,
     progressive_byte_list,
     progressive_list,
     ssz_list,
@@ -543,7 +541,9 @@ def frame_receipt_trie_value(receipt: FrameTransactionReceipt) -> Bytes:
     receipt: the transaction type followed by the receipt's
     `hash_tree_root`.
     """
-    return b"\x06" + hash_tree_root(receipt, FrameTransactionReceiptOptions)
+    return b"\x06" + ssz.hash_tree_root(
+        receipt, FrameTransactionReceiptOptions
+    )
 
 
 def encode_receipt(
@@ -569,7 +569,7 @@ def encode_receipt(
     elif isinstance(tx, SetCodeTransaction):
         return b"\x04" + rlp.encode(receipt)
     elif isinstance(tx, FrameTransaction):
-        return b"\x06" + encode(receipt, FrameTransactionReceiptOptions)
+        return b"\x06" + ssz.encode(receipt, FrameTransactionReceiptOptions)
     else:
         assert isinstance(receipt, Receipt)
         return receipt
@@ -596,7 +596,7 @@ def decode_receipt(
     """
     if isinstance(receipt, Bytes):
         if receipt[0] == 6:
-            return decode(FrameTransactionReceiptOptions, receipt[1:])
+            return ssz.decode(FrameTransactionReceiptOptions, receipt[1:])
         assert receipt[0] in (1, 2, 3, 4)
         return rlp.decode_to(Receipt, receipt[1:])
     else:

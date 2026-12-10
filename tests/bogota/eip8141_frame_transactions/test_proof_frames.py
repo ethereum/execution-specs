@@ -491,6 +491,50 @@ def test_proof_frame_static_constraints_transaction(
     transaction_test(pre=pre, tx=tx.resolve_frames(fork))
 
 
+@pytest.mark.parametrize(
+    "proofs",
+    [
+        pytest.param([], id="no_proof"),
+        pytest.param(
+            [b"\x5a"], id="one_proof", marks=pytest.mark.exception_test
+        ),
+        pytest.param(
+            [b""], id="one_empty_proof", marks=pytest.mark.exception_test
+        ),
+    ],
+)
+def test_proof_without_proof_frame(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    proofs: List[bytes],
+) -> None:
+    """
+    Reject a transaction that carries a proof but no proof frame: the
+    proofs are counted against the proof frames even when there is none.
+    """
+    # A contract sender approves through its code, so the transaction is
+    # valid without a proof frame and only the proof makes it invalid.
+    sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**18)
+    target = body_target(pre)
+    valid = not proofs
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[Frame.verify(code=APPROVE_ALL), body(target)],
+        proofs=[Bytes(proof) for proof in proofs],
+        error=None if valid else INVALID_FORMAT,
+    ).resolve_frames(fork)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=2 if valid else 1),
+            target: Account(storage={SLOT_EXECUTED: 1} if valid else {}),
+        },
+    )
+
+
 @pytest.mark.parametrize("proof_count", [2, 4])
 def test_leading_proof_frames(
     state_test: StateTestFiller,

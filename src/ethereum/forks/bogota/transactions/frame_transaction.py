@@ -26,14 +26,12 @@ from ethereum_types.numeric import U32, U64, U256, Uint, ulen
 from ethereum.crypto.hash import Hash32, keccak256
 from ethereum.exceptions import NonceOverflowError
 from ethereum.state import Address
-from ethereum.utils.byte import left_pad_zero_bytes
+from ethereum.utils import ssz
+from ethereum.utils.byte import left_pad_zero_bytes, right_pad_zero_bytes
 from ethereum.utils.ssz import (
     ProgressiveSszContainer,
     SszContainer,
     compatible_union,
-    decode,
-    encode,
-    hash_tree_root,
     progressive_byte_list,
     progressive_list,
     uint,
@@ -753,10 +751,10 @@ def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
     [pf]: ref:ethereum.forks.bogota.transactions.frame_transaction.ProofFrame
     """  # noqa: E501
     signing_data = SigningData(
-        object_root=hash_tree_root(tx.payload, TransactionPayload),
-        domain=Bytes32(DOMAIN_FRAME_TX + b"\x00" * 28),
+        object_root=ssz.hash_tree_root(tx.payload, TransactionPayload),
+        domain=Bytes32(right_pad_zero_bytes(DOMAIN_FRAME_TX, 32)),
     )
-    return Hash32(sha256(encode(signing_data)).digest())
+    return Hash32(sha256(ssz.encode(signing_data)).digest())
 
 
 def decode_frame_transaction(data: Bytes) -> FrameTransaction:
@@ -768,10 +766,10 @@ def decode_frame_transaction(data: Bytes) -> FrameTransaction:
     the value it yields, so the value is encoded again and compared.
     """
     try:
-        tx = decode(FrameTransaction, data)
+        tx = ssz.decode(FrameTransaction, data)
     except Exception as e:
         raise InvalidFrameError("invalid frame transaction encoding") from e
-    if encode(tx) != data:
+    if ssz.encode(tx) != data:
         raise InvalidFrameError("non-canonical frame transaction encoding")
     return tx
 
@@ -791,7 +789,7 @@ def compute_frame_transaction_hash(tx: FrameTransaction) -> Hash32:
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameTransaction.payload
     """  # noqa: E501
-    return keccak256(b"\x06" + hash_tree_root(tx))
+    return keccak256(b"\x06" + ssz.hash_tree_root(tx))
 
 
 @final
@@ -836,7 +834,13 @@ def validate_proof_frame(tx: FrameTransaction, index: int) -> None:
     gas budget is zero, its claim's `key` is not zero, and it holds the
     length of its proof.
 
+    This relies on [`validate_frame_transaction`][v] having checked that
+    the transaction holds exactly one proof per proof frame: as the proof
+    frames lead the list, the frame's index is then also the index of its
+    proof.
+
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [v]: ref:ethereum.forks.bogota.transactions.frame_transaction.validate_frame_transaction
     """  # noqa: E501
     frame = tx.frames[index]
     assert isinstance(frame, ProofFrame)

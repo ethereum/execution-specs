@@ -22,7 +22,7 @@ from ethereum.exceptions import (
     NonceOverflowError,
 )
 from ethereum.state import Address
-from ethereum.utils.ssz import encode, hash_tree_root
+from ethereum.utils import ssz
 
 from ..exceptions import (
     BlobCountExceededError,
@@ -580,7 +580,7 @@ def encode_transaction(tx: Transaction) -> LegacyTransaction | Bytes:
     elif isinstance(tx, SetCodeTransaction):
         return b"\x04" + rlp.encode(tx)
     elif isinstance(tx, FrameTransaction):
-        return b"\x06" + encode(tx)
+        return b"\x06" + ssz.encode(tx)
     else:
         raise Exception(f"Unable to encode transaction of type {type(tx)}")
 
@@ -596,7 +596,7 @@ def transaction_trie_value(tx: Transaction) -> LegacyTransaction | Bytes:
     [th]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_transaction_hash
     """  # noqa: E501
     if isinstance(tx, FrameTransaction):
-        return b"\x06" + hash_tree_root(tx)
+        return b"\x06" + ssz.hash_tree_root(tx)
     return encode_transaction(tx)
 
 
