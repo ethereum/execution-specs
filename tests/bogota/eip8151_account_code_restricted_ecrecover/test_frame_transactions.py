@@ -263,3 +263,60 @@ def test_helper_frame_warms_signer(
     )
 
     state_test(pre=pre, post={probe: Account(storage=storage)}, tx=tx)
+
+
+@pytest.mark.parametrize(
+    "warming_frame",
+    [
+        pytest.param(False, id="cold-owner", marks=pytest.mark.exception_test),
+        pytest.param(True, id="warming-verify-frame"),
+    ],
+)
+def test_verify_frame_fixed_gas(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    warming_frame: bool,
+) -> None:
+    """
+    Test that a contract sender whose `VERIFY` frame forwards the flat fee
+    ecrecover charged before the restriction invalidates the transaction
+    while its owner is cold, and approves once an earlier `VERIFY` frame
+    has read the owner's balance.
+    """
+    owner = pre.fund_eoa()
+    sender = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, INPUT_SIZE)
+        + Op.POP(recover(gas=LEGACY_FIXED_GAS))
+        + Conditional(
+            condition=Op.EQ(Op.MLOAD(OUTPUT_OFFSET), owner),
+            if_true=APPROVE_ALL,
+            if_false=Op.REVERT(0, 0),
+        ),
+        balance=10**18,
+    )
+
+    # The warming frame only reads the owner and approves nothing.
+    warming_frames = []
+    if warming_frame:
+        warmer = pre.deploy_contract(Op.POP(Op.BALANCE(owner)) + Op.STOP)
+        warming_frames.append(
+            Frame.verify(flags=Spec8141.APPROVE_NONE, target=warmer)
+        )
+
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=[*warming_frames, Frame.verify(data=signed_input(owner))],
+        error=(
+            None
+            if warming_frame
+            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
+        ),
+    )
+
+    # Only an approved transaction increments the sender's nonce.
+    state_test(
+        pre=pre,
+        post={sender: Account(nonce=2 if warming_frame else 1)},
+        tx=tx,
+    )
