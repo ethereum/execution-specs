@@ -87,10 +87,12 @@ class FeeSystemContractRequest(SystemContractRequest):
 
     Subclasses set the contract address, the per-block caps, the fee
     parameters and the record width, and implement `from_index` to build a
-    request from a sequential index. The queue storage layout follows the
-    EIP-7002 predeploy: excess, count, queue head and queue tail each take a
-    slot, and queued records occupy `slots_per_request` consecutive slots
-    from `queue_offset` onward.
+    request from a sequential index. A contract that takes requests before
+    its fork also sets `excess_pre_fork` and `pre_fork_fee`, the fixed fee
+    it charges until its first system call. The queue storage layout
+    follows the EIP-7002 predeploy: excess, count, queue head and queue tail
+    each take a slot, and queued records occupy `slots_per_request`
+    consecutive slots from `queue_offset` onward.
     """
 
     fee: int = 0
@@ -108,6 +110,20 @@ class FeeSystemContractRequest(SystemContractRequest):
     """When the excess fee is recalculated."""
     slots_per_request: ClassVar[int]
     """Storage slots each queued record occupies."""
+    excess_pre_fork: ClassVar[int | None] = None
+    """
+    Value the contract's constructor stores in the excess slot, if the
+    contract takes requests before its fork. While it is stored every
+    request pays `pre_fork_fee`, and the first system call replaces it with
+    a zero excess.
+    """
+    pre_fork_fee: ClassVar[int | None] = None
+    """Fixed fee charged while `excess_pre_fork` is stored."""
+    uniform_request_gas: ClassVar[bool] = True
+    """
+    Whether every request that `from_index` builds costs the same gas to
+    queue, so that the gas measured for one applies to the others.
+    """
 
     excess_slot: ClassVar[int] = 0
     count_slot: ClassVar[int] = 1
@@ -122,34 +138,55 @@ class FeeSystemContractRequest(SystemContractRequest):
 
     @classmethod
     def get_fee(cls, excess: int) -> int:
-        """Return the fee charged for the given excess request count."""
+        """
+        Return the fee charged for the given excess request count, or the
+        fixed fee when `excess` is `excess_pre_fork`.
+        """
+        if excess == cls.excess_pre_fork:
+            assert cls.pre_fork_fee is not None
+            return cls.pre_fork_fee
         return fake_exponential(cls.min_fee, excess, cls.fee_update_fraction)
 
     @classmethod
     def get_excess(cls, previous_excess: int, count: int) -> int:
-        """Return the new excess after a block processing `count` requests."""
+        """
+        Return the new excess after a block processing `count` requests.
+
+        The first system call finds `excess_pre_fork` stored and starts from
+        a zero excess, whatever the count.
+        """
+        if previous_excess == cls.excess_pre_fork:
+            return 0
         return max(0, previous_excess + count - cls.target_per_block)
+
+    @classmethod
+    def get_enqueue_fee(cls, excess: int, queued: int) -> int:
+        """
+        Return the fee a request must pay while `excess` is stored, after
+        `queued` requests in its block.
+
+        With "call" processing, requests already queued this block beyond the
+        target raise the fee for the next one; with "block" processing the fee
+        changes only at the block's system call. While `excess_pre_fork` is
+        stored the fee is fixed with either one.
+        """
+        if excess == cls.excess_pre_fork:
+            return cls.get_fee(excess)
+        if cls.excess_fee_processing == "call":
+            return cls.get_fee(excess + max(queued - cls.target_per_block, 0))
+        elif cls.excess_fee_processing == "block":
+            return cls.get_fee(excess)
+        raise ValueError(
+            f"unhandled fee processing {cls.excess_fee_processing}"
+        )
 
     @classmethod
     def get_enqueue_fees(cls, count: int) -> List[int]:
         """
         Return the fee each of `count` requests enqueued in one block must pay
         when no excess is stored.
-
-        With "call" processing, requests already queued this block beyond the
-        target raise the fee for the next one; with "block" processing the fee
-        changes only at the block's system call.
         """
-        if cls.excess_fee_processing == "call":
-            return [
-                cls.get_fee(max(i - cls.target_per_block, 0))
-                for i in range(count)
-            ]
-        elif cls.excess_fee_processing == "block":
-            return [cls.get_fee(0)] * count
-        raise ValueError(
-            f"unhandled fee processing {cls.excess_fee_processing}"
-        )
+        return [cls.get_enqueue_fee(0, queued) for queued in range(count)]
 
     @classmethod
     def get_n_fee_increments(cls, n: int) -> List[int]:

@@ -35,6 +35,7 @@ from .fixtures import BaseFixture, FixtureCollector
 from .forks import (
     BuilderDepositRequest,
     BuilderExitRequest,
+    BuilderPQRegistrationRequest,
     ConsolidationRequest,
     DelegationDesignation,
     DepositRequest,
@@ -46,6 +47,7 @@ from .forks import (
     SystemCallPhase,
     SystemContractRequest,
     TransitionFork,
+    ValidatorPQRegistrationRequest,
     WithdrawalRequest,
     create_deposit_log_bytes,
 )
@@ -260,6 +262,8 @@ __all__ = (
     "Opcodes",
     "Operands",
     "P256Signature",
+    "BuilderPQRegistrationRequest",
+    "ValidatorPQRegistrationRequest",
     "ParameterSet",
     "RecipientType",
     "ReferenceSpec",
