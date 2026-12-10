@@ -37,3 +37,5 @@ class Spec:
     # While the excess slot holds `EXCESS_INHIBITOR`, registrations revert. A
     # system call with calldata stores it, and the next one without clears it.
     EXCESS_INHIBITOR = 2**256 - 1
+    # The caller of the system calls. The addresses next to it are ordinary.
+    SYSTEM_ADDRESS = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE

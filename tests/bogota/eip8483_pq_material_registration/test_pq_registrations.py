@@ -40,6 +40,7 @@ from .helpers import (
     queue_storage,
     record_storage,
     registration_logs,
+    relay,
     seeded_records,
     with_both_registrations,
 )
@@ -679,6 +680,69 @@ def test_registration_inhibited(
 
 @pytest.mark.pre_alloc_mutable
 @with_both_registrations
+@pytest.mark.parametrize(
+    "caller",
+    [
+        pytest.param(
+            Address(Spec.SYSTEM_ADDRESS + 1), id="above_system_address"
+        ),
+        pytest.param(
+            Address(Spec.SYSTEM_ADDRESS - 1), id="below_system_address"
+        ),
+    ],
+)
+def test_callers_next_to_system_address(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: PQRequestClass,
+    caller: Address,
+) -> None:
+    """
+    The addresses on either side of the system address are ordinary
+    callers: the fee getter returns the fee, a one-byte call reverts, and a
+    registration is queued under the caller's address.
+    """
+    predeploy = request_class.system_contract_address
+    fee = request_class.get_fee(0)
+    request = request_class.from_index(0).copy(fee=fee)
+    made = relay(
+        predeploy,
+        RelayCall(b"", 0, success=True, fee=fee),
+        RelayCall(b"\x01", 0, success=False),
+        RelayCall(request.calldata, fee, success=True),
+    )
+    # No key controls these addresses, so the relay is placed at them.
+    pre[caller] = Account(
+        code=made.code, balance=made.funds, storage=made.storage.canary()
+    )
+    record = request.with_source_address(caller)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=pre.fund_eoa(),
+                        to=caller,
+                        data=made.calldata,
+                        expected_receipt=TransactionReceipt(
+                            logs=registration_logs(predeploy, record)
+                        ),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests(record)),
+            )
+        ],
+        post={
+            caller: Account(storage=made.storage, balance=0),
+            predeploy: Account(balance=fee, storage=record_storage(record, 0)),
+        },
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@with_both_registrations
 @EIPChecklist.SystemContract.Test.Inputs.Boundary()
 def test_backlog_drains_first(
     blockchain_test: BlockchainTestFiller,
@@ -784,6 +848,79 @@ def test_backlog_drains_first(
             predeploy: Account(
                 balance=sum(request.value for request in new_requests)
                 + late_request.value
+            )
+        },
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@with_both_registrations
+@pytest.mark.parametrize(
+    "beyond_max",
+    [
+        pytest.param(-1, id="max_minus_1"),
+        pytest.param(0, id="max"),
+        *(pytest.param(n, id=f"max_plus_{n}") for n in range(2, 9)),
+    ],
+)
+def test_queue_around_max_per_block(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: PQRequestClass,
+    beyond_max: int,
+) -> None:
+    """
+    A queue that doesn't start at slot zero returns at most the per-block
+    maximum in a block, moving its head past those, and the rest in the
+    next; it resets its head and tail once empty.
+    """
+    predeploy = request_class.system_contract_address
+    max_per_block = request_class.max_per_block
+    head = 3
+    records = seeded_records(request_class, max_per_block + beyond_max)
+    storage = queue_storage(records, head=head)
+    pre.update_account(predeploy, storage=storage)
+    first, rest = records[:max_per_block], records[max_per_block:]
+    # Each block's system call is its only change.
+    if rest:
+        first_changes = [
+            BalStorageSlot.from_changes(
+                request_class.queue_head_slot, (1, head + max_per_block)
+            )
+        ]
+    else:
+        first_changes = [
+            BalStorageSlot.from_changes(request_class.queue_head_slot, (1, 0)),
+            BalStorageSlot.from_changes(request_class.queue_tail_slot, (1, 0)),
+        ]
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                header_verify=Header(requests_hash=Requests(*first)),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            storage_changes=first_changes
+                        )
+                    }
+                ),
+            ),
+            Block(header_verify=Header(requests_hash=Requests(*rest))),
+        ],
+        post={
+            # Dequeuing leaves the records' slots behind.
+            predeploy: Account(
+                storage={
+                    slot: value
+                    for slot, value in storage.items()
+                    if slot
+                    not in (
+                        request_class.queue_head_slot,
+                        request_class.queue_tail_slot,
+                    )
+                }
             )
         },
     )
