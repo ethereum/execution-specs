@@ -6,6 +6,10 @@ A recovery is charged an account access to the recovered address and a code
 read on top of the base fee, before the account is read. Without the gas for
 these the call runs out of gas: it neither warms the address nor reads the
 account, and an address that was already warm stays warm.
+
+The base fee is two warm accesses below the flat fee ecrecover charged
+before, so that recovering a warm address costs that flat fee and a caller
+that forwards it as a fixed amount still recovers a warm signer.
 """
 
 from typing import Callable
@@ -28,6 +32,7 @@ from execution_testing import (
     StateTestFiller,
     Storage,
     Transaction,
+    TransactionReceipt,
 )
 
 from ...frontier.precompiles.spec import EcrecoverInput
@@ -35,18 +40,77 @@ from .helpers import (
     CONTRACT_CODE,
     DIGEST,
     INPUT_SIZE,
+    LEGACY_FIXED_GAS,
     OUTPUT_OFFSET,
+    SECP256K1N,
     SENTINEL,
     fund_signer,
     recover,
     signed_input,
 )
-from .spec import ref_spec_8151
+from .spec import Spec, ref_spec_8151
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8151.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8151.version
 
 pytestmark = pytest.mark.valid_from("EIP8151")
+
+warmed_by_cases = pytest.mark.parametrize(
+    "warmed_by",
+    [
+        pytest.param(None, id="cold"),
+        pytest.param("access-list", id="access-list"),
+        pytest.param("balance", id="balance"),
+        pytest.param("ecrecover", id="prior-recovery"),
+    ],
+)
+"""Ways the signer is warmed before the recovery under test, if at all."""
+
+
+def warm_signer(
+    warmed_by: str | None, signer: EOA
+) -> tuple[Bytecode, list[AccessList] | None]:
+    """
+    Return the code that warms the signer before the recovery under test,
+    run once the input is in memory, and the transaction's access list.
+    """
+    if warmed_by is None:
+        return Bytecode(), None
+    elif warmed_by == "access-list":
+        # An access list warms the signer without reading it.
+        return Bytecode(), [AccessList(address=signer, storage_keys=[])]
+    elif warmed_by == "balance":
+        return Op.POP(Op.BALANCE(signer)), None
+    elif warmed_by == "ecrecover":
+        # A recovery warms the signer whether it is returned or withheld.
+        return Op.POP(recover(ret_size=0)), None
+    else:
+        raise ValueError(f"unknown warmed_by: {warmed_by}")
+
+
+def fund_signer_as(pre: Alloc, signer_code: str) -> EOA:
+    """Fund a signer holding the kind of code the case names."""
+    if signer_code == "balance-only":
+        return pre.fund_eoa()
+    elif signer_code == "delegated":
+        return pre.fund_eoa(delegation=pre.deploy_contract(Op.STOP))
+    elif signer_code == "contract":
+        return pre.fund_eoa(code=CONTRACT_CODE)
+    else:
+        raise ValueError(f"unknown signer_code: {signer_code}")
+
+
+signer_code_cases = pytest.mark.parametrize(
+    "signer_code",
+    [
+        pytest.param("balance-only", id="balance-only"),
+        pytest.param("delegated", id="delegated"),
+        pytest.param(
+            "contract", id="contract", marks=pytest.mark.pre_alloc_mutable
+        ),
+    ],
+)
+"""Signers that are returned, and one that is withheld for its code."""
 
 
 @pytest.mark.parametrize(
@@ -54,33 +118,21 @@ pytestmark = pytest.mark.valid_from("EIP8151")
     [
         pytest.param(True, 0, True, id="exact"),
         pytest.param(True, -1, False, id="access-minus-one"),
-        # The base fee alone, as a caller that forwards the old fixed price.
+        # The base fee alone, which pays for a failed recovery only.
         pytest.param(False, 0, False, id="base"),
         pytest.param(False, -1, False, id="base-minus-one"),
     ],
 )
-@pytest.mark.parametrize(
-    "signer_has_code",
-    [
-        pytest.param(False, id="balance-only"),
-        pytest.param(True, id="contract", marks=pytest.mark.pre_alloc_mutable),
-    ],
-)
-@pytest.mark.parametrize(
-    "address_warm",
-    [
-        pytest.param(False, id="cold"),
-        pytest.param(True, id="access-list"),
-    ],
-)
+@signer_code_cases
+@warmed_by_cases
 @pytest.mark.with_all_call_opcodes
 def test_exact_gas_boundary(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     call_opcode: Op,
-    address_warm: bool,
-    signer_has_code: bool,
+    warmed_by: str | None,
+    signer_code: str,
     priced_as_recovered: bool,
     gas_delta: int,
     call_succeeds: bool,
@@ -88,12 +140,14 @@ def test_exact_gas_boundary(
     """
     Test that a recovery succeeds with exactly the base fee plus the access
     to the recovered address and the code read, and runs out of gas with one
-    less or with the base fee alone.
+    less or with the base fee alone, however the signer was warmed.
     """
-    signer = fund_signer(pre, has_code=signer_has_code)
+    signer = fund_signer_as(pre, signer_code)
+    address_warm = warmed_by is not None
+    warming_code, access_list = warm_signer(warmed_by, signer)
     # A withheld address returns empty output, as does a call that runs out
     # of gas, leaving the sentinel.
-    if call_succeeds and not signer_has_code:
+    if call_succeeds and signer_code != "contract":
         output_word = int.from_bytes(signer)
     else:
         output_word = SENTINEL
@@ -110,6 +164,7 @@ def test_exact_gas_boundary(
     storage = Storage()
     caller = pre.deploy_contract(
         Op.CALLDATACOPY(0, 0, INPUT_SIZE)
+        + warming_code
         + Op.MSTORE(OUTPUT_OFFSET, SENTINEL)
         + Op.SSTORE(
             storage.store_next(int(call_succeeds), "success"),
@@ -122,17 +177,134 @@ def test_exact_gas_boundary(
         storage=storage.canary(),
     )
 
-    # An access list warms the signer without reading it.
     tx = Transaction(
         to=caller,
         data=signed_input(signer),
-        access_list=(
-            [AccessList(address=signer, storage_keys=[])]
-            if address_warm
-            else None
-        ),
+        access_list=access_list,
         sender=pre.fund_eoa(),
     )
+
+    state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
+
+
+@signer_code_cases
+@warmed_by_cases
+@pytest.mark.with_all_call_opcodes
+def test_legacy_fixed_gas(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    call_opcode: Op,
+    warmed_by: str | None,
+    signer_code: str,
+) -> None:
+    """
+    Test that a caller forwarding the flat fee ecrecover charged before the
+    restriction recovers a warm signer, and runs out of gas on a cold one.
+    """
+    signer = fund_signer_as(pre, signer_code)
+    call_succeeds = warmed_by is not None
+    warming_code, access_list = warm_signer(warmed_by, signer)
+    if call_succeeds and signer_code != "contract":
+        output_word = int.from_bytes(signer)
+    else:
+        output_word = SENTINEL
+
+    storage = Storage()
+    caller = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, INPUT_SIZE)
+        + warming_code
+        + Op.MSTORE(OUTPUT_OFFSET, SENTINEL)
+        + Op.SSTORE(
+            storage.store_next(int(call_succeeds), "success"),
+            recover(call_opcode, gas=LEGACY_FIXED_GAS),
+        )
+        + Op.SSTORE(
+            storage.store_next(output_word, "output"),
+            Op.MLOAD(OUTPUT_OFFSET),
+        ),
+        storage=storage.canary(),
+    )
+
+    tx = Transaction(
+        to=caller,
+        data=signed_input(signer),
+        access_list=access_list,
+        sender=pre.fund_eoa(),
+    )
+
+    state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
+
+
+@pytest.mark.parametrize(
+    "gas_delta,call_succeeds",
+    [
+        pytest.param(0, True, id="exact"),
+        pytest.param(-1, False, id="minus-one"),
+    ],
+)
+@pytest.mark.parametrize(
+    "input_size,recovered",
+    [
+        # Missing input reads as zeros: no `v`, then no `r`, then no `s`.
+        pytest.param(0, False, id="empty"),
+        pytest.param(64, False, id="hash-and-v"),
+        pytest.param(96, False, id="no-s"),
+        # Input past the fourth word is ignored.
+        pytest.param(INPUT_SIZE + 32, True, id="trailing-word"),
+    ],
+)
+@pytest.mark.with_all_call_opcodes
+def test_input_length_gas_boundary(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    call_opcode: Op,
+    input_size: int,
+    recovered: bool,
+    gas_delta: int,
+    call_succeeds: bool,
+) -> None:
+    """
+    Test that the length of the input does not change the price: an input
+    cut short of a signature pays the base fee alone, and an input longer
+    than a signature pays for the access to the signer it recovers.
+    """
+    signer = pre.fund_eoa()
+    call_gas = (
+        fork.ecrecover_gas(recovered=recovered, address_warm=False) + gas_delta
+    )
+    if call_succeeds and recovered:
+        output_word = int.from_bytes(signer)
+    else:
+        output_word = SENTINEL
+
+    # The output word follows the longest input.
+    output_offset = INPUT_SIZE + 32
+    storage = Storage()
+    caller = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.MSTORE(output_offset, SENTINEL)
+        + Op.SSTORE(
+            storage.store_next(int(call_succeeds), "success"),
+            call_opcode(
+                gas=call_gas,
+                address=Spec.ECRECOVER,
+                args_offset=0,
+                args_size=Op.CALLDATASIZE,
+                ret_offset=output_offset,
+                ret_size=32,
+            ),
+        )
+        + Op.SSTORE(
+            storage.store_next(output_word, "output"),
+            Op.MLOAD(output_offset),
+        ),
+        storage=storage.canary(),
+    )
+
+    # Cutting the signature short leaves at least one of its words zero.
+    data = (bytes(signed_input(signer)) + b"\xff" * 32)[:input_size]
+    tx = Transaction(to=caller, data=data, sender=pre.fund_eoa())
 
     state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
 
@@ -148,7 +320,18 @@ def test_exact_gas_boundary(
     "v,r,s",
     [
         # A `v` other than 27 or 28 fails before any recovery.
+        pytest.param(0, 1, 1, id="v-0"),
+        pytest.param(26, 1, 1, id="v-26"),
         pytest.param(29, 1, 1, id="v-29"),
+        # The whole word is `v`, not its low byte.
+        pytest.param(27 + 2**8, 1, 1, id="v-27-high-bit"),
+        # `r` and `s` must be non-zero and below the curve order.
+        pytest.param(27, 0, 1, id="r-0"),
+        pytest.param(27, SECP256K1N, 1, id="r-n"),
+        pytest.param(27, 2**256 - 1, 1, id="r-max"),
+        pytest.param(27, 1, 0, id="s-0"),
+        pytest.param(27, 1, SECP256K1N, id="s-n"),
+        pytest.param(27, 1, 2**256 - 1, id="s-max"),
         # In-range parameters that recover no key: 5 is not the x-coordinate
         # of any curve point, as 5**3 + 7 is a quadratic non-residue.
         pytest.param(27, 5, 1, id="r-not-on-curve"),
@@ -695,3 +878,168 @@ def test_bal_after_oog(
             }
         ),
     )
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        pytest.param("failed", id="failed"),
+        pytest.param("cold", id="cold"),
+        pytest.param("access-list", id="access-list"),
+        pytest.param("balance", id="balance"),
+        pytest.param("ecrecover", id="prior-recovery"),
+    ],
+)
+@signer_code_cases
+@pytest.mark.with_all_call_opcodes
+def test_gas_charged_to_caller(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    call_opcode: Op,
+    signer_code: str,
+    outcome: str,
+) -> None:
+    """
+    Test the gas a caller that forwards all of its gas is left without
+    after the call: the base fee for a failed recovery, and the access and
+    the code read on top for a recovery, returned or withheld.
+    """
+    signer = fund_signer_as(pre, signer_code)
+    if outcome == "failed":
+        warming_code, access_list = warm_signer("access-list", signer)
+        # A warm signer does not make a failed recovery pay for an access.
+        data = signed_input(signer, v=29)
+        expected_gas = fork.ecrecover_gas(recovered=False, address_warm=True)
+    elif outcome == "cold":
+        warming_code, access_list = warm_signer(None, signer)
+        data = signed_input(signer)
+        expected_gas = fork.ecrecover_gas(recovered=True, address_warm=False)
+    elif outcome in ("access-list", "balance", "ecrecover"):
+        warming_code, access_list = warm_signer(outcome, signer)
+        data = signed_input(signer)
+        expected_gas = fork.ecrecover_gas(recovered=True, address_warm=True)
+    else:
+        raise ValueError(f"unknown outcome: {outcome}")
+
+    # The output word is written first, so the measured call expands no
+    # memory, and a precompile is always warm, so the rest of what the
+    # caller pays is the call itself.
+    call = call_opcode(
+        gas=Op.GAS,
+        address=Spec.ECRECOVER,
+        args_offset=0,
+        args_size=INPUT_SIZE,
+        ret_offset=OUTPUT_OFFSET,
+        ret_size=32,
+        address_warm=True,
+    )
+    storage = Storage()
+    caller = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, INPUT_SIZE)
+        + Op.MSTORE(OUTPUT_OFFSET, SENTINEL)
+        + warming_code
+        + CodeGasMeasure(
+            code=call,
+            extra_stack_items=1,
+            sstore_key=storage.store_next(
+                call.gas_cost(fork) + expected_gas, "call_gas"
+            ),
+        ),
+        storage=storage.canary(),
+    )
+
+    tx = Transaction(
+        to=caller, data=data, access_list=access_list, sender=pre.fund_eoa()
+    )
+
+    state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
+
+
+@pytest.mark.parametrize(
+    "gas_limit_delta,status",
+    [
+        # Surplus gas tells the amount billed from a burnt gas limit.
+        pytest.param(1000, 1, id="surplus"),
+        pytest.param(0, 1, id="exact"),
+        pytest.param(-1, 0, id="minus-one"),
+    ],
+)
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param("empty-input", id="empty-input"),
+        pytest.param("failed", id="failed"),
+        pytest.param("cold", id="cold"),
+        pytest.param("access-list", id="access-list"),
+        pytest.param("sender", id="sender"),
+    ],
+)
+def test_transaction_to_ecrecover_gas_used(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    case: str,
+    gas_limit_delta: int,
+    status: int,
+) -> None:
+    """
+    Test that a transaction sent to ecrecover uses its intrinsic gas plus
+    what the precompile charges, and fails with one gas less.
+    """
+    signer = pre.fund_eoa()
+    sender = signer if case == "sender" else pre.fund_eoa()
+
+    # The storage keys lift the standard intrinsic cost above the calldata
+    # floor, which would otherwise hide what the precompile charges. They
+    # sit under the signer only where the case warms it.
+    storage_keys = [1, 2, 3]
+    listed = signer if case == "access-list" else pre.fund_eoa(amount=0)
+    access_list: list[AccessList] | None = [
+        AccessList(address=listed, storage_keys=storage_keys)
+    ]
+
+    if case == "empty-input":
+        # No calldata has no floor to lift.
+        data = b""
+        access_list = None
+        ecrecover_gas = fork.ecrecover_gas(recovered=False, address_warm=False)
+    elif case == "failed":
+        data = bytes(signed_input(signer, v=29))
+        ecrecover_gas = fork.ecrecover_gas(recovered=False, address_warm=False)
+    elif case == "cold":
+        data = bytes(signed_input(signer))
+        ecrecover_gas = fork.ecrecover_gas(recovered=True, address_warm=False)
+    elif case in ("access-list", "sender"):
+        data = bytes(signed_input(signer))
+        ecrecover_gas = fork.ecrecover_gas(recovered=True, address_warm=True)
+    else:
+        raise ValueError(f"unknown case: {case}")
+
+    standard_cost = fork.transaction_intrinsic_cost_calculator()(
+        calldata=data,
+        access_list=access_list,
+        return_cost_deducted_prior_execution=True,
+    )
+    floor_cost = fork.transaction_data_floor_cost_calculator()(
+        data=data, access_list=access_list
+    )
+    assert standard_cost + ecrecover_gas > floor_cost, (
+        "the floor hides the precompile's gas"
+    )
+
+    # Out of gas, the transaction uses all of its gas limit.
+    gas_limit = standard_cost + ecrecover_gas + gas_limit_delta
+    gas_used = standard_cost + ecrecover_gas if status else gas_limit
+    tx = Transaction(
+        to=Spec.ECRECOVER,
+        data=data,
+        access_list=access_list,
+        gas_limit=gas_limit,
+        sender=sender,
+        expected_receipt=TransactionReceipt(
+            status=status, cumulative_gas_used=gas_used
+        ),
+    )
+
+    state_test(pre=pre, post={}, tx=tx)

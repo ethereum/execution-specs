@@ -3,16 +3,35 @@ EIP-8151: Account Code Restricted ecRecover.
 
 The ecrecover precompile reads the recovered account and withholds the
 address when the account holds code other than a delegation designation.
-Reading the account is priced as an account access plus a code read.
+Reading the account is priced as an account access plus a code read, and
+the base fee is lowered by two warm accesses so that recovering a warm
+address costs what every recovery did before.
 
 https://eips.ethereum.org/EIPS/eip-8151
 """
 
+from dataclasses import replace
+
 from ....base_fork import BaseFork
+from ....gas_costs import GasCosts
 
 
 class EIP8151(BaseFork):
     """EIP-8151 class."""
+
+    @classmethod
+    def gas_costs(cls) -> GasCosts:
+        """
+        Lower the ecrecover base fee by the warm account access and the
+        code read that a recovery of a warm address adds. The signature
+        recovery priced into an authorization is left as it was.
+        """
+        parent = super(EIP8151, cls).gas_costs()
+        return replace(
+            parent,
+            PRECOMPILE_ECRECOVER=parent.PRECOMPILE_ECRECOVER
+            - 2 * parent.WARM_ACCESS,
+        )
 
     @classmethod
     def ecrecover_gas(cls, *, recovered: bool, address_warm: bool) -> int:

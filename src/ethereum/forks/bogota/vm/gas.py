@@ -104,7 +104,18 @@ class GasCosts:
     )
 
     # Precompiles
-    PRECOMPILE_ECRECOVER: Final[ExecutionGas] = ExecutionGas(Uint(3000))
+    PRECOMPILE_ECRECOVER: Final[ExecutionGas] = ExecutionGas(Uint(2800))
+    """
+    Base cost of the [`ecrecover`][e] precompile, charged before recovery.
+
+    It is two [`WARM_ACCESS`][w] below the flat cost the precompile
+    charged before it read the recovered account, so that recovering an
+    already warm address, which adds a warm account access and a code
+    read, still costs that flat amount in total.
+
+    [e]: ref:ethereum.forks.bogota.vm.precompiled_contracts.ecrecover.ecrecover
+    [w]: ref:ethereum.forks.bogota.vm.gas.GasCosts.WARM_ACCESS
+    """  # noqa: E501
     PRECOMPILE_P256VERIFY: Final[ExecutionGas] = ExecutionGas(Uint(6900))
     PRECOMPILE_SHA256_BASE: Final[ExecutionGas] = ExecutionGas(Uint(60))
     PRECOMPILE_SHA256_PER_WORD: Final[ExecutionGas] = ExecutionGas(Uint(12))
@@ -159,9 +170,14 @@ class GasCosts:
 
     # Authorization
     AUTH_TUPLE_BYTES: Final[Uint] = Uint(101)
+    AUTH_SIGNATURE_RECOVERY: Final[ExecutionGas] = ExecutionGas(Uint(3000))
+    """
+    Signature recovery component of an authorization's base cost. It is
+    priced apart from the `ecrecover` precompile, whose base cost is lower.
+    """
     EXECUTION_PER_AUTH_BASE_COST: Final[ExecutionGas] = ExecutionGas(
         AUTH_TUPLE_BYTES * TX_DATA_TOKEN_FLOOR
-        + PRECOMPILE_ECRECOVER
+        + AUTH_SIGNATURE_RECOVERY
         + COLD_ACCOUNT_ACCESS
         + Uint(2) * WARM_ACCESS
     )

@@ -20,6 +20,13 @@ from .spec import Spec
 DIGEST = Bytes(b"account code restricted ecrecover").keccak256()
 """Message hash that every signer signs."""
 
+LEGACY_FIXED_GAS = 3000
+"""
+Flat fee that ecrecover charged before it read the recovered account, which
+deployed contracts forward as a fixed amount. Written out, not read from
+the fork, as those contracts cannot follow a repricing.
+"""
+
 SENTINEL = 2**256 - 1
 """Word written over the output, so that empty output leaves it in place."""
 

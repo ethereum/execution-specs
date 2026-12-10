@@ -5,11 +5,13 @@ Tests for the activation of
 Before the fork, ecrecover returns any signer for the base fee alone and
 reads no account. From the fork on, a recovery pays for the account access
 and the code read, records the signer in the block access list, and
-withholds a signer whose code is not a delegation designation.
+withholds a signer whose code is not a delegation designation. The base
+fee drops at the fork, by as much as recovering a warm signer adds.
 """
 
 import pytest
 from execution_testing import (
+    AccessList,
     Account,
     Address,
     Alloc,
@@ -170,5 +172,100 @@ def test_vouch_at_transition(
             )
         )
         post[caller] = Account(storage=storage)
+
+    blockchain_test(pre=pre, blocks=blocks, post=post)
+
+
+def test_ecrecover_base_fee_at_transition(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    Test that the lower base fee starts exactly at the fork: it pays for a
+    failed recovery only from the fork on, and the fee charged before the
+    fork recovers a warm signer on both sides of it but a cold one only
+    before.
+    """
+    signer = pre.fund_eoa()
+    sender = pre.fund_eoa()
+    failing_input = signed_input(signer, v=29)
+    old_base_fee = fork.fork_at(timestamp=FORK_TIMESTAMP - 1).ecrecover_gas(
+        recovered=False, address_warm=False
+    )
+    new_base_fee = fork.fork_at(timestamp=FORK_TIMESTAMP).ecrecover_gas(
+        recovered=False, address_warm=False
+    )
+    assert new_base_fee < old_base_fee
+
+    blocks: list[Block] = []
+    post: dict[Address, Account] = {}
+    for timestamp in (FORK_TIMESTAMP - 1, FORK_TIMESTAMP, FORK_TIMESTAMP + 1):
+        activated = timestamp >= FORK_TIMESTAMP
+
+        # The input of the failing recovery follows the signer's own.
+        storage = Storage()
+        caller = pre.deploy_contract(
+            Op.CALLDATACOPY(0, 0, 2 * INPUT_SIZE)
+            + Op.SSTORE(
+                storage.store_next(int(activated), "failed_new_base_fee"),
+                recover(gas=new_base_fee, args_offset=INPUT_SIZE, ret_size=0),
+            )
+            + Op.SSTORE(
+                storage.store_next(0, "failed_new_base_fee_minus_one"),
+                recover(
+                    gas=new_base_fee - 1, args_offset=INPUT_SIZE, ret_size=0
+                ),
+            )
+            + Op.SSTORE(
+                storage.store_next(1, "failed_old_base_fee"),
+                recover(gas=old_base_fee, args_offset=INPUT_SIZE, ret_size=0),
+            )
+            + Op.SSTORE(
+                storage.store_next(0, "recovered_old_base_fee_minus_one"),
+                recover(gas=old_base_fee - 1, ret_size=0),
+            )
+            + Op.SSTORE(
+                storage.store_next(1, "recovered_old_base_fee"),
+                recover(gas=old_base_fee, ret_size=0),
+            ),
+            storage=storage.canary(),
+        )
+        cold_storage = Storage()
+        cold_caller = pre.deploy_contract(
+            Op.CALLDATACOPY(0, 0, INPUT_SIZE)
+            + Op.SSTORE(
+                cold_storage.store_next(
+                    int(not activated), "cold_old_base_fee"
+                ),
+                recover(gas=old_base_fee, ret_size=0),
+            ),
+            storage=cold_storage.canary(),
+        )
+        # An access list warms the signer for the first caller only; the
+        # second transaction of the block finds it cold again.
+        blocks.append(
+            Block(
+                timestamp=timestamp,
+                txs=[
+                    Transaction(
+                        to=caller,
+                        data=bytes(signed_input(signer))
+                        + bytes(failing_input),
+                        access_list=[
+                            AccessList(address=signer, storage_keys=[])
+                        ],
+                        sender=sender,
+                    ),
+                    Transaction(
+                        to=cold_caller,
+                        data=signed_input(signer),
+                        sender=sender,
+                    ),
+                ],
+            )
+        )
+        post[caller] = Account(storage=storage)
+        post[cold_caller] = Account(storage=cold_storage)
 
     blockchain_test(pre=pre, blocks=blocks, post=post)

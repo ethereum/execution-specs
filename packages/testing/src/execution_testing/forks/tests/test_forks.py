@@ -460,10 +460,10 @@ def test_protocol_verifier_addresses() -> None:
         pytest.param(Amsterdam, False, False, 3_000, id="Amsterdam-failed"),
         pytest.param(Amsterdam, True, False, 3_000, id="Amsterdam-cold"),
         pytest.param(Amsterdam, True, True, 3_000, id="Amsterdam-warm"),
-        pytest.param(Bogota, False, False, 3_000, id="Bogota-failed"),
-        pytest.param(Bogota, False, True, 3_000, id="Bogota-failed-warm"),
-        pytest.param(Bogota, True, False, 6_100, id="Bogota-cold"),
-        pytest.param(Bogota, True, True, 3_200, id="Bogota-warm"),
+        pytest.param(Bogota, False, False, 2_800, id="Bogota-failed"),
+        pytest.param(Bogota, False, True, 2_800, id="Bogota-failed-warm"),
+        pytest.param(Bogota, True, False, 5_900, id="Bogota-cold"),
+        pytest.param(Bogota, True, True, 3_000, id="Bogota-warm"),
     ],
 )
 def test_ecrecover_gas(
@@ -487,7 +487,14 @@ def test_ecrecover_gas_at_transition() -> None:
     assert not before.is_eip_enabled(8151)
     assert after.is_eip_enabled(8151)
     assert before.ecrecover_gas(recovered=True, address_warm=False) == 3_000
-    assert after.ecrecover_gas(recovered=True, address_warm=False) == 6_100
+    assert after.ecrecover_gas(recovered=True, address_warm=False) == 5_900
+    assert before.ecrecover_gas(recovered=False, address_warm=False) == 3_000
+    assert after.ecrecover_gas(recovered=False, address_warm=False) == 2_800
+    # The signature recovery priced into an authorization does not move.
+    assert (
+        before.gas_costs().EXECUTION_PER_AUTH_BASE_COST
+        == after.gas_costs().EXECUTION_PER_AUTH_BASE_COST
+    )
 
 
 @pytest.mark.parametrize("fork", sorted(ALL_FORKS, key=str), ids=str)

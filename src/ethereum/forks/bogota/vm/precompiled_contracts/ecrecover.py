@@ -37,7 +37,9 @@ def ecrecover(evm: Evm) -> None:
     to a word, to the output.
 
     A successful recovery pays for accessing the recovered account and for
-    reading its code, and warms the account. Leave the output empty if
+    reading its code, and warms the account. The base cost is set so that
+    recovering an account that is already warm costs what every recovery
+    did before the account was read. Leave the output empty if
     recovery fails or if the account holds code other than an EIP-7702
     delegation designation, `0xef0100 || address`; protocol rules already
     bar such an account from sending transactions with its original key.
