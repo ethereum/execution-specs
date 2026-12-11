@@ -455,8 +455,8 @@ def test_protocol_verifier_addresses() -> None:
 
 def test_setselfdelegate_starts_at_the_transition() -> None:
     """
-    `SETSELFDELEGATE` is valid, and costs the EIP-7851 9,500 gas plus the
-    delegate's account access, only once EIP-7851 is enabled.
+    `SETSELFDELEGATE` is valid, and charges its EIP-7851 access and write
+    costs, only once EIP-7851 is enabled.
     """
     fork = AmsterdamToBogotaAtTime15k
     before = fork.fork_at(timestamp=14_999)
@@ -465,17 +465,12 @@ def test_setselfdelegate_starts_at_the_transition() -> None:
     assert after.is_eip_enabled(7851)
     assert Opcodes.SETSELFDELEGATE not in before.valid_opcodes()
     assert Opcodes.SETSELFDELEGATE in after.valid_opcodes()
-    assert before.gas_costs().OPCODE_SETSELFDELEGATE == 0
-    assert after.gas_costs().OPCODE_SETSELFDELEGATE == 9_500
-    costs = after.gas_costs()
-    assert (
-        Opcodes.SETSELFDELEGATE.gas_cost(after)
-        == costs.OPCODE_SETSELFDELEGATE + costs.COLD_ACCOUNT_ACCESS
-    )
-    assert (
-        Opcodes.SETSELFDELEGATE(address_warm=True).gas_cost(after)
-        == costs.OPCODE_SETSELFDELEGATE + costs.WARM_ACCESS
-    )
+    assert before.gas_costs().OPCODE_SETSELFDELEGATE_ACCESS == 0
+    assert before.gas_costs().OPCODE_SETSELFDELEGATE_WRITE == 0
+    # SETSELFDELEGATE_ACCESS_GAS and SETSELFDELEGATE_WRITE_GAS of EIP-7851.
+    assert after.gas_costs().OPCODE_SETSELFDELEGATE_ACCESS == 100
+    assert after.gas_costs().OPCODE_SETSELFDELEGATE_WRITE == 9_000
+    assert Opcodes.SETSELFDELEGATE.terminating
 
 
 @pytest.mark.parametrize("fork", sorted(ALL_FORKS, key=str), ids=str)
