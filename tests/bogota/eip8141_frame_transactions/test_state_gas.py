@@ -188,6 +188,8 @@ def test_same_frame_refill(
         "initcode_reverts",
         "initcode_halts",
         "code_deposit_unaffordable",
+        "initcode_reverts_at_funded_address",
+        "account_creation_unaffordable",
     ],
 )
 def test_failed_create_refill(
@@ -200,11 +202,21 @@ def test_failed_create_refill(
     """
     Refill a failed child create's account creation to the creating
     frame's pool, leaving the frame's receipt no state gas.
+
+    Only a charged creation is refilled, and a creation the pool cannot
+    pay halts the creating frame.
     """
     runtime = Op.STOP
-    if child_outcome in ("created", "code_deposit_unaffordable"):
+    if child_outcome in (
+        "created",
+        "code_deposit_unaffordable",
+        "account_creation_unaffordable",
+    ):
         initcode = Initcode(deploy_code=runtime)
-    elif child_outcome == "initcode_reverts":
+    elif child_outcome in (
+        "initcode_reverts",
+        "initcode_reverts_at_funded_address",
+    ):
         initcode = Initcode(
             deploy_code=runtime, initcode_prefix=Op.REVERT(0, 0)
         )
@@ -212,20 +224,32 @@ def test_failed_create_refill(
         initcode = Initcode(deploy_code=runtime, initcode_prefix=Op.INVALID)
     else:
         raise ValueError(f"unknown child outcome: {child_outcome}")
+    # A funded address already exists, so creating at it charges no
+    # account creation for a failure to refill.
+    address_funded = child_outcome == "initcode_reverts_at_funded_address"
     create = create_opcode(
         value=0,
         offset=0,
         size=len(initcode),
         init_code_size=len(initcode),
+        account_new=not address_funded,
     )
-    # The pool covers the account creation and the code deposit exactly,
-    # or one unit less than both when the code deposit must halt.
-    pool = create.state_cost(fork) + Initcode(deploy_code=runtime).state_cost(
-        fork
-    )
+    # The pool covers the create's state gas exactly, or falls one unit
+    # short of the code deposit or of the account creation charged
+    # before it.
+    deploy_state_gas = create.state_cost(fork) + Initcode(
+        deploy_code=runtime
+    ).state_cost(fork)
     if child_outcome == "code_deposit_unaffordable":
-        pool -= 1
+        pool = deploy_state_gas - 1
+    elif child_outcome == "account_creation_unaffordable":
+        pool = create.state_cost(fork) - 1
+    else:
+        pool = deploy_state_gas
     succeeds = child_outcome == "created"
+    # The account creation is charged to the creating frame itself, so
+    # failing to pay it halts that frame and undoes its witness writes.
+    frame_halts = child_outcome == "account_creation_unaffordable"
     state_gas_left = Op.TXPARAM(Spec.TXPARAM_STATE_GAS_LEFT)
     creator_code = (
         Om.MSTORE(initcode, 0)
@@ -245,6 +269,29 @@ def test_failed_create_refill(
     created = compute_create_address(
         address=creator, nonce=1, initcode=initcode, opcode=create_opcode
     )
+    if address_funded:
+        pre.fund_address(created, 1)
+
+    storage: dict[int, int | Address]
+    if frame_halts:
+        storage = {
+            SLOT_POOL_BEFORE_CREATE: WITNESS_SENTINEL,
+            SLOT_CREATE_RESULT: WITNESS_SENTINEL,
+            SLOT_POOL: WITNESS_SENTINEL,
+        }
+    else:
+        storage = {
+            SLOT_POOL_BEFORE_CREATE: pool,
+            SLOT_CREATE_RESULT: created if succeeds else 0,
+            SLOT_POOL: 0 if succeeds else pool,
+        }
+    created_account: Account | None
+    if succeeds:
+        created_account = Account(code=runtime, nonce=1)
+    elif address_funded:
+        created_account = Account(code=b"", nonce=0, balance=1)
+    else:
+        created_account = Account.NONEXISTENT
 
     tx = Transaction(
         sender=pre.fund_eoa(),
@@ -258,6 +305,9 @@ def test_failed_create_refill(
                 gas_limit=64 * creator_code.execution_cost(fork),
                 state_gas_limit=pool,
                 state_gas_used=pool if succeeds else 0,
+                outcome=(
+                    FrameOutcome.HALT if frame_halts else FrameOutcome.SUCCESS
+                ),
                 pin_gas=False,
             ),
         ],
@@ -267,18 +317,8 @@ def test_failed_create_refill(
         pre=pre,
         tx=tx,
         post={
-            creator: Account(
-                storage={
-                    SLOT_POOL_BEFORE_CREATE: pool,
-                    SLOT_CREATE_RESULT: created if succeeds else 0,
-                    SLOT_POOL: 0 if succeeds else pool,
-                },
-            ),
-            created: (
-                Account(code=runtime, nonce=1)
-                if succeeds
-                else Account.NONEXISTENT
-            ),
+            creator: Account(storage=storage),
+            created: created_account,
         },
     )
 

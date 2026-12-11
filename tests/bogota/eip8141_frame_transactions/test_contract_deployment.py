@@ -5,7 +5,8 @@ Contract deployment tests for
 A frame can deploy code: a `DEFAULT` frame calling the EIP-7997
 deterministic factory deploys the sender's own code (the EIP's Example
 1b), charged to that frame's state gas budget, and `CREATE`/`CREATE2`
-inside any frame deploys contracts that later frames can call.
+inside a `SENDER` or `DEFAULT` frame deploys contracts that later frames
+can call.
 
 The expiry verifier is an ordinary contract deployed by the pre-signed
 creation transaction published in the EIP, from a synthetic sender whose
@@ -82,18 +83,19 @@ def factory_call_then(factory: Address, ending: Bytecode) -> Bytecode:
     """
     Return code forwarding its calldata to `factory`, which deploys, and
     then running `ending` to fail the frame and undo the deploy.
+
+    The factory reverts when its create fails, so a deploy that never
+    happened stops the frame successfully instead.
     """
-    return (
-        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
-        + Op.POP(
-            Op.CALL(
-                gas=Op.GAS,
-                address=factory,
-                args_offset=0,
-                args_size=Op.CALLDATASIZE,
-            )
-        )
-        + ending
+    return Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE) + Conditional(
+        condition=Op.CALL(
+            gas=Op.GAS,
+            address=factory,
+            args_offset=0,
+            args_size=Op.CALLDATASIZE,
+        ),
+        if_true=ending,
+        if_false=Op.STOP,
     )
 
 
