@@ -34,20 +34,35 @@ class EIP7851(BaseFork):
 
     @classmethod
     def gas_costs(cls) -> GasCosts:
-        """Add the SETSELFDELEGATE gas cost."""
+        """
+        Add the SETSELFDELEGATE costs, which EIP-7851 defines as EIP-8038's
+        warm access and account write.
+        """
+        parent = super(EIP7851, cls).gas_costs()
         return replace(
-            super(EIP7851, cls).gas_costs(), OPCODE_SETSELFDELEGATE=9_500
+            parent,
+            OPCODE_SETSELFDELEGATE_ACCESS=parent.WARM_ACCESS,
+            OPCODE_SETSELFDELEGATE_WRITE=parent.ACCOUNT_WRITE,
         )
 
     @classmethod
     def opcode_gas_map(
         cls,
     ) -> Dict[OpcodeBase, int | Callable[[OpcodeBase], int]]:
-        """Add the SETSELFDELEGATE gas cost and its delegate access."""
+        """
+        Add the SETSELFDELEGATE gas cost, whose write is charged only when
+        the indicator differs from the pending one, or from the code if none
+        is pending.
+        """
         gas_costs = cls.gas_costs()
         return {
             **super(EIP7851, cls).opcode_gas_map(),
-            Opcodes.SETSELFDELEGATE: cls._with_account_access(
-                gas_costs.OPCODE_SETSELFDELEGATE, gas_costs
+            Opcodes.SETSELFDELEGATE: lambda op: (
+                gas_costs.OPCODE_SETSELFDELEGATE_ACCESS
+                + (
+                    0
+                    if op.metadata["indicator_unchanged"]
+                    else gas_costs.OPCODE_SETSELFDELEGATE_WRITE
+                )
             ),
         }

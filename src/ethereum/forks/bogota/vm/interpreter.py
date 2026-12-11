@@ -36,7 +36,7 @@ from ..fork_types import ExecutionGas, StateGas
 from ..state_tracker import (
     TransactionState,
     account_deployable,
-    commit_all_pending_delegations,
+    commit_pending_delegations,
     copy_tx_state,
     destroy_storage,
     get_account,
@@ -333,7 +333,7 @@ def process_top_level(
         logs: Tuple[Log, ...] = ()
         accounts_to_delete: Set[Address] = set()
     else:
-        commit_all_pending_delegations(tx_env.state)
+        commit_pending_delegations(tx_env.state)
         logs = evm.logs
         accounts_to_delete = evm.accounts_to_delete
 
