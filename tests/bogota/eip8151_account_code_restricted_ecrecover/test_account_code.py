@@ -35,8 +35,6 @@ from .helpers import (
     SENTINEL,
     fund_signer,
     recover,
-    recoverable_for_any_v,
-    recovered_ignoring_v,
     rejected_input,
     signed_input,
 )
@@ -280,7 +278,7 @@ def test_rejected_code(
     )
 
 
-@pytest.mark.parametrize("rejection", REJECTED_INPUTS)
+@pytest.mark.parametrize("rejection", REJECTED_INPUTS, ids=REJECTED_INPUTS)
 def test_rejected_input_reads_no_account(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -315,7 +313,7 @@ def test_rejected_input_reads_no_account(
     )
 
 
-@pytest.mark.parametrize("rejection", REJECTED_INPUTS)
+@pytest.mark.parametrize("rejection", REJECTED_INPUTS, ids=REJECTED_INPUTS)
 def test_rejected_input_leaves_signer_cold(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -405,10 +403,10 @@ def test_returndatasize_after_rejection(
 
 
 @pytest.mark.parametrize(
-    "v,signer_read",
+    "v",
     [
-        pytest.param(None, True, id="valid"),
-        pytest.param(29, False, id="v-29"),
+        pytest.param(None, id="valid"),
+        pytest.param(29, id="v-29"),
     ],
 )
 def test_transaction_to_ecrecover(
@@ -416,20 +414,20 @@ def test_transaction_to_ecrecover(
     pre: Alloc,
     fork: Fork,
     v: int | None,
-    signer_read: bool,
 ) -> None:
     """
     Test that a transaction sent to ecrecover reads the recovered signer
     only when the signature is valid.
     """
-    signer: Address
+    signers: dict[Address, BalAccountExpectation | None]
     if v is None:
         signer = pre.fund_eoa()
         ecrecover_input = signed_input(signer)
+        signers = {signer: BalAccountExpectation.empty()}
     else:
-        # The signer is the account another recovery id would recover.
-        ecrecover_input = recoverable_for_any_v(v)
-        signer = recovered_ignoring_v(ecrecover_input)
+        # No account that a loosened check on `v` could recover is read.
+        ecrecover_input, recoverable = rejected_input(pre, f"v-{v}")
+        signers = dict.fromkeys(recoverable)
 
     # The gas used is not checked: with a 128-byte input, the calldata floor
     # exceeds the execution and the standard intrinsic cost together, so it
@@ -456,7 +454,7 @@ def test_transaction_to_ecrecover(
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
                 Spec.ECRECOVER: BalAccountExpectation.empty(),
-                signer: BalAccountExpectation.empty() if signer_read else None,
+                **signers,
             }
         ),
     )

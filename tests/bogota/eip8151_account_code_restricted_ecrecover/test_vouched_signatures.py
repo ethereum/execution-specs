@@ -1046,7 +1046,7 @@ def test_vouch_lookup_not_in_block_access_list(
 @pytest.mark.parametrize(
     "failure",
     [
-        *REJECTED_INPUTS,
+        *(pytest.param(name, id=name) for name in REJECTED_INPUTS),
         pytest.param("zero-r", id="zero-r"),
         pytest.param("s-at-group-order", id="s-at-group-order"),
         pytest.param("r-off-curve", id="r-off-curve"),

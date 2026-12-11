@@ -162,9 +162,9 @@ def test_exact_gas_boundary(
         pytest.param(30, 2, 1, id="v-30"),
         # So do an `r` or `s` outside [1, secp256k1n), at either end.
         pytest.param(27, 0, 1, id="zero-r"),
-        pytest.param(27, SECP256K1N, 1, id="r-at-curve-order"),
+        pytest.param(27, SECP256K1N, 1, id="r-at-group-order"),
         pytest.param(27, 1, 0, id="zero-s"),
-        pytest.param(27, 1, SECP256K1N, id="s-at-curve-order"),
+        pytest.param(27, 1, SECP256K1N, id="s-at-group-order"),
         # In-range parameters that recover no key: 5 is not the x-coordinate
         # of any curve point, as 5**3 + 7 is a quadratic non-residue.
         pytest.param(27, 5, 1, id="r-not-on-curve"),

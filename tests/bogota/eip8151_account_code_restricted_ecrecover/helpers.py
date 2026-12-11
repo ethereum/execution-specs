@@ -124,11 +124,11 @@ def rejected_input(
         # The raw recovery id: read as one, or mapped by its parity as `v`
         # would be, it recovers the signer or the other recovery id's key.
         recovery_id = int(rejection[-1])
-        while True:
-            signer = pre.fund_eoa(code=code)
-            signed = signed_input(signer)
-            if signed.v - 27 == recovery_id:
-                break
+        signer = pre.fund_eoa(code=code)
+        signed = signed_input(signer)
+        if signed.v - 27 != recovery_id:
+            # The malleated form recovers the signer under the other id.
+            signed = malleated(signed)
         other = recovered_ignoring_v(replace(signed, v=55 - signed.v))
         if code is not None:
             pre.deploy_contract(code, address=other)
