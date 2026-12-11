@@ -297,7 +297,7 @@ are gas-sensitive should set `gas_limit` explicitly.
 PROTOCOL_VERIFIER_GAS = {
     SECP256K1_VERIFIER: 3_000,
     P256_VERIFIER: 6_900,
-    LEANSPHINCS_VERIFIER: 13_200,
+    LEANSPHINCS_VERIFIER: 21_200,
 }
 """The fixed cost of each protocol verifier."""
 

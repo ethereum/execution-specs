@@ -29,7 +29,8 @@ class Signer(SupportsBytes, Protocol):
 
     `bytes()` of a signer gives the key that identifies it in the claim of
     an EIP-8141 proof frame, before left-padding to 32 bytes: its address
-    for the secp256k1 and P-256 verifiers.
+    for the secp256k1 and P-256 verifiers, the hash of its public key for
+    the leanSPHINCS verifier.
     """
 
     @property
