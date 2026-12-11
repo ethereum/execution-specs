@@ -186,6 +186,17 @@ class GasCosts:
     [`Frame`]: ref:ethereum.forks.bogota.transactions.frame_transaction.Frame
     """  # noqa: E501
 
+    TX_FRAME_FLOOR_PER_BYTE: Final[ExecutionGas] = ExecutionGas(
+        Uint(4) * TX_DATA_TOKEN_FLOOR
+    )
+    """
+    Calldata floor gas per byte of an encoded [`Frame`], the floor price of
+    one non-zero calldata byte. [EIP-8141] calls it `FLOOR_GAS_PER_BYTE`.
+
+    [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
+    [`Frame`]: ref:ethereum.forks.bogota.transactions.frame_transaction.Frame
+    """  # noqa: E501
+
     # Frames
     PROTOCOL_VERIFIER_SECP256K1: Final[ExecutionGas] = ExecutionGas(Uint(3000))
     """

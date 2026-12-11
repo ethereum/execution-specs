@@ -30,7 +30,6 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
-    Bytes,
     Fork,
     Frame,
     Hash,
@@ -42,7 +41,7 @@ from execution_testing import (
 )
 from execution_testing.test_types import TransactionDefaults
 
-from .helpers import fee_budget
+from .helpers import fee_budget, floor_binding_padding
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -982,6 +981,36 @@ def test_gas_limit_cap_exempts_state_gas_transaction(
     transaction_test(pre=pre, tx=tx)
 
 
+def calldata_floor_cap_frames(fork: Fork, cap_excess: int) -> List[Frame]:
+    """
+    Return frames whose calldata floor is the largest that fits under
+    the per-transaction gas cap, or with `cap_excess` the smallest that
+    exceeds it. The floor prices every encoded frame byte, so the data
+    length is searched against the floor of the frames themselves.
+    """
+    cap = fork.transaction_gas_limit_cap()
+    assert cap is not None
+    floor = fork.frame_transaction_data_floor_cost_calculator()
+
+    def frames(data_length: int) -> List[Frame]:
+        return [
+            Frame.verify(),
+            Frame.default(gas_limit=0, data=bytes(data_length)),
+        ]
+
+    first_above_cap = floor_binding_padding(
+        lambda data_length: floor(frames=frames(data_length)) > cap,
+        upper_bound=cap,
+    )
+    cap_frames = frames(first_above_cap - 1 + cap_excess)
+    # The premise of both cases: only the floor reaches the cap.
+    standard = fork.frame_transaction_intrinsic_cost_calculator()(
+        frames=cap_frames, return_cost_deducted_prior_execution=True
+    ) + sum(int(frame.gas_limit) for frame in cap_frames)
+    assert standard < cap
+    return cap_frames
+
+
 CALLDATA_FLOOR_CAP_CASES = [
     pytest.param(0, None, id="below_cap"),
     pytest.param(
@@ -1009,33 +1038,15 @@ def test_gas_limit_cap_from_calldata_floor(
     Drive the calldata floor across the per-transaction gas cap with
     zero-byte frame data while the standard gas limit stays far below
     it, pinning that the cap applies to the larger of the two anchors.
-
-    The cap is not a multiple of the per-byte floor cost, so the
-    boundary pair is the largest data length whose floor fits under
-    the cap and the first one whose floor exceeds it.
     """
     sender = pre.deploy_contract(
         code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT),
         balance=10**18,
     )
-    gas_costs = fork.gas_costs()
-    floor_per_byte = (
-        gas_costs.TX_DATA_TOKEN_STANDARD * gas_costs.TX_DATA_TOKEN_FLOOR
-    )
-    # With no charged bytes the floor anchor is the always-paid base
-    # costs alone; the data length is solved against it below.
-    base = fork.frame_transaction_data_floor_cost_calculator()(frames=2)
-    cap = fork.transaction_gas_limit_cap()
-    assert cap is not None
-    data_length = (cap - base) // floor_per_byte + cap_excess
-
     tx = Transaction(
         sender=sender,
         nonce=1,
-        frames=[
-            Frame.verify(),
-            Frame.default(gas_limit=0, data=Bytes(b"\x00" * data_length)),
-        ],
+        frames=calldata_floor_cap_frames(fork, cap_excess),
         error=error,
     )
 
@@ -1064,24 +1075,10 @@ def test_gas_limit_cap_from_calldata_floor_transaction(
         code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT),
         balance=10**18,
     )
-    gas_costs = fork.gas_costs()
-    floor_per_byte = (
-        gas_costs.TX_DATA_TOKEN_STANDARD * gas_costs.TX_DATA_TOKEN_FLOOR
-    )
-    # With no charged bytes the floor anchor is the always-paid base
-    # costs alone; the data length is solved against it below.
-    base = fork.frame_transaction_data_floor_cost_calculator()(frames=2)
-    cap = fork.transaction_gas_limit_cap()
-    assert cap is not None
-    data_length = (cap - base) // floor_per_byte + cap_excess
-
     tx = Transaction(
         sender=sender,
         nonce=1,
-        frames=[
-            Frame.verify(),
-            Frame.default(gas_limit=0, data=Bytes(b"\x00" * data_length)),
-        ],
+        frames=calldata_floor_cap_frames(fork, cap_excess),
         error=error,
     )
 

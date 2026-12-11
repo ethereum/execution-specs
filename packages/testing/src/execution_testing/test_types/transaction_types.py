@@ -1286,12 +1286,10 @@ class Transaction(
             "a frame's execution gas is unpinned, so the transaction's gas "
             "cannot be settled"
         )
-        anchors: Dict[str, Any] = dict(
+        intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
             frames=self.frames,
             sender=self.sender,
-        )
-        intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
-            return_cost_deducted_prior_execution=True, **anchors
+            return_cost_deducted_prior_execution=True,
         )
         execution_gas = intrinsic + sum(
             int(receipt.gas_used or 0) for receipt in receipts
@@ -1303,7 +1301,9 @@ class Transaction(
             execution_gas=execution_gas,
             state_gas=state_gas,
             calldata_floor=(
-                fork.frame_transaction_data_floor_cost_calculator()(**anchors)
+                fork.frame_transaction_data_floor_cost_calculator()(
+                    frames=self.frames
+                )
             ),
             effective_refund=min(
                 refund,

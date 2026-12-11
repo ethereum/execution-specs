@@ -50,10 +50,12 @@ class IntrinsicGasCost:
     calldata_floor: ExecutionGas
     """
     Minimum gas cost based on calldata size per [EIP-7623], including the
-    access list data surcharge per [EIP-7981].
+    access list data surcharge per [EIP-7981]. For a frame transaction,
+    it is based on the size of its encoded frames per [EIP-8141].
 
     [EIP-7623]: https://eips.ethereum.org/EIPS/eip-7623
     [EIP-7981]: https://eips.ethereum.org/EIPS/eip-7981
+    [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
     """
 
 
