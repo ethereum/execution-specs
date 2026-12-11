@@ -38,11 +38,17 @@ REFERENCE_SPEC_VERSION = ref_spec_7851.version
 
 pytestmark = pytest.mark.valid_from("EIP7851")
 
-WALLET = Op.SSTORE(1, 1) + Op.STOP
-"""Code that records that it ran."""
+RECORDS_ITS_RUN = Op.SSTORE(1, 1) + Op.STOP
+"""Code that stores 1 in slot 1, so the post-state shows that it ran."""
 
 BUDGET = 200_000
 """Gas for a frame whose cost a test does not drive."""
+
+
+@pytest.fixture
+def recorder(pre: Alloc) -> Address:
+    """Return a contract that runs `RECORDS_ITS_RUN`, the usual delegate."""
+    return pre.deploy_contract(code=RECORDS_ITS_RUN)
 
 
 def set_delegate(delegate: Address) -> bytes:
@@ -53,11 +59,13 @@ def set_delegate(delegate: Address) -> bytes:
 def set_delegate_frame(fork: Fork, data: bytes, **overrides: Any) -> Frame:
     """
     Return the `SENDER` frame at the sender that carries `data`, opening
-    an atomic batch as the EIP's example does, and expecting the
-    operation's cost unless `overrides` say otherwise.
+    an atomic batch, and expecting the operation's cost unless
+    `overrides` say otherwise.
     """
     fields: Dict[str, Any] = {
         "data": data,
+        # Not required: "The sender should set `ATOMIC_BATCH_FLAG` on
+        # the frame". `test_sets_the_first_delegation` also runs it alone.
         "flags": FrameFlag.ATOMIC_BATCH,
         # "The frame ends successfully, with no return data and no logs"
         # (step 5).
@@ -92,15 +100,15 @@ def next_frame(
     return build(**fields)
 
 
-def wallet_frame(
+def recorder_frame(
     fork: Fork, *, delegation_warm: bool = False, **overrides: Any
 ) -> Frame:
     """
-    Return the following frame in which `WALLET` runs: the account is
-    delegated by then; the delegate is cold unless `delegation_warm`.
+    Return the following frame in which the account's delegate runs
+    `RECORDS_ITS_RUN`; the delegate is cold unless `delegation_warm`.
     """
     fields: Dict[str, Any] = {
-        "code": WALLET,
+        "code": RECORDS_ITS_RUN,
         "delegated": True,
         "delegation_warm": delegation_warm,
         "pin_gas": True,
@@ -187,6 +195,7 @@ def halts_on_the_indicator() -> Frame:
 def test_sets_the_first_delegation(
     state_test: StateTestFiller,
     pre: Alloc,
+    recorder: Address,
     fork: Fork,
     delegate_warm: bool,
     sender_named: str,
@@ -198,7 +207,6 @@ def test_sets_the_first_delegation(
     whatever the delegate's warmth and whether a batch follows. The two
     frames reach the sender through an empty target or its address.
     """
-    wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa()
     target: Dict[str, Any] = {}
     if sender_named == "in_both":
@@ -210,16 +218,16 @@ def test_sets_the_first_delegation(
     followers: List[Frame]
     if batch == "atomic_batch":
         followers = [
-            wallet_frame(fork, delegation_warm=delegate_warm, **target)
+            recorder_frame(fork, delegation_warm=delegate_warm, **target)
         ]
     elif batch == "no_atomic_batch":
         flags = FrameFlag(0)
         followers = [
-            wallet_frame(fork, delegation_warm=delegate_warm, **target)
+            recorder_frame(fork, delegation_warm=delegate_warm, **target)
         ]
     elif batch == "next_frame_is_default":
         followers = [
-            wallet_frame(
+            recorder_frame(
                 fork,
                 delegation_warm=delegate_warm,
                 build=Frame.default,
@@ -236,18 +244,20 @@ def test_sets_the_first_delegation(
     else:
         raise ValueError(batch)
     frames = [
-        set_delegate_frame(fork, set_delegate(wallet), flags=flags, **target),
+        set_delegate_frame(
+            fork, set_delegate(recorder), flags=flags, **target
+        ),
         *followers,
     ]
     if delegate_warm:
         # An earlier frame at the delegate leaves it warm.
-        frames.insert(0, Frame.default(target=wallet, code=WALLET))
+        frames.insert(0, Frame.default(target=recorder, code=RECORDS_ITS_RUN))
     state_test(
         pre=pre,
         tx=transaction(account, fork, frames),
         post={
             account: Account(
-                code=DelegationDesignation.ECDSA_DISABLED.designate(wallet),
+                code=DelegationDesignation.ECDSA_DISABLED.designate(recorder),
                 storage=storage,
             ),
         },
@@ -268,6 +278,7 @@ def test_sets_the_first_delegation(
 def test_reverts_for_a_malformed_input(
     state_test: StateTestFiller,
     pre: Alloc,
+    recorder: Address,
     fork: Fork,
     shape: str,
     sender: str,
@@ -277,8 +288,7 @@ def test_reverts_for_a_malformed_input(
     exactly the selector and one non-zero 20-byte address, before any
     charge for a sender that does not exist yet.
     """
-    wallet = pre.deploy_contract(code=WALLET)
-    data = set_delegate(wallet)
+    data = set_delegate(recorder)
     if shape == "one_byte_short":
         data = data[:-1]
     elif shape == "one_byte_long":
@@ -289,7 +299,7 @@ def test_reverts_for_a_malformed_input(
         # The address left-padded to 32 bytes, as `setDelegate(address)`
         # takes it under the ABI.
         data = FrameSpec.SET_DELEGATE_SELECTOR + Hash(
-            wallet, left_padding=True
+            recorder, left_padding=True
         )
     elif shape == "zero_delegate":
         data = set_delegate(Address(0))
@@ -345,15 +355,18 @@ def test_reverts_for_a_malformed_input(
     ],
 )
 def test_other_frames_at_an_account_without_code_do_nothing(
-    state_test: StateTestFiller, pre: Alloc, fork: Fork, shape: str
+    state_test: StateTestFiller,
+    pre: Alloc,
+    recorder: Address,
+    fork: Fork,
+    shape: str,
 ) -> None:
     """
     Succeed without a delegation, as empty code does, in a frame that
     is not a `SENDER` frame at the sender carrying the selector.
     """
-    wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa()
-    data = set_delegate(wallet)
+    data = set_delegate(recorder)
     target: Address = account
     build = Frame.sender
     if shape == "three_selector_bytes":
@@ -396,15 +409,15 @@ def test_an_account_with_code_runs_its_code(
     whichever indicator the account holds.
     """
     approve = FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT
-    wallet_code = Conditional(
+    delegate_code = Conditional(
         condition=Op.ISZERO(Op.CALLDATASIZE),
         if_true=Op.APPROVE(0, 0, approve),
         if_false=Op.SSTORE(1, 1) + Op.STOP,
     )
-    wallet = pre.deploy_contract(code=wallet_code)
+    delegate = pre.deploy_contract(code=delegate_code)
     other = pre.deploy_contract(code=Op.STOP)
     account = pre.fund_eoa(
-        delegation=wallet, delegation_designation=delegation_designation
+        delegation=delegate, delegation_designation=delegation_designation
     )
     tx = Transaction(
         sender=account,
@@ -426,7 +439,7 @@ def test_an_account_with_code_runs_its_code(
         tx=tx,
         post={
             account: Account(
-                code=delegation_designation.designate(wallet),
+                code=delegation_designation.designate(delegate),
                 storage={1: 1},
             ),
         },
@@ -498,15 +511,14 @@ def test_accepts_a_delegate_without_runnable_code(
 
 @pytest.mark.with_all_delegation_designations
 def test_accepts_a_delegate_with_a_delegation(
-    state_test: StateTestFiller, pre: Alloc, fork: Fork
+    state_test: StateTestFiller, pre: Alloc, recorder: Address, fork: Fork
 ) -> None:
     """
     Write the delegation to a delegate that holds a delegation of its
     own, which the next frame at the account cannot run.
     """
-    wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa()
-    delegate = pre.fund_eoa(delegation=wallet)
+    delegate = pre.fund_eoa(delegation=recorder)
     frames = accepting_frames(fork, delegate, halts_on_the_indicator())
     state_test(
         pre=pre,
@@ -572,6 +584,7 @@ def test_accepts_a_protocol_verifier_delegate(
 def test_halts_below_its_cost(
     state_test: StateTestFiller,
     pre: Alloc,
+    recorder: Address,
     fork: Fork,
     delegate_warm: bool,
     budget: str,
@@ -585,7 +598,6 @@ def test_halts_below_its_cost(
     A frame outside a batch shows the halt itself writes nothing, with no
     batch rollback to undo it.
     """
-    wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa()
     indicator = fork.gas_costs().AUTH_BASE
     fields: Dict[str, Any] = {
@@ -606,9 +618,9 @@ def test_halts_below_its_cost(
         halts = True
     else:
         raise ValueError(budget)
-    follower = wallet_frame(fork, delegation_warm=delegate_warm)
+    follower = recorder_frame(fork, delegation_warm=delegate_warm)
     after = Account(
-        code=DelegationDesignation.ECDSA_DISABLED.designate(wallet),
+        code=DelegationDesignation.ECDSA_DISABLED.designate(recorder),
         storage={1: 1},
         nonce=1,
     )
@@ -619,18 +631,18 @@ def test_halts_below_its_cost(
         after = unchanged()
     if batch == "atomic_batch":
         frames = [
-            set_delegate_frame(fork, set_delegate(wallet), **fields),
+            set_delegate_frame(fork, set_delegate(recorder), **fields),
             follower,
         ]
     elif batch == "alone":
         fields["flags"] = FrameFlag(0)
-        frames = [set_delegate_frame(fork, set_delegate(wallet), **fields)]
+        frames = [set_delegate_frame(fork, set_delegate(recorder), **fields)]
         if not halts:
-            after = delegated_to(wallet)
+            after = delegated_to(recorder)
     else:
         raise ValueError(batch)
     if delegate_warm:
-        frames.insert(0, Frame.default(target=wallet, code=WALLET))
+        frames.insert(0, Frame.default(target=recorder, code=RECORDS_ITS_RUN))
     state_test(
         pre=pre,
         tx=transaction(account, fork, frames),
@@ -655,12 +667,12 @@ def test_failed_next_frame_undoes_the_delegation(
         outcome = FrameOutcome.HALT
     else:
         raise ValueError(ending)
-    wallet = pre.deploy_contract(code=Op.SSTORE(1, 1) + fails)
+    delegate = pre.deploy_contract(code=Op.SSTORE(1, 1) + fails)
     account = pre.fund_eoa()
     frames = [
         set_delegate_frame(
             fork,
-            set_delegate(wallet),
+            set_delegate(delegate),
             outcome=FrameOutcome.UNROLLED,
             state_gas_used=0,
         ),
@@ -690,7 +702,7 @@ def test_pays_for_an_account_that_does_not_exist_yet(
     charge that later approval no creation. A sender with only a nonce
     or only a balance exists, and pays for the indicator alone.
     """
-    wallet = pre.deploy_contract(code=Op.STOP)
+    delegate = pre.deploy_contract(code=Op.STOP)
     costs = fork.gas_costs()
     state_gas = costs.AUTH_BASE
     if sender == "does_not_exist":
@@ -711,7 +723,7 @@ def test_pays_for_an_account_that_does_not_exist_yet(
             Frame.verify(flags=FrameFlag.APPROVE_EXECUTION),
             set_delegate_frame(
                 fork,
-                set_delegate(wallet),
+                set_delegate(delegate),
                 state_gas_limit=state_gas,
                 state_gas_used=state_gas,
             ),
@@ -729,7 +741,7 @@ def test_pays_for_an_account_that_does_not_exist_yet(
         tx=tx,
         post={
             account: Account(
-                code=DelegationDesignation.ECDSA_DISABLED.designate(wallet),
+                code=DelegationDesignation.ECDSA_DISABLED.designate(delegate),
                 nonce=int(tx.nonce) + 1,
             ),
         },
@@ -777,7 +789,11 @@ def test_a_later_instruction_compares_with_the_written_indicator(
 
 @pytest.mark.parametrize("value", ["one_wei", "the_whole_balance"])
 def test_value_is_checked_before_the_operation(
-    state_test: StateTestFiller, pre: Alloc, fork: Fork, value: str
+    state_test: StateTestFiller,
+    pre: Alloc,
+    recorder: Address,
+    fork: Fork,
+    value: str,
 ) -> None:
     """
     Revert, for the frame's entry cost alone, a frame that carries more
@@ -785,7 +801,6 @@ def test_value_is_checked_before_the_operation(
     is collected, as a call would, and run the operation in a frame
     whose value the sender can cover, leaving its balance as it was.
     """
-    wallet = pre.deploy_contract(code=WALLET)
     balance = 10**18
     account = pre.fund_eoa(amount=balance)
     post = {}
@@ -806,8 +821,8 @@ def test_value_is_checked_before_the_operation(
                 data=Hash(0),
                 state_gas_used=sstore,
             ),
-            set_delegate_frame(fork, set_delegate(wallet), value=1),
-            wallet_frame(fork),
+            set_delegate_frame(fork, set_delegate(recorder), value=1),
+            recorder_frame(fork),
             next_frame(
                 build=Frame.default,
                 target=observer,
@@ -820,14 +835,14 @@ def test_value_is_checked_before_the_operation(
         balance_unchanged.set_expect_any(0)
         post[observer] = Account(storage=balance_unchanged)
         after = Account(
-            code=DelegationDesignation.ECDSA_DISABLED.designate(wallet),
+            code=DelegationDesignation.ECDSA_DISABLED.designate(recorder),
             storage={1: 1},
         )
     elif value == "the_whole_balance":
         frames = [
             set_delegate_frame(
                 fork,
-                set_delegate(wallet),
+                set_delegate(recorder),
                 value=balance,
                 outcome=FrameOutcome.REVERT,
                 execution_gas=0,
@@ -855,16 +870,19 @@ def test_value_is_checked_before_the_operation(
     ],
 )
 def test_block_access_list_holds_the_delegate_only_once_called(
-    state_test: StateTestFiller, pre: Alloc, fork: Fork, shape: str
+    state_test: StateTestFiller,
+    pre: Alloc,
+    recorder: Address,
+    fork: Fork,
+    shape: str,
 ) -> None:
     """
     Leave the delegate out of the block access list, as the operation
     does not access it, until a later frame runs its code; record the
     indicator as a code change of the sender only when it is written.
     """
-    wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa()
-    delegate: Address = wallet
+    delegate: Address = recorder
     fields: Dict[str, Any] = {}
     followers = [skipped_frame()]
     called = False
@@ -875,7 +893,7 @@ def test_block_access_list_holds_the_delegate_only_once_called(
         written = True
     elif shape == "set_then_called":
         # The delegate's access is cold in the next frame.
-        followers = [wallet_frame(fork)]
+        followers = [recorder_frame(fork)]
         called = True
         written = True
     elif shape == "undone_by_the_next_frame":
