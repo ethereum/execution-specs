@@ -200,10 +200,10 @@ def saturated_words(rng: random.Random, words: int) -> int:
 
 def saturated_odd_modulus(rng: random.Random, words: int) -> int:
     """Return an odd modulus of exactly `words` mostly all-ones words."""
-    modulus = saturated_words(rng, words) | 1
-    if modulus.bit_length() <= 64 * (words - 1):
-        modulus |= 1 << (64 * (words - 1))
-    return modulus
+    while True:
+        modulus = saturated_words(rng, words) | 1
+        if modulus.bit_length() > 64 * (words - 1):
+            return modulus
 
 
 def saturated_word_case(
