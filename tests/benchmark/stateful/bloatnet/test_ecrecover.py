@@ -1,4 +1,4 @@
-"""Benchmark ECRECOVER recovering signers that exist on-chain."""
+"""Benchmark ECRECOVER recovering distinct on-chain signers."""
 
 from functools import cache
 from typing import Any
@@ -45,11 +45,7 @@ def signature(base_key: int, index: int) -> bytes:
 
 @pytest.mark.repricing
 @pytest.mark.valid_from("EIP8151")
-# An absent signer is the `ecrecover` case of the compute benchmark.
-@pytest.mark.parametrize(
-    "signer_kind",
-    [kind for kind in SignerKind if kind is not SignerKind.EMPTY_CODE_ABSENT],
-)
+@pytest.mark.parametrize("signer_kind", list(SignerKind))
 @pytest.mark.parametrize(
     "address_warm",
     [pytest.param(False, id="cold"), pytest.param(True, id="warm")],
@@ -64,16 +60,28 @@ def test_ecrecover_success_distinct_signers(
     verified_accounts: dict,
 ) -> None:
     """
-    Benchmark ECRECOVER recovering a different existing signer on every
-    call, cold or warmed by the access list.
+    Benchmark ECRECOVER recovering a different signer on every call, cold
+    or warmed by the access list.
     """
     match signer_kind:
+        case SignerKind.EMPTY_CODE_ABSENT:
+            # A key range that no snapshot plants.
+            base_key = int.from_bytes(
+                Bytes(b"gas-repricings-absent-signer").keccak256(), "big"
+            )
+            expectation = AccountExpectation(is_existing_account=False)
         case SignerKind.EMPTY_CODE_EXISTING:
             base_key = SENDER_BASE_KEY
             expectation = AccountExpectation(min_balance=1)
         case SignerKind.EIP7702_DELEGATION:
             base_key = DELEGATE_BASE_KEY
             expectation = expected_delegation()
+        case SignerKind.MAX_SIZE_CODE:
+            # The `max_diff` code pattern of state-actor: each signer holds
+            # its own address at bytes 12 to 31, so no two share a code
+            # hash. Every copy starts with `STOP` and zero padding.
+            base_key = code_signer_base_key(b"max_diff")
+            expectation = AccountExpectation(code_prefix=bytes(Op.STOP * 12))
         case _:
             signer_code = signer_kind.rejected_code(fork)
             base_key = code_signer_base_key(signer_code)

@@ -58,8 +58,8 @@ class SignerKind(Enum):
             case SignerKind.SMALL_CODE:
                 return bytes(Op.JUMPDEST)
             case SignerKind.MAX_SIZE_CODE:
-                # The `max_same` code pattern of state-actor, so that its
-                # snapshots can plant these signers.
+                # The `max_same` code pattern of state-actor, for a single
+                # warm signer; cold signers hold `max_diff` instead.
                 return bytes(
                     Op.STOP + Op.JUMPDEST * (fork.max_code_size() - 1)
                 )
