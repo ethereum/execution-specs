@@ -7,7 +7,8 @@ shared by every call depth within the frame. An `SSTORE` returning a
 slot created earlier in the transaction to its transaction-start value
 refills the charge to the frame that paid it: the executing frame's
 pool when the owner is still executing, the owner's receipt otherwise.
-A charge exceeding the pool halts exceptionally, and `APPROVE` charges
+A failed child create refills its account creation to the pool. A
+charge exceeding the pool halts exceptionally, and `APPROVE` charges
 the sender's account creation to the approving frame's pool.
 """
 
@@ -24,10 +25,15 @@ from execution_testing import (
     Fork,
     Frame,
     FrameOutcome,
+    Initcode,
     Op,
     StateTestFiller,
     Transaction,
     TransactionException,
+    compute_create_address,
+)
+from execution_testing import (
+    Macros as Om,
 )
 
 from .spec import Spec, ref_spec_8141
@@ -68,6 +74,18 @@ written.
 
 SLOT_SECOND = 0x09
 """Second storage slot a frame creates from its own state gas pool."""
+
+SLOT_POOL_BEFORE_CREATE = 0x0A
+"""Slot recording the executing frame's pool just before a create."""
+
+SLOT_CREATE_RESULT = 0x0B
+"""Slot recording the address a create pushed, zero when it failed."""
+
+WITNESS_SENTINEL = 0xBA5E
+"""
+Pre-state value of a witness slot, so recording into it writes no new
+state and draws nothing from the pool under measurement.
+"""
 
 SPENT_SENDER_BALANCE = 10**15
 """Balance a sender transfers away before its payment is approved."""
@@ -157,6 +175,109 @@ def test_same_frame_refill(
                     SLOT_CREATED: 0,
                     SLOT_POOL: DEFAULT_FRAME_STATE_GAS_LIMIT,
                 }
+            ),
+        },
+    )
+
+
+@pytest.mark.with_all_create_opcodes
+@pytest.mark.parametrize(
+    "child_outcome",
+    [
+        "created",
+        "initcode_reverts",
+        "initcode_halts",
+        "code_deposit_unaffordable",
+    ],
+)
+def test_failed_create_refill(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    create_opcode: Op,
+    child_outcome: str,
+) -> None:
+    """
+    Refill a failed child create's account creation to the creating
+    frame's pool, leaving the frame's receipt no state gas.
+    """
+    runtime = Op.STOP
+    if child_outcome in ("created", "code_deposit_unaffordable"):
+        initcode = Initcode(deploy_code=runtime)
+    elif child_outcome == "initcode_reverts":
+        initcode = Initcode(
+            deploy_code=runtime, initcode_prefix=Op.REVERT(0, 0)
+        )
+    elif child_outcome == "initcode_halts":
+        initcode = Initcode(deploy_code=runtime, initcode_prefix=Op.INVALID)
+    else:
+        raise ValueError(f"unknown child outcome: {child_outcome}")
+    create = create_opcode(
+        value=0,
+        offset=0,
+        size=len(initcode),
+        init_code_size=len(initcode),
+    )
+    # The pool covers the account creation and the code deposit exactly,
+    # or one unit less than both when the code deposit must halt.
+    pool = create.state_cost(fork) + Initcode(deploy_code=runtime).state_cost(
+        fork
+    )
+    if child_outcome == "code_deposit_unaffordable":
+        pool -= 1
+    succeeds = child_outcome == "created"
+    state_gas_left = Op.TXPARAM(Spec.TXPARAM_STATE_GAS_LEFT)
+    creator_code = (
+        Om.MSTORE(initcode, 0)
+        + Op.SSTORE(SLOT_POOL_BEFORE_CREATE, state_gas_left)
+        + Op.SSTORE(SLOT_CREATE_RESULT, create)
+        + Op.SSTORE(SLOT_POOL, state_gas_left)
+        + Op.STOP
+    )
+    creator = pre.deploy_contract(
+        code=creator_code,
+        storage={
+            SLOT_POOL_BEFORE_CREATE: WITNESS_SENTINEL,
+            SLOT_CREATE_RESULT: WITNESS_SENTINEL,
+            SLOT_POOL: WITNESS_SENTINEL,
+        },
+    )
+    created = compute_create_address(
+        address=creator, nonce=1, initcode=initcode, opcode=create_opcode
+    )
+
+    tx = Transaction(
+        sender=pre.fund_eoa(),
+        frames=[
+            Frame.verify(),
+            Frame.default(
+                target=creator,
+                # A halting child consumes all the gas it is given, and
+                # its creator keeps one 64th; 64 times the creator's own
+                # code leaves that 64th enough to record the pool.
+                gas_limit=64 * creator_code.execution_cost(fork),
+                state_gas_limit=pool,
+                state_gas_used=pool if succeeds else 0,
+                pin_gas=False,
+            ),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            creator: Account(
+                storage={
+                    SLOT_POOL_BEFORE_CREATE: pool,
+                    SLOT_CREATE_RESULT: created if succeeds else 0,
+                    SLOT_POOL: 0 if succeeds else pool,
+                },
+            ),
+            created: (
+                Account(code=runtime, nonce=1)
+                if succeeds
+                else Account.NONEXISTENT
             ),
         },
     )
