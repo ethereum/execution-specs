@@ -1,7 +1,8 @@
 """Proof frame helpers for EIP-8141 frame transaction tests."""
 
 from itertools import count
-from typing import Any, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 from cryptography.hazmat.primitives.asymmetric import ec
 from execution_testing import (
@@ -14,6 +15,8 @@ from execution_testing import (
     P256Signer,
     keccak256,
 )
+from execution_testing.base_types import CamelModel
+from pydantic import TypeAdapter
 from spec256k1 import PrivateKey
 
 from .spec import Spec
@@ -77,6 +80,62 @@ The signature in `LEANSPHINCS_KEY`'s valid proof of `DIGEST`, which is
 
 assert len(LEANSPHINCS_PUBLIC_KEY) == Spec.LEANSPHINCS_PUBLIC_KEY_LENGTH
 assert len(LEANSPHINCS_SIGNATURE) == Spec.LEANSPHINCS_SIGNATURE_LENGTH
+
+
+def _leansphincs_signature_parts() -> Dict[str, int]:
+    hash_length = 18
+    fors_trees, fors_height = 16, 10
+    chains = 36
+    parts = {
+        "randomizer": 0,
+        "fors_secret": hash_length,
+        "fors_path": 2 * hash_length,
+    }
+    at = hash_length + fors_trees * (1 + fors_height) * hash_length
+    for layer, height in enumerate((5, 5, 18)):
+        parts[f"counter_{layer}"] = at
+        parts[f"chain_{layer}"] = at + 4
+        parts[f"path_{layer}"] = at + 4 + chains * hash_length
+        at += 4 + (chains + height) * hash_length
+    assert at == Spec.LEANSPHINCS_SIGNATURE_LENGTH
+    return parts
+
+
+LEANSPHINCS_SIGNATURE_PARTS = _leansphincs_signature_parts()
+"""
+Where the parts of a leanSPHINCS signature start: its randomizer, the
+secret and the path of its first FORS opening, and the counter, the
+chain values and the path of each layer's one-time signature, with
+layer 0 the bottom one.
+"""
+
+
+class LeanSphincsVector(CamelModel):
+    """
+    A leanSPHINCS signature that `LeanSphincsKey` cannot make, of a
+    36-byte message under a public key, and whether it is valid.
+    """
+
+    name: str
+    description: str
+    public_key: Bytes
+    message: Bytes
+    signature: Bytes
+    valid: bool
+
+
+LEANSPHINCS_VECTORS: Dict[str, LeanSphincsVector] = {
+    vector.name: vector
+    for vector in TypeAdapter(List[LeanSphincsVector]).validate_json(
+        (Path(__file__).parent / "leansphincs_vectors.json").read_text()
+    )
+}
+"""
+Vectors of ethereum/lean-sphincs, by name, made again over messages
+that end in four zero bytes: valid signatures no standard signer makes,
+and ones that a single check of the verifier rejects.
+`scripts/leansphincs_vectors.py` generates them.
+"""
 
 
 def secp256k1_digest_proof(signer: EOA, **overrides: Any) -> Frame:

@@ -40,6 +40,7 @@ from execution_testing import (
     Transaction,
     TransactionException,
     TransactionTestFiller,
+    keccak256,
 )
 from execution_testing.base_types import HexNumber
 
@@ -52,6 +53,8 @@ from .proof_helpers import (
     LEANSPHINCS_KEY,
     LEANSPHINCS_PUBLIC_KEY,
     LEANSPHINCS_SIGNATURE,
+    LEANSPHINCS_SIGNATURE_PARTS,
+    LEANSPHINCS_VECTORS,
     P256_QY,
     P256_S,
     P256_SIGNATURE,
@@ -487,6 +490,11 @@ P256_KEY_VARIANTS = (
 VALID_VARIANTS = ("valid", "s_half_order")
 """Variants of `test_protocol_verifier_claims` whose proof holds."""
 
+VALID_VECTORS = tuple(
+    name for name, vector in LEANSPHINCS_VECTORS.items() if vector.valid
+)
+"""leanSPHINCS vectors of `test_protocol_verifier_claims` that are valid."""
+
 
 def p256_invalid_proof(variant: str) -> Frame:
     """
@@ -536,32 +544,91 @@ def p256_invalid_proof(variant: str) -> Frame:
     return frame
 
 
+def with_flipped_bit(data: bytes, at: int) -> bytes:
+    """Return `data` with the lowest bit of its byte `at` flipped."""
+    at %= len(data)
+    return data[:at] + bytes([data[at] ^ 1]) + data[at + 1 :]
+
+
+LEANSPHINCS_FLIPPED_PARTS = tuple(
+    f"flipped_{part}" for part in LEANSPHINCS_SIGNATURE_PARTS
+)
+"""leanSPHINCS variants flipping a bit at the start of a signature part."""
+
+
 def leansphincs_invalid_proof(variant: str) -> Frame:
-    """Return a leanSPHINCS proof of `DIGEST` broken as `variant` says."""
+    """
+    Return a leanSPHINCS proof of `DIGEST` varied as `variant` says. A
+    variant replacing the public key names the replacement's hash in its
+    claim, so the signature's own checks are reached.
+    """
     signature = bytes(LEANSPHINCS_SIGNATURE)
     public_key = bytes(LEANSPHINCS_PUBLIC_KEY)
     key = bytes(LEANSPHINCS_KEY)
     msg = bytes(DIGEST)
+    other = LeanSphincsKey(b"\x22" * 32)
+    public_key_first = True
     match variant:
-        case "flipped_randomizer":
-            signature = bytes([signature[0] ^ 1]) + signature[1:]
+        case _ if variant in LEANSPHINCS_FLIPPED_PARTS:
+            part = variant.removeprefix("flipped_")
+            signature = with_flipped_bit(
+                signature, LEANSPHINCS_SIGNATURE_PARTS[part]
+            )
         case "flipped_last_byte":
-            signature = signature[:-1] + bytes([signature[-1] ^ 1])
+            signature = with_flipped_bit(signature, -1)
         case "short":
             signature = signature[:-1]
         case "long":
             signature = signature + b"\x00"
+        case "signature_alone":
+            public_key = b""
+        case "public_key_last":
+            public_key_first = False
         case "other_key":
             # The claim names another key, while the proof carries the
             # signer's own public key.
-            key = bytes(LeanSphincsKey(b"\x22" * 32))
+            key = bytes(other)
         case "other_key_top_byte":
-            key = bytes([key[0] ^ 1]) + key[1:]
+            key = with_flipped_bit(key, 0)
+        case "other_key_low_byte":
+            key = with_flipped_bit(key, -1)
+        case "public_key_start_as_key":
+            key = public_key[:32]
+        case "address_as_key":
+            # The form of a P-256 key: the hash's last 20 bytes.
+            key = bytes(12) + key[12:]
+        case "other_public_key":
+            # The claim names the key whose public key the proof
+            # carries, while the signature is the signer's.
+            public_key, key = bytes(other.public_key), bytes(other)
+        case "flipped_public_key_seed":
+            public_key = with_flipped_bit(public_key, 0)
+            key = bytes(keccak256(public_key))
+        case "flipped_public_key_root":
+            public_key = with_flipped_bit(public_key, -1)
+            key = bytes(keccak256(public_key))
+        case "zeros_before_msg":
+            signature = bytes(LEANSPHINCS_KEY.signature(bytes(4) + msg))
+        case "nonzero_padding":
+            signature = bytes(
+                LEANSPHINCS_KEY.signature(msg + b"\x00\x00\x00\x01")
+            )
         case "other_msg":
             msg = bytes(Hash(2))
+        case _ if variant in LEANSPHINCS_VECTORS:
+            vector = LEANSPHINCS_VECTORS[variant]
+            # The verifier checks `msg` followed by four zero bytes.
+            assert vector.message[32:] == bytes(4)
+            msg = bytes(vector.message[:32])
+            public_key = bytes(vector.public_key)
+            signature = bytes(vector.signature)
+            key = bytes(keccak256(public_key))
         case _:
             raise ValueError(variant)
-    return leansphincs_proof(key=key, msg=msg, proof=public_key + signature)
+    proof = (
+        public_key + signature if public_key_first else signature + public_key
+    )
+    return leansphincs_proof(key=key, msg=msg, proof=proof)
 
 
 @pytest.mark.parametrize(
@@ -622,17 +689,36 @@ def leansphincs_invalid_proof(variant: str) -> Frame:
         *[
             pytest.param(
                 "leansphincs",
+                name,
+                id=f"leansphincs-{name}",
+                marks=[] if vector.valid else [pytest.mark.exception_test],
+            )
+            for name, vector in LEANSPHINCS_VECTORS.items()
+        ],
+        *[
+            pytest.param(
+                "leansphincs",
                 v,
                 id=f"leansphincs-{v}",
                 marks=pytest.mark.exception_test,
             )
             for v in (
-                "flipped_randomizer",
+                *LEANSPHINCS_FLIPPED_PARTS,
                 "flipped_last_byte",
                 "short",
                 "long",
+                "signature_alone",
+                "public_key_last",
                 "other_key",
                 "other_key_top_byte",
+                "other_key_low_byte",
+                "public_key_start_as_key",
+                "address_as_key",
+                "other_public_key",
+                "flipped_public_key_seed",
+                "flipped_public_key_root",
+                "zeros_before_msg",
+                "nonzero_padding",
                 "other_msg",
             )
         ],
@@ -668,7 +754,7 @@ def test_protocol_verifier_claims(
             proof = leansphincs_invalid_proof(variant)
         case _:
             raise ValueError(verifier)
-    valid = variant in VALID_VARIANTS
+    valid = variant in VALID_VARIANTS + VALID_VECTORS
     tx = proving_tx(
         sender,
         target,

@@ -31,7 +31,7 @@ from execution_testing import (
 from execution_testing import Macros as Om
 
 from .helpers import APPROVE_ALL
-from .proof_helpers import DIGEST
+from .proof_helpers import DIGEST, LEANSPHINCS_KEY
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -176,6 +176,54 @@ def test_hasclaim_operands(
         tx=tx,
         post={recorder: Account(storage={0: int(proven)})},
     )
+
+
+def test_hasclaim_leansphincs_key(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Test for a leanSPHINCS claim under the words its key could be taken
+    for: the claim is under the hash of the public key, and under neither
+    the public key's first bytes nor the address the hash gives.
+    """
+    sender = pre.fund_eoa()
+    key = bytes(LEANSPHINCS_KEY)
+    storage = Storage()
+    code = (
+        Op.SSTORE(
+            storage.store_next(1, "hash"),
+            explicit_claim(Spec.LEANSPHINCS_VERIFIER, Hash(key)),
+        )
+        + Op.SSTORE(
+            storage.store_next(0, "public_key_start"),
+            explicit_claim(
+                Spec.LEANSPHINCS_VERIFIER,
+                Hash(LEANSPHINCS_KEY.public_key[:32]),
+            ),
+        )
+        + Op.SSTORE(
+            storage.store_next(0, "address"),
+            explicit_claim(
+                Spec.LEANSPHINCS_VERIFIER,
+                Hash(key[12:], left_padding=True),
+            ),
+        )
+        + Op.STOP
+    )
+    recorder = pre.deploy_contract(
+        code=code, storage=dict.fromkeys(storage, SENTINEL)
+    )
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            Frame.proof(LEANSPHINCS_KEY, msg=DIGEST),
+            Frame.verify(),
+            Frame.sender(target=recorder),
+        ],
+    )
+    state_test(pre=pre, tx=tx, post={recorder: Account(storage=storage)})
 
 
 def test_hasclaim_without_proof_frames(
