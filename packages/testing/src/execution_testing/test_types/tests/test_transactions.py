@@ -18,7 +18,6 @@ from spec256k1 import PublicKey
 
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     SECP256K1_VERIFIER,
     AccessList,
     Address,
@@ -37,7 +36,7 @@ from execution_testing.forks import (
 from execution_testing.vm import Op
 
 from .. import transaction_types
-from ..account_types import EOA, P256Signer
+from ..account_types import EOA, LeanSphincsKey, P256Signer
 from ..receipt_types import FrameReceipt, TransactionReceipt
 from ..transaction_types import (
     Frame,
@@ -47,6 +46,9 @@ from ..transaction_types import (
     Transaction,
 )
 from ..utils import keccak256
+
+CONTRACT_VERIFIER = Address(0xC0DE)
+"""A contract verifier for the proof frames of P256 signers."""
 
 SIGNING_KEY = Hash(bytes(range(1, 33)))
 OTHER_KEY = Hash(bytes(range(33, 65)))
@@ -746,7 +748,7 @@ def test_expected_receipt_as_sent_adds_the_proof_receipt() -> None:
 
 SIGNERS = [
     pytest.param(EOA(key=SIGNING_KEY), id="eoa"),
-    pytest.param(P256Signer(1), id="p256"),
+    pytest.param(LeanSphincsKey(b"\x01" * 32), id="leansphincs"),
 ]
 
 
@@ -779,7 +781,6 @@ def test_proof_frame_gas_matches_fork() -> None:
     gas_costs = Bogota.gas_costs()
     assert transaction_types.PROTOCOL_VERIFIER_GAS == {
         SECP256K1_VERIFIER: gas_costs.PROTOCOL_VERIFIER_SECP256K1,
-        P256_VERIFIER: gas_costs.PROTOCOL_VERIFIER_P256,
         LEANSPHINCS_VERIFIER: gas_costs.PROTOCOL_VERIFIER_LEANSPHINCS,
     }
     assert transaction_types.PROTOCOL_VERIFIER_ENTRY_GAS == (
@@ -839,9 +840,16 @@ def test_proof_frame_budgets_every_protocol_verifier() -> None:
     assert verifiers == set(transaction_types.PROTOCOL_VERIFIER_GAS)
 
 
-def test_p256_proof_frame_targets_p256_verifier() -> None:
-    """A P256 signer's proof frame targets the P-256 verifier."""
-    assert Frame.proof(P256Signer(1)).target == P256_VERIFIER
+def test_p256_proof_frame_needs_target() -> None:
+    """
+    No protocol verifier checks P-256 signatures, so a P256 signer's proof
+    frame must name its contract verifier, which gets no verifier budget.
+    """
+    with pytest.raises(AssertionError, match="no protocol verifier"):
+        Frame.proof(P256Signer(1))
+    frame = Frame.proof(P256Signer(1), target=CONTRACT_VERIFIER)
+    assert frame.target == CONTRACT_VERIFIER
+    assert frame.gas_limit == Frame().gas_limit
 
 
 def test_expiry_frame_target_fixed() -> None:
@@ -1077,7 +1085,7 @@ def test_frame_tx_proof_frames_signed() -> None:
         frames=[
             Frame.proof(sender),
             Frame.proof(payer),
-            Frame.proof(P256Signer(1)),
+            Frame.proof(P256Signer(1), target=CONTRACT_VERIFIER),
             Frame.verify(flags=2),
             Frame.verify(flags=1, target=payer),
         ],
