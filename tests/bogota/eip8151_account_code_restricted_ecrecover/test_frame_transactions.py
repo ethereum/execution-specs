@@ -12,10 +12,14 @@ and a proof frame leaves its signer cold.
 import pytest
 from execution_testing import (
     Account,
+    Address,
     Alloc,
+    CodeGasMeasure,
     Conditional,
     Fork,
     Frame,
+    FrameFlag,
+    FrameOutcome,
     Op,
     StateTestFiller,
     Storage,
@@ -30,9 +34,11 @@ from .helpers import (
     SENTINEL,
     fund_signer,
     recover,
+    recoverable_for_any_v,
+    recovered_ignoring_v,
     signed_input,
 )
-from .spec import ref_spec_8151
+from .spec import Spec, ref_spec_8151
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8151.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8151.version
@@ -201,3 +207,103 @@ def test_verify_frame_recovers_owner(
         post={sender: Account(nonce=1 if owner_has_code else 2)},
         tx=tx,
     )
+
+
+@pytest.mark.parametrize(
+    "budget_delta,outcome",
+    [
+        pytest.param(1, FrameOutcome.SUCCESS, id="one-spare"),
+        pytest.param(0, FrameOutcome.SUCCESS, id="exact"),
+        pytest.param(-1, FrameOutcome.HALT, id="minus-one"),
+        # Batched with a frame that reverts, which undoes the batch.
+        pytest.param(0, FrameOutcome.UNROLLED, id="unrolled-batch"),
+    ],
+)
+@pytest.mark.parametrize(
+    "signer_kind",
+    [
+        pytest.param("balance-only", id="balance-only"),
+        pytest.param(
+            "contract", id="contract", marks=pytest.mark.pre_alloc_mutable
+        ),
+        pytest.param("sender", id="sender"),
+        pytest.param("invalid-v", id="invalid-v"),
+    ],
+)
+def test_frame_targeting_ecrecover(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    signer_kind: str,
+    budget_delta: int,
+    outcome: FrameOutcome,
+) -> None:
+    """
+    Test that a frame whose target is ecrecover is charged the code check
+    of the recovered signer, and leaves the signer warm for later frames
+    only when the frame pays for it and is not undone.
+    """
+    sender = pre.fund_eoa()
+    signer: Address
+    if signer_kind == "balance-only":
+        signer, signer_warm = pre.fund_eoa(), False
+        data = signed_input(signer)
+    elif signer_kind == "contract":
+        signer, signer_warm = fund_signer(pre, has_code=True), False
+        data = signed_input(signer)
+    elif signer_kind == "sender":
+        signer, signer_warm = sender, True
+        data = signed_input(signer)
+    elif signer_kind == "invalid-v":
+        # A `v` other than 27 or 28 fails before any recovery, even for an
+        # input that another recovery id would recover to the signer.
+        data = recoverable_for_any_v(29)
+        signer, signer_warm = recovered_ignoring_v(data), False
+    else:
+        raise ValueError(f"unknown signer: {signer_kind}")
+    recovered = signer_kind != "invalid-v"
+    batched = outcome == FrameOutcome.UNROLLED
+
+    # A failed recovery never reads the signer, and a frame that halts or
+    # is unrolled drops what it warmed.
+    warm_after = signer_warm or (recovered and outcome == FrameOutcome.SUCCESS)
+    balance = Op.BALANCE(address=signer, address_warm=warm_after)
+    access_gas = Op.BALANCE(address_warm=warm_after).gas_cost(fork)
+    storage = Storage()
+    probe_code = CodeGasMeasure(
+        code=balance,
+        overhead_cost=balance.gas_cost(fork) - access_gas,
+        extra_stack_items=1,
+        sstore_key=storage.store_next(access_gas, "balance_gas"),
+    )
+    probe = pre.deploy_contract(probe_code)
+
+    frames = [
+        Frame.verify(),
+        # The receipt pins what the frame spent, so a spare budget shows
+        # the remainder is not charged.
+        Frame.default(
+            target=Spec.ECRECOVER,
+            data=data,
+            flags=FrameFlag.ATOMIC_BATCH if batched else FrameFlag(0),
+            execution_gas=fork.ecrecover_gas(
+                recovered=recovered, address_warm=signer_warm
+            ),
+            gas_limit_delta=budget_delta,
+            outcome=outcome,
+        ),
+    ]
+    if batched:
+        reverter_code = Op.REVERT(0, 0)
+        frames.append(
+            Frame.default(
+                target=pre.deploy_contract(reverter_code),
+                code=reverter_code,
+                outcome=FrameOutcome.REVERT,
+            )
+        )
+    frames.append(Frame.default(target=probe, code=probe_code))
+
+    tx = Transaction(sender=sender, frames=frames).resolve_frames(fork)
+
+    state_test(pre=pre, post={probe: Account(storage=storage)}, tx=tx)
