@@ -162,6 +162,105 @@ class StorageProbe:
         return cls(pre, warm=warm)
 
 
+class FrameFailure(StrEnum):
+    """Where a frame fails."""
+
+    REVERT = auto()
+    """Its code reverts."""
+    DELEGATED_REVERT = auto()
+    """Its code, run through a delegation, reverts."""
+    HALT = auto()
+    """Its code halts."""
+    DELEGATED_HALT = auto()
+    """Its code, run through a delegation, halts."""
+    ENTRY_HALT = auto()
+    """Its gas cannot pay the target's entry access."""
+    DELEGATE_ACCESS_SHORT = auto()
+    """Its gas cannot pay the delegate's access."""
+    BALANCE_SHORT = auto()
+    """The sender cannot pay the frame's value."""
+    REVIVAL_STATE_GAS_SHORT = auto()
+    """Its state gas cannot pay to create the target it sends value to."""
+
+    @property
+    def delegated(self) -> bool:
+        """Check whether the failing frame's target delegates."""
+        return self in (
+            FrameFailure.DELEGATED_REVERT,
+            FrameFailure.DELEGATED_HALT,
+            FrameFailure.DELEGATE_ACCESS_SHORT,
+        )
+
+    @property
+    def tail(self) -> Bytecode:
+        """Return the code the target's failing path ends with."""
+        if self in (FrameFailure.REVERT, FrameFailure.DELEGATED_REVERT):
+            return Op.REVERT(0, 0)
+        if self in (FrameFailure.HALT, FrameFailure.DELEGATED_HALT):
+            return Op.INVALID
+        return Op.STOP
+
+    @property
+    def targets_new_account(self) -> bool:
+        """Check whether the frame sends value to an account not yet made."""
+        return self is FrameFailure.REVIVAL_STATE_GAS_SHORT
+
+    def frame(self, fork: Fork, *, target: Address, warm: bool) -> Frame:
+        """
+        Return a frame entering `target` that fails this way. A code
+        failure takes the target's failing path, chosen by call data.
+        """
+        match self:
+            case FrameFailure.REVERT | FrameFailure.DELEGATED_REVERT:
+                return Frame.default(
+                    target=target,
+                    delegated=self.delegated,
+                    delegation_warm=self.delegated and warm,
+                    data=b"\x01",
+                    warm=warm,
+                    outcome=FrameOutcome.REVERT,
+                    pin_gas=False,
+                )
+            case FrameFailure.HALT | FrameFailure.DELEGATED_HALT:
+                return Frame.default(
+                    target=target,
+                    delegated=self.delegated,
+                    delegation_warm=self.delegated and warm,
+                    data=b"\x01",
+                    warm=warm,
+                    outcome=FrameOutcome.HALT,
+                )
+            case FrameFailure.ENTRY_HALT | FrameFailure.DELEGATE_ACCESS_SHORT:
+                # The last entry charge, the target's or the delegate's,
+                # fails.
+                return Frame.default(
+                    target=target,
+                    delegated=self.delegated,
+                    delegation_warm=self.delegated and warm,
+                    warm=warm,
+                    gas_limit_delta=-1,
+                    outcome=FrameOutcome.HALT,
+                )
+            case FrameFailure.BALANCE_SHORT:
+                # Far more than the sender holds, which only the value
+                # check reads.
+                return Frame.sender(
+                    target=target,
+                    value=2**200,
+                    warm=warm,
+                    outcome=FrameOutcome.REVERT,
+                )
+            case FrameFailure.REVIVAL_STATE_GAS_SHORT:
+                return Frame.sender(
+                    target=target,
+                    value=1,
+                    warm=warm,
+                    state_gas_limit=fork.gas_costs().NEW_ACCOUNT - 1,
+                    state_gas_used=0,
+                    outcome=FrameOutcome.HALT,
+                )
+
+
 def outcome_tail(outcome: FrameOutcome) -> Bytecode:
     """Return the code ending a contract with the given outcome."""
     match outcome:
@@ -676,24 +775,12 @@ def test_unrolled_batch_keeps_earlier_warmth(
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=1), **probe.post})
 
 
-@pytest.mark.parametrize(
-    "failure",
-    [
-        "revert",
-        "delegated_revert",
-        "halt",
-        "delegated_halt",
-        "entry_halt",
-        "delegate_access_short",
-        "balance_short",
-        "revival_state_gas_short",
-    ],
-)
+@pytest.mark.parametrize("failure", FrameFailure)
 def test_earlier_warmth_survives_failed_frame(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    failure: str,
+    failure: FrameFailure,
 ) -> None:
     """
     Warm a target, a storage key of it and another address in one frame,
@@ -715,19 +802,10 @@ def test_earlier_warmth_survives_failed_frame(
         )
 
     # After the reads, stop on empty call data and fail otherwise.
-    tail: Bytecode = Op.STOP
-    if failure in ("revert", "delegated_revert"):
-        tail = Op.REVERT(0, 0)
-    elif failure in ("halt", "delegated_halt"):
-        tail = Op.INVALID
     jump_from = len(reads(warm=False) + Op.JUMPI(0xFF, Op.CALLDATASIZE))
     branch = Op.JUMPI(jump_from + 1, Op.CALLDATASIZE)
-    code = reads(warm=False) + branch + Op.STOP + Op.JUMPDEST + tail
-    delegated = failure in (
-        "delegated_revert",
-        "delegated_halt",
-        "delegate_access_short",
-    )
+    code = reads(warm=False) + branch + Op.STOP + Op.JUMPDEST + failure.tail
+    delegated = failure.delegated
     contract = pre.deploy_contract(code=code)
     target = pre.fund_eoa(delegation=contract) if delegated else contract
 
@@ -742,55 +820,11 @@ def test_earlier_warmth_survives_failed_frame(
             **facts,
         )
 
-    failing: Frame
-    if failure in ("revert", "delegated_revert"):
-        failing = Frame.default(
-            target=target,
-            delegated=delegated,
-            delegation_warm=delegated,
-            data=b"\x01",
-            warm=True,
-            outcome=FrameOutcome.REVERT,
-            pin_gas=False,
-        )
-    elif failure in ("halt", "delegated_halt"):
-        failing = Frame.default(
-            target=target,
-            delegated=delegated,
-            delegation_warm=delegated,
-            data=b"\x01",
-            warm=True,
-            outcome=FrameOutcome.HALT,
-        )
-    elif failure in ("entry_halt", "delegate_access_short"):
-        # The last entry charge, the target's or the delegate's, fails.
-        failing = Frame.default(
-            target=target,
-            delegated=delegated,
-            warm=True,
-            delegation_warm=delegated,
-            gas_limit_delta=-1,
-            outcome=FrameOutcome.HALT,
-        )
-    elif failure == "balance_short":
-        failing = Frame.sender(
-            target=target,
-            delegated=delegated,
-            value=2**200,
-            warm=True,
-            outcome=FrameOutcome.REVERT,
-        )
-    elif failure == "revival_state_gas_short":
-        failing = Frame.sender(
-            target=subject,
-            value=1,
-            warm=True,
-            state_gas_limit=fork.gas_costs().NEW_ACCOUNT - 1,
-            state_gas_used=0,
-            outcome=FrameOutcome.HALT,
-        )
-    else:
-        raise ValueError(f"unknown failure: {failure}")
+    failing = failure.frame(
+        fork,
+        target=subject if failure.targets_new_account else target,
+        warm=True,
+    )
 
     tx = Transaction(
         sender=sender,
@@ -1000,16 +1034,13 @@ def test_skipped_frame_leaves_target_cold(
 
 @pytest.mark.parametrize(
     "failure",
-    [
-        pytest.param("balance_short", id="balance_short"),
-        pytest.param("revival_state_gas_short", id="revival_state_gas_short"),
-    ],
+    [FrameFailure.BALANCE_SHORT, FrameFailure.REVIVAL_STATE_GAS_SHORT],
 )
 def test_value_failure_discards_target_warmth(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    failure: str,
+    failure: FrameFailure,
 ) -> None:
     """
     Discard the target warmth a `SENDER` frame charged at entry when the
@@ -1019,29 +1050,20 @@ def test_value_failure_discards_target_warmth(
     sender = pre.fund_eoa()
     post: dict[Address, Account | None] = {sender: Account(nonce=1)}
     target: Address
-    if failure == "balance_short":
-        target = pre.fund_eoa(amount=1)
-        # Far more than the sender holds, which only the value check
-        # reads.
-        failing = Frame.sender(
-            target=target, value=2**200, outcome=FrameOutcome.REVERT
-        )
-    elif failure == "revival_state_gas_short":
+    if failure.targets_new_account:
         target = pre.nonexistent_account()
-        failing = Frame.sender(
-            target=target,
-            value=1,
-            state_gas_limit=fork.gas_costs().NEW_ACCOUNT - 1,
-            state_gas_used=0,
-            outcome=FrameOutcome.HALT,
-        )
         post[target] = Account.NONEXISTENT
     else:
-        raise ValueError(f"unknown failure: {failure}")
+        target = pre.fund_eoa(amount=1)
+    failing = failure.frame(fork, target=target, warm=False)
 
     tx = Transaction(
         sender=sender,
-        frames=[Frame.verify(), failing, Frame.default(target=target)],
+        frames=[
+            Frame.verify(),
+            failing,
+            Frame.default(target=target),
+        ],
     ).resolve_frames(fork)
 
     state_test(pre=pre, tx=tx, post=post)
