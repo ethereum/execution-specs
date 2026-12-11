@@ -4,15 +4,21 @@ Helpers for the
 tests.
 """
 
+from dataclasses import replace
+
 from execution_testing import (
     EOA,
     Address,
     Alloc,
     Bytecode,
     Bytes,
+    CodeGasMeasure,
+    Fork,
     Op,
+    Opcode,
     Storage,
 )
+from spec256k1 import PublicKey
 
 from ...frontier.precompiles.spec import EcrecoverInput
 from .spec import Spec
@@ -35,12 +41,14 @@ transient storage key in the first, with no authorization of its own.
 SECP256K1N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 """Order of the secp256k1 group."""
 
-# Memory layout of the callers: the 128-byte input, the output word, then
-# the two words handed to a signer running `VOUCH_CODE`.
+# Memory layout of the callers: the 128-byte input, the output word, the
+# two words handed to a signer running `VOUCH_CODE`, then the success flag
+# of a metered recovery.
 INPUT_SIZE = 128
 OUTPUT_OFFSET = INPUT_SIZE
 VOUCH_ARGS_OFFSET = OUTPUT_OFFSET + 32
 VOUCH_ARGS_SIZE = 64
+SUCCESS_OFFSET = VOUCH_ARGS_OFFSET + VOUCH_ARGS_SIZE
 
 
 def fund_signer(pre: Alloc, *, has_code: bool) -> EOA:
@@ -67,8 +75,95 @@ def signed_input(signer: EOA, *, v: int | None = None) -> EcrecoverInput:
     )
 
 
+def recoverable_for_any_v(v: int) -> EcrecoverInput:
+    """
+    Return an input over `DIGEST` with `v` that recovers a key under every
+    recovery id: `r = 2` stays below the field size when the group order
+    is added to it, so only the check on `v` can reject the input.
+    """
+    return EcrecoverInput(msg_hash=int.from_bytes(DIGEST), v=v, r=2, s=1)
+
+
+def recovered_ignoring_v(ecrecover_input: EcrecoverInput) -> Address:
+    """
+    Return the address `ecrecover_input` recovers under recovery id
+    `v - 27`, which only a precompile skipping its check on `v` reaches.
+    """
+    public_key = PublicKey.from_signature_and_message(
+        ecrecover_input.r.to_bytes(32, "big")
+        + ecrecover_input.s.to_bytes(32, "big")
+        + bytes([ecrecover_input.v - 27]),
+        ecrecover_input.msg_hash.to_bytes(32, "big"),
+    )
+    return Address(
+        Bytes(public_key.format(compressed=False)[1:]).keccak256()[12:]
+    )
+
+
+REJECTED_INPUTS = (
+    "v-29",
+    "v-30",
+    "v-recovery-id-0",
+    "v-recovery-id-1",
+    "v-high-bytes",
+    "r-above-group-order",
+    "s-above-group-order",
+)
+"""Inputs `rejected_input` builds, each failing one check of ecrecover."""
+
+
+def rejected_input(
+    pre: Alloc, rejection: str, *, code: Bytecode | None = None
+) -> tuple[EcrecoverInput, tuple[Address, ...]]:
+    """
+    Return an input that ecrecover rejects at one check, and every address
+    a precompile skipping or loosening that check could recover from it,
+    each holding `code` when one is given.
+    """
+    if rejection in ("v-recovery-id-0", "v-recovery-id-1"):
+        # The raw recovery id: read as one, or mapped by its parity as `v`
+        # would be, it recovers the signer or the other recovery id's key.
+        recovery_id = int(rejection[-1])
+        while True:
+            signer = pre.fund_eoa(code=code)
+            signed = signed_input(signer)
+            if signed.v - 27 == recovery_id:
+                break
+        other = recovered_ignoring_v(replace(signed, v=55 - signed.v))
+        if code is not None:
+            pre.deploy_contract(code, address=other)
+        return replace(signed, v=signed.v - 27), (signer, other)
+    if rejection == "v-high-bytes":
+        # The right `v` with its high bytes set recovers only the signer.
+        signer = pre.fund_eoa(code=code)
+        signed = signed_input(signer)
+        return replace(signed, v=signed.v + 256), (signer,)
+    recoverable = recoverable_for_any_v(27)
+    if rejection in ("v-29", "v-30"):
+        ecrecover_input = replace(recoverable, v=int(rejection[2:]))
+    elif rejection == "r-above-group-order":
+        # Reduced modulo `N`, or taken as the x-coordinate recovery id 2
+        # gives for `r`, `r + N` recovers a key again.
+        ecrecover_input = replace(recoverable, r=recoverable.r + SECP256K1N)
+    elif rejection == "s-above-group-order":
+        # Reduced modulo `N`, `s + N` recovers a key again.
+        ecrecover_input = replace(recoverable, s=recoverable.s + SECP256K1N)
+    else:
+        raise ValueError(f"unknown rejection: {rejection}")
+    # A loosened check can pass any of the four recovery ids on, and each
+    # recovers a different address from this input.
+    recovered = tuple(
+        recovered_ignoring_v(replace(recoverable, v=27 + recovery_id))
+        for recovery_id in range(4)
+    )
+    if code is not None:
+        for address in recovered:
+            pre.deploy_contract(code, address=address)
+    return ecrecover_input, recovered
+
+
 def recover(
-    call_opcode: Op = Op.STATICCALL,
+    call_opcode: Opcode = Op.STATICCALL,
     *,
     gas: int | Bytecode = Op.GAS,
     args_offset: int = 0,
@@ -157,6 +252,47 @@ def store_recovery(
         + Op.SSTORE(
             storage.store_next(int(success), f"{label}_success"),
             recover(call_opcode, gas=gas, args_size=args_size),
+        )
+        + Op.SSTORE(
+            storage.store_next(output, f"{label}_output"),
+            Op.MLOAD(OUTPUT_OFFSET),
+        )
+    )
+
+
+def store_metered_recovery(
+    storage: Storage,
+    fork: Fork,
+    output: int | Address,
+    *,
+    gas_consumed: int,
+    label: str,
+    success: bool,
+    call_opcode: Op,
+    gas: int,
+) -> Bytecode:
+    """
+    Do what `store_recovery` does, and first store the gas the precompile
+    consumed, expecting `gas_consumed`: a call forwarding more than the
+    price gets the rest back, and one that runs out of gas spends it all.
+    """
+    call = Op.MSTORE(
+        SUCCESS_OFFSET,
+        recover(call_opcode.with_metadata(address_warm=True), gas=gas),
+    )
+    return (
+        Op.MSTORE(OUTPUT_OFFSET, SENTINEL)
+        # Expanding memory over the flag first keeps expansion out of the
+        # measurement.
+        + Op.MSTORE(SUCCESS_OFFSET, 0)
+        + CodeGasMeasure(
+            code=call,
+            overhead_cost=call.gas_cost(fork),
+            sstore_key=storage.store_next(gas_consumed, f"{label}_gas"),
+        )
+        + Op.SSTORE(
+            storage.store_next(int(success), f"{label}_success"),
+            Op.MLOAD(SUCCESS_OFFSET),
         )
         + Op.SSTORE(
             storage.store_next(output, f"{label}_output"),

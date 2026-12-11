@@ -36,10 +36,12 @@ from .helpers import (
     DIGEST,
     INPUT_SIZE,
     OUTPUT_OFFSET,
+    SECP256K1N,
     SENTINEL,
     fund_signer,
     recover,
     signed_input,
+    store_metered_recovery,
 )
 from .spec import ref_spec_8151
 
@@ -52,6 +54,7 @@ pytestmark = pytest.mark.valid_from("EIP8151")
 @pytest.mark.parametrize(
     "priced_as_recovered,gas_delta,call_succeeds",
     [
+        pytest.param(True, 1, True, id="one-spare"),
         pytest.param(True, 0, True, id="exact"),
         pytest.param(True, -1, False, id="access-minus-one"),
         # The base fee alone, as a caller that forwards the old fixed price.
@@ -88,7 +91,7 @@ def test_exact_gas_boundary(
     """
     Test that a recovery succeeds with exactly the base fee plus the access
     to the recovered address and the code read, and runs out of gas with one
-    less or with the base fee alone.
+    less or with the base fee alone, spending all it was given.
     """
     signer = fund_signer(pre, has_code=signer_has_code)
     # A withheld address returns empty output, as does a call that runs out
@@ -110,14 +113,19 @@ def test_exact_gas_boundary(
     storage = Storage()
     caller = pre.deploy_contract(
         Op.CALLDATACOPY(0, 0, INPUT_SIZE)
-        + Op.MSTORE(OUTPUT_OFFSET, SENTINEL)
-        + Op.SSTORE(
-            storage.store_next(int(call_succeeds), "success"),
-            recover(call_opcode, gas=call_gas),
-        )
-        + Op.SSTORE(
-            storage.store_next(output_word, "output"),
-            Op.MLOAD(OUTPUT_OFFSET),
+        + store_metered_recovery(
+            storage,
+            fork,
+            output_word,
+            gas_consumed=(
+                fork.ecrecover_gas(recovered=True, address_warm=address_warm)
+                if call_succeeds
+                else call_gas
+            ),
+            label="recovery",
+            success=call_succeeds,
+            call_opcode=call_opcode,
+            gas=call_gas,
         ),
         storage=storage.canary(),
     )
@@ -140,6 +148,7 @@ def test_exact_gas_boundary(
 @pytest.mark.parametrize(
     "gas_delta,call_succeeds",
     [
+        pytest.param(1, True, id="one-spare"),
         pytest.param(0, True, id="exact"),
         pytest.param(-1, False, id="minus-one"),
     ],
@@ -147,8 +156,15 @@ def test_exact_gas_boundary(
 @pytest.mark.parametrize(
     "v,r,s",
     [
-        # A `v` other than 27 or 28 fails before any recovery.
-        pytest.param(29, 1, 1, id="v-29"),
+        # A `v` other than 27 or 28 fails before any recovery, although
+        # this `r` would recover a key under recovery id 2 or 3.
+        pytest.param(29, 2, 1, id="v-29"),
+        pytest.param(30, 2, 1, id="v-30"),
+        # So do an `r` or `s` outside [1, secp256k1n), at either end.
+        pytest.param(27, 0, 1, id="zero-r"),
+        pytest.param(27, SECP256K1N, 1, id="r-at-curve-order"),
+        pytest.param(27, 1, 0, id="zero-s"),
+        pytest.param(27, 1, SECP256K1N, id="s-at-curve-order"),
         # In-range parameters that recover no key: 5 is not the x-coordinate
         # of any curve point, as 5**3 + 7 is a quadratic non-residue.
         pytest.param(27, 5, 1, id="r-not-on-curve"),
@@ -167,24 +183,28 @@ def test_failed_recovery_gas_boundary(
     call_succeeds: bool,
 ) -> None:
     """
-    Test that a failed recovery pays the base fee before it fails: exactly
-    the base fee returns empty output, and one less runs out of gas.
+    Test that a failed recovery pays the base fee before it fails: the base
+    fee or more returns empty output and spends only the base fee, and one
+    less runs out of gas.
     """
-    call_gas = (
-        fork.ecrecover_gas(recovered=False, address_warm=False) + gas_delta
-    )
+    base_gas = fork.ecrecover_gas(recovered=False, address_warm=False)
+    call_gas = base_gas + gas_delta
 
     storage = Storage()
     caller = pre.deploy_contract(
         Op.CALLDATACOPY(0, 0, INPUT_SIZE)
-        + Op.MSTORE(OUTPUT_OFFSET, SENTINEL)
-        + Op.SSTORE(
-            storage.store_next(int(call_succeeds), "success"),
-            recover(call_opcode, gas=call_gas),
+        + store_metered_recovery(
+            storage,
+            fork,
+            SENTINEL,
+            gas_consumed=base_gas if call_succeeds else call_gas,
+            label="recovery",
+            success=call_succeeds,
+            call_opcode=call_opcode,
+            gas=call_gas,
         )
-        + Op.SSTORE(storage.store_next(0, "returndatasize"), Op.RETURNDATASIZE)
         + Op.SSTORE(
-            storage.store_next(SENTINEL, "output"), Op.MLOAD(OUTPUT_OFFSET)
+            storage.store_next(0, "returndatasize"), Op.RETURNDATASIZE
         ),
         storage=storage.canary(),
     )

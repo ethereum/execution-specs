@@ -15,6 +15,7 @@ import pytest
 from execution_testing import (
     EOA,
     Account,
+    Address,
     Alloc,
     BalAccountExpectation,
     Block,
@@ -39,6 +40,7 @@ from ..eip8141_frame_transactions.spec import Spec as Spec8141
 from .helpers import (
     INPUT_SIZE,
     OUTPUT_OFFSET,
+    REJECTED_INPUTS,
     SECP256K1N,
     SENTINEL,
     VOUCH_ARGS_OFFSET,
@@ -46,7 +48,9 @@ from .helpers import (
     VOUCH_CODE,
     malleated,
     recover,
+    rejected_input,
     signed_input,
+    store_metered_recovery,
     store_recovery,
     vouch_slot,
     write_vouch,
@@ -250,13 +254,29 @@ def test_vouch_under_another_key(
 
 
 @pytest.mark.parametrize(
-    "other_signature",
+    "signatures",
     [
         pytest.param(
-            lambda signer: malleated(signed_input(signer)), id="malleated"
+            lambda signer: (
+                signed_input(signer),
+                malleated(signed_input(signer)),
+            ),
+            id="malleated",
+        ),
+        # The malleated form recovers the signer too, so vouching for it
+        # returns the signer while the original stays withheld.
+        pytest.param(
+            lambda signer: (
+                malleated(signed_input(signer)),
+                signed_input(signer),
+            ),
+            id="malleated-vouched",
         ),
         pytest.param(
-            lambda signer: EcrecoverInput(1, *signer.sign_digest(Hash(1))),
+            lambda signer: (
+                signed_input(signer),
+                EcrecoverInput(1, *signer.sign_digest(Hash(1))),
+            ),
             id="other-hash",
         ),
     ],
@@ -265,7 +285,7 @@ def test_vouch_under_another_key(
 def test_vouch_covers_one_signature(
     state_test: StateTestFiller,
     pre: Alloc,
-    other_signature: Callable[[EOA], EcrecoverInput],
+    signatures: Callable[[EOA], tuple[EcrecoverInput, EcrecoverInput]],
 ) -> None:
     """
     Test that a vouch for one signature leaves the signer withheld for
@@ -273,8 +293,7 @@ def test_vouch_covers_one_signature(
     vouched one over the same hash.
     """
     signer = pre.fund_eoa(code=VOUCH_CODE)
-    vouched = signed_input(signer)
-    other = other_signature(signer)
+    vouched, other = signatures(signer)
 
     storage = Storage()
     caller = pre.deploy_contract(
@@ -841,6 +860,7 @@ def test_verify_frame_cannot_vouch(
 @pytest.mark.parametrize(
     "gas,call_succeeds",
     [
+        pytest.param("warm-plus-one", True, id="one-spare"),
         pytest.param("warm", True, id="exact"),
         pytest.param("warm-minus-one", False, id="minus-one"),
         # What a caller forwarding the fee of a failed recovery passes.
@@ -875,7 +895,9 @@ def test_vouch_lookup_gas_boundary(
 
     # Calling the signer to write the key, zero or not, warms it.
     warm_gas = fork.ecrecover_gas(recovered=True, address_warm=True)
-    if gas == "warm":
+    if gas == "warm-plus-one":
+        call_gas = warm_gas + 1
+    elif gas == "warm":
         call_gas = warm_gas
     elif gas == "warm-minus-one":
         call_gas = warm_gas - 1
@@ -888,9 +910,11 @@ def test_vouch_lookup_gas_boundary(
     caller = pre.deploy_contract(
         LOAD_INPUT
         + Op.POP(write_vouch(signer, slot, value=int(vouched)))
-        + store_recovery(
+        + store_metered_recovery(
             storage,
+            fork,
             signer if vouched and call_succeeds else SENTINEL,
+            gas_consumed=warm_gas if call_succeeds else call_gas,
             label="recovery",
             success=call_succeeds,
             call_opcode=call_opcode,
@@ -1020,17 +1044,12 @@ def test_vouch_lookup_not_in_block_access_list(
 
 
 @pytest.mark.parametrize(
-    "failing_input",
+    "failure",
     [
-        pytest.param(lambda signed: replace(signed, v=29), id="invalid-v"),
-        pytest.param(lambda signed: replace(signed, r=0), id="zero-r"),
-        pytest.param(
-            lambda signed: replace(signed, s=SECP256K1N),
-            id="s-at-group-order",
-        ),
-        # No curve point has the x-coordinate 5, so the range checks pass
-        # and the recovery itself fails.
-        pytest.param(lambda signed: replace(signed, r=5), id="r-off-curve"),
+        *REJECTED_INPUTS,
+        pytest.param("zero-r", id="zero-r"),
+        pytest.param("s-at-group-order", id="s-at-group-order"),
+        pytest.param("r-off-curve", id="r-off-curve"),
     ],
 )
 # Giving an account code is a pre-state only a filled test can hold.
@@ -1041,23 +1060,44 @@ def test_vouch_for_failed_recovery(
     pre: Alloc,
     fork: Fork,
     call_opcode: Op,
-    failing_input: Callable[[EcrecoverInput], EcrecoverInput],
+    failure: str,
 ) -> None:
     """
     Test that a vouch cannot stand in for a recovery: an input whose
     recovery fails returns empty output for the base fee alone, although
-    the signer it was derived from and the caller both hold its vouch key.
+    the caller and every account the input could be recovered to hold its
+    vouch key.
     """
-    signer = pre.fund_eoa(code=VOUCH_CODE)
-    failing = failing_input(signed_input(signer))
+    vouchers: tuple[Address, ...]
+    if failure in REJECTED_INPUTS:
+        # Loosening the failed check could recover any of the vouchers.
+        failing, vouchers = rejected_input(pre, failure, code=VOUCH_CODE)
+    else:
+        signer = pre.fund_eoa(code=VOUCH_CODE)
+        vouchers = (signer,)
+        signed = signed_input(signer)
+        if failure == "zero-r":
+            failing = replace(signed, r=0)
+        elif failure == "s-at-group-order":
+            failing = replace(signed, s=SECP256K1N)
+        elif failure == "r-off-curve":
+            # No curve point has the x-coordinate 5, so the range checks
+            # pass and the recovery itself fails.
+            failing = replace(signed, r=5)
+        else:
+            raise ValueError(f"unknown failure: {failure}")
     slot = vouch_slot(failing)
 
     storage = Storage()
+    vouches = Bytecode()
+    for voucher in vouchers:
+        vouches += Op.SSTORE(
+            storage.store_next(1, f"vouch_call_{voucher}"),
+            write_vouch(voucher, slot),
+        )
     caller = pre.deploy_contract(
         LOAD_INPUT
-        + Op.SSTORE(
-            storage.store_next(1, "vouch_call"), write_vouch(signer, slot)
-        )
+        + vouches
         + Op.TSTORE(slot, 1)
         + store_recovery(
             storage,
