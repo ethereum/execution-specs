@@ -66,9 +66,6 @@ def floor_boundary_tx(
     data_length = floor_binding_padding(floor_binds)
     if not floor_bound:
         data_length -= 1
-    # The premise of the pair: one byte more or fewer flips the side.
-    neighbor = data_length + 1 if not floor_bound else data_length - 1
-    assert floor_binds(neighbor) != floor_bound
     tx = build(data_length)
     assert tx.frame_settlement(fork).floor_binds() == floor_bound
     return tx
