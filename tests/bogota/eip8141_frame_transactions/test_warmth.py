@@ -162,6 +162,22 @@ class StorageProbe:
         return cls(pre, warm=warm)
 
 
+class EntrySubject(StrEnum):
+    """Which address entering a frame warms, for a later frame to measure."""
+
+    PLAIN_TARGET = auto()
+    """The target, a contract."""
+    DELEGATED_TARGET = auto()
+    """The target, an account delegating to a contract."""
+    DELEGATE = auto()
+    """The contract the target delegates to."""
+
+    @property
+    def delegated(self) -> bool:
+        """Check whether the frame's target delegates."""
+        return self is not EntrySubject.PLAIN_TARGET
+
+
 class FrameFailure(StrEnum):
     """Where a frame fails."""
 
@@ -540,7 +556,6 @@ def test_frame_target_entry_charge(
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
 
 
-@pytest.mark.parametrize("ending", WarmingEnding)
 @pytest.mark.parametrize(
     "mode",
     [
@@ -548,6 +563,7 @@ def test_frame_target_entry_charge(
         pytest.param(FrameMode.SENDER, id="sender_mode"),
     ],
 )
+@pytest.mark.parametrize("ending", WarmingEnding)
 def test_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -566,12 +582,14 @@ def test_warmth_carry_to_next_frame(
     """
     sender = pre.fund_eoa()
     subject = pre.fund_eoa(amount=1)
+
     warming = WarmingFrames(
         pre,
         Op.POP(Op.BALANCE(subject)),
         ending,
         mode=mode,
     )
+
     probe = BalanceProbe(pre, subject, fork, warm=warming.stays_warm)
 
     tx = Transaction(
@@ -590,7 +608,6 @@ def test_warmth_carry_to_next_frame(
     )
 
 
-@pytest.mark.parametrize("ending", WarmingEnding)
 @pytest.mark.parametrize(
     "mode",
     [
@@ -598,21 +615,15 @@ def test_warmth_carry_to_next_frame(
         pytest.param(FrameMode.SENDER, id="sender_mode"),
     ],
 )
-@pytest.mark.parametrize(
-    "subject",
-    [
-        pytest.param("plain_target", id="plain_target"),
-        pytest.param("delegated_target", id="delegated_target"),
-        pytest.param("delegate", id="delegate"),
-    ],
-)
+@pytest.mark.parametrize("ending", WarmingEnding)
+@pytest.mark.parametrize("subject", EntrySubject)
 def test_entry_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     ending: WarmingEnding,
     mode: FrameMode,
-    subject: str,
+    subject: EntrySubject,
 ) -> None:
     """
     Enter a target in one frame and measure a `BALANCE` of the target,
@@ -620,20 +631,20 @@ def test_entry_warmth_carry_to_next_frame(
     carry under the same rule as the accesses the frame's code makes.
     """
     sender = pre.fund_eoa()
+
     warming = WarmingFrames(
         pre,
         Bytecode(),
         ending,
         mode=mode,
-        delegated=subject != "plain_target",
+        delegated=subject.delegated,
     )
-    measured: Address
-    if subject in ("plain_target", "delegated_target"):
-        measured = warming.target
-    elif subject == "delegate":
-        measured = warming.code_address
-    else:
-        raise ValueError(f"unknown subject: {subject}")
+
+    measured = (
+        warming.code_address
+        if subject is EntrySubject.DELEGATE
+        else warming.target
+    )
     probe = BalanceProbe(pre, measured, fork, warm=warming.stays_warm)
 
     tx = Transaction(
@@ -905,14 +916,12 @@ def test_verify_frame_warmth_carry_to_next_frame(
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=1), **probe.post})
 
 
-@pytest.mark.parametrize(
-    "subject", ["plain_target", "delegated_target", "delegate"]
-)
+@pytest.mark.parametrize("subject", EntrySubject)
 def test_verify_frame_entry_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    subject: str,
+    subject: EntrySubject,
 ) -> None:
     """
     Enter a target in a `VERIFY` frame, and find the target, or its
@@ -924,10 +933,12 @@ def test_verify_frame_entry_warmth_carry_to_next_frame(
         Bytecode(),
         WarmingEnding.SUCCESS,
         mode=FrameMode.VERIFY,
-        delegated=subject != "plain_target",
+        delegated=subject.delegated,
     )
     measured = (
-        warming.code_address if subject == "delegate" else warming.target
+        warming.code_address
+        if subject is EntrySubject.DELEGATE
+        else warming.target
     )
     probe = BalanceProbe(pre, measured, fork, warm=True)
 
@@ -1012,7 +1023,9 @@ def test_skipped_frame_leaves_target_cold(
         code=reverter_code,
         outcome=FrameOutcome.REVERT,
     )
+
     skipped = [Frame.default(target=target, code=Op.STOP)]
+
     if not closes_batch:
         skipped.append(
             Frame.default(
