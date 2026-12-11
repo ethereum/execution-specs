@@ -35,9 +35,11 @@ from execution_testing import (
     P256Signer,
     Signer,
     StateTestFiller,
+    Storage,
     Transaction,
     TransactionException,
     compute_create2_address,
+    compute_deterministic_create2_address,
 )
 
 from .spec import Spec, ref_spec_8141
@@ -315,67 +317,140 @@ def test_account_deploys_itself(
     )
 
 
+SLOT_PAID_RUNS = 0x01
+"""Slot counting the runs that found the payer poorer than before."""
+
+SLOT_LAST_BALANCE = 0x02
+"""Slot holding the payer's balance the previous run found."""
+
+
+@pytest.mark.parametrize("sponsor", ["eoa", "reference_paymaster"])
+@pytest.mark.parametrize(
+    "self_destruct_in", ["sender_frame", "deploy_frame", "constructor"]
+)
 def test_self_destructed_new_account_replays_its_transaction(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
+    sponsor: str,
+    self_destruct_in: str,
 ) -> None:
     """
-    Include one sponsored frame transaction in two blocks: it deploys
-    its sender, and the sender then self-destructs.
+    Include one sponsored frame transaction three times, in two blocks:
+    it deploys its sender, and the sender then self-destructs.
 
     The sender is created in the transaction, so `SELFDESTRUCT` deletes
     it and its nonce returns to zero. Nothing else binds the transaction
-    to one inclusion: the proofs and the sponsor's approval hold again,
-    so the same transaction is valid in the next block.
+    to one inclusion: only the payer proves a claim, and its proof and
+    approval hold again, so the same transaction is valid again, even in
+    the same block, and the payer pays each time.
     """
-    owner = make_owner("secp256k1", pre, 1)
+    funding = 10**18
     beneficiary = pre.fund_eoa(amount=1)
-    approve = Conditional(
-        condition=claim_holds(owner, Op.TXPARAM(Spec.TXPARAM_SIG_HASH)),
-        if_true=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION),
-        if_false=Op.REVERT(0, 0),
-    )
-    # A `VERIFY` frame calls the account without calldata.
-    code = Conditional(
-        condition=Op.CALLDATASIZE,
-        if_true=Op.SELFDESTRUCT(beneficiary),
-        if_false=approve,
-    )
-    initcode = Initcode(deploy_code=code)
+    # No claim: only the payer proves one, so nobody signs for the sender.
+    approve = Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION)
     factory = fork.deterministic_factory_contract_address()
     assert factory is not None
-    sender = compute_create2_address(factory, SALT, initcode)
-    counter = pre.deploy_contract(
-        Op.SSTORE(SLOT_EXECUTED, Op.ADD(Op.SLOAD(SLOT_EXECUTED), 1)) + Op.STOP
+
+    deployer = factory
+    # A `VERIFY` frame calls the account without calldata.
+    initcode = Initcode(
+        deploy_code=Conditional(
+            condition=Op.CALLDATASIZE,
+            if_true=Op.SELFDESTRUCT(beneficiary),
+            if_false=approve,
+        )
     )
-    payer = pre.fund_eoa()
+    self_destruct_frames = []
+    match self_destruct_in:
+        case "sender_frame":
+            # After the prefix the public mempool validates.
+            self_destruct_frames = [Frame.sender(data=b"\x01")]
+        case "deploy_frame":
+            # Deploy the account as the factory does, then call it with
+            # calldata.
+            deployer = pre.deploy_contract(
+                Op.CALLDATACOPY(0, 32, Op.SUB(Op.CALLDATASIZE, 32))
+                + Op.CALL(
+                    address=Op.CREATE2(
+                        0, 0, Op.SUB(Op.CALLDATASIZE, 32), Op.CALLDATALOAD(0)
+                    ),
+                    args_size=1,
+                )
+                + Op.STOP
+            )
+        case "constructor":
+            # The deployed code holds no `SELFDESTRUCT`: the constructor
+            # reaches it through `DELEGATECALL`.
+            killer = pre.deploy_contract(Op.SELFDESTRUCT(beneficiary))
+            initcode = Initcode(
+                deploy_code=approve,
+                initcode_prefix=Op.POP(Op.DELEGATECALL(address=killer)),
+            )
+        case _:
+            raise ValueError(self_destruct_in)
+    sender = compute_create2_address(deployer, SALT, initcode)
+
+    payer: Address
+    match sponsor:
+        case "eoa":
+            payer = pre.fund_eoa(amount=funding)
+            payer_proof = Frame.proof(payer)
+        case "reference_paymaster":
+            # Pays on its owner's claim over the signature hash, which
+            # every copy of the transaction carries.
+            owner = make_owner("secp256k1", pre, 1)
+            payer = deploy_paymaster(
+                pre, owner, predeploy_pay_helper(pre, fork), funding
+            )
+            payer_proof = owner.proof()
+        case _:
+            raise ValueError(sponsor)
+    # Each run counts when it finds the payer poorer than the run before
+    # it, or than its funding.
+    witness = pre.deploy_contract(
+        Op.SSTORE(
+            SLOT_PAID_RUNS,
+            Op.ADD(
+                Op.SLOAD(SLOT_PAID_RUNS),
+                Op.LT(Op.BALANCE(payer), Op.SLOAD(SLOT_LAST_BALANCE)),
+            ),
+        )
+        + Op.SSTORE(SLOT_LAST_BALANCE, Op.BALANCE(payer))
+        + Op.STOP,
+        storage={SLOT_LAST_BALANCE: funding},
+    )
 
     tx = Transaction(
         sender=sender,
         nonce=0,
         frames=[
-            owner.proof(),
-            Frame.proof(payer),
+            payer_proof,  # The transaction's only claim.
+            # Creates the sender, at the same address in every copy.
             Frame.default(
-                target=factory,
+                target=deployer,
                 data=bytes(SALT) + bytes(initcode),
                 **DEPLOY_GAS,
             ),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
+            # Raises the sender's nonce, which its deletion resets.
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
-            Frame.sender(target=counter),
-            Frame.sender(target=sender, data=b"\x01"),
+            Frame.sender(target=witness),
+            *self_destruct_frames,
         ],
     )
 
+    witness_storage = Storage()
+    witness_storage[SLOT_PAID_RUNS] = 3
+    witness_storage.set_expect_any(SLOT_LAST_BALANCE)
     blockchain_test(
         pre=pre,
-        blocks=[Block(txs=[tx]), Block(txs=[tx])],
+        # The second copy in a block finds the sender deleted by the first.
+        blocks=[Block(txs=[tx]), Block(txs=[tx, tx])],
         post={
             sender: Account.NONEXISTENT,
-            # Each inclusion counts once.
-            counter: Account(storage={SLOT_EXECUTED: 2}),
+            # Each of the three inclusions found the payer poorer.
+            witness: Account(storage=witness_storage),
         },
     )
 
@@ -725,6 +800,45 @@ def paymaster_code(pay_helper: Address) -> Bytecode:
     return Conditional(condition=Op.CALLVALUE, if_true=Op.STOP, if_false=pay)
 
 
+def pay_helper_code(pay_helper: Address) -> Bytes:
+    """Return the pay helper's code once deployed at `pay_helper`."""
+    code = bytearray(bytes(PAY_HELPER_CODE))
+    code[SELF_PLACEHOLDER] = Hash(pay_helper, left_padding=True)
+    return Bytes(bytes(code))
+
+
+PAY_HELPER_SALT = Hash(1)
+"""
+Salt of a pay helper deployed before the test, apart from the helper a
+transaction deploys with `SALT`.
+"""
+
+
+def predeploy_pay_helper(pre: Alloc, fork: Fork) -> Address:
+    """Deploy the pay helper before the test, as its constructor would."""
+    initcode = pay_helper_initcode()
+    pay_helper = compute_deterministic_create2_address(
+        salt=PAY_HELPER_SALT, initcode=initcode, fork=fork
+    )
+    assert pay_helper == pre.deterministic_deploy_contract(
+        deploy_code=pay_helper_code(pay_helper),
+        salt=PAY_HELPER_SALT,
+        initcode=initcode,
+    )
+    return pay_helper
+
+
+def deploy_paymaster(
+    pre: Alloc, owner: Owner, pay_helper: Address, balance: int
+) -> Address:
+    """Deploy a paymaster of `owner`, paying through `pay_helper`."""
+    return pre.deploy_contract(
+        paymaster_code(pay_helper),
+        storage={SLOT_PAYMASTER_OWNER: owner.signer},
+        balance=balance,
+    )
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -757,11 +871,7 @@ def test_reference_paymaster_pay_path(
     assert factory is not None
     pay_helper = compute_create2_address(factory, SALT, initcode)
     pre.fund_address(pay_helper, 10**18)
-    paymaster = pre.deploy_contract(
-        paymaster_code(pay_helper),
-        storage={SLOT_PAYMASTER_OWNER: owner.signer},
-        balance=10**18,
-    )
+    paymaster = deploy_paymaster(pre, owner, pay_helper, 10**18)
     sender = pre.fund_eoa()
     target = pre.deploy_contract(BODY_CODE)
 
@@ -805,14 +915,12 @@ def test_reference_paymaster_pay_path(
         ],
         error=None if valid else INVALID_EXECUTION,
     )
-    deployed = bytearray(bytes(PAY_HELPER_CODE))
-    deployed[SELF_PLACEHOLDER] = Hash(pay_helper, left_padding=True)
     post = {
         sender: Account(nonce=int(valid), balance_change=0),
         target: Account(storage={SLOT_EXECUTED: 1} if valid else {}),
         # Neither the sender nor the helper paid, so the paymaster did.
         pay_helper: Account(
-            code=bytes(deployed) if valid else b"", balance=10**18
+            code=pay_helper_code(pay_helper) if valid else b"", balance=10**18
         ),
     }
     state_test(pre=pre, tx=tx, post=post)
