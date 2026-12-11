@@ -155,15 +155,14 @@ def warming_frames(
             **facts,
         )
 
-    batched = {"flags": Spec.ATOMIC_BATCH_FLAG}
     revert = Op.REVERT(0, 0)
     bal = None
     if ending == "success":
         frames = [body_frame(Op.STOP)]
     elif ending == "batch_success":
-        frames = [body_frame(Op.STOP, **batched), frame(Op.STOP)]
+        frames = Frame.batch(body_frame(Op.STOP), frame(Op.STOP))
     elif ending == "closing_batch_success":
-        frames = [frame(Op.STOP, **batched), body_frame(Op.STOP)]
+        frames = Frame.batch(frame(Op.STOP), body_frame(Op.STOP))
     elif ending == "revert":
         frames = [body_frame(revert, outcome=FrameOutcome.REVERT)]
     elif ending == "halt":
@@ -180,16 +179,16 @@ def warming_frames(
             )
         ]
     elif ending == "unrolled":
-        frames = [
-            body_frame(Op.STOP, outcome=FrameOutcome.UNROLLED, **batched),
+        frames = Frame.batch(
+            body_frame(Op.STOP),
             frame(revert, outcome=FrameOutcome.REVERT),
-        ]
+        )
     elif ending == "unrolled_mid_batch":
-        frames = [
-            body_frame(Op.STOP, outcome=FrameOutcome.UNROLLED, **batched),
-            frame(revert, outcome=FrameOutcome.REVERT, **batched),
-            frame(Op.STOP, outcome=FrameOutcome.SKIPPED),
-        ]
+        frames = Frame.batch(
+            body_frame(Op.STOP),
+            frame(revert, outcome=FrameOutcome.REVERT),
+            frame(Op.STOP),
+        )
     else:
         raise ValueError(f"unknown ending: {ending}")
     ((target, code_address),) = entered
@@ -588,12 +587,10 @@ def test_unrolled_batch_keeps_earlier_warmth(
         warming = [read]
     elif earlier == "batch":
         closing = pre.deploy_contract(code=Op.STOP)
-        warming = [
-            Frame.default(
-                target=reader, code=reader_code, flags=Spec.ATOMIC_BATCH_FLAG
-            ),
+        warming = Frame.batch(
+            Frame.default(target=reader, code=reader_code),
             Frame.default(target=closing, code=Op.STOP),
-        ]
+        )
     else:
         raise ValueError(f"unknown earlier: {earlier}")
     unrolled = warming_frames(pre, Bytecode(), ending, Frame.default)
@@ -749,26 +746,22 @@ def test_warmth_carries_within_batch(
     """
     sender = pre.fund_eoa()
     post: dict[Address, Account] = {sender: Account(nonce=1)}
-    batched = {"flags": Spec.ATOMIC_BATCH_FLAG}
     frames: list[Frame]
     if subject == "address":
         measured = pre.fund_eoa(amount=1)
         code = Op.POP(Op.BALANCE(measured))
         probe = BalanceProbe(pre, measured, fork, warm=True)
-        frames = [
-            Frame.default(
-                target=pre.deploy_contract(code=code), code=code, **batched
-            ),
+        frames = Frame.batch(
+            Frame.default(target=pre.deploy_contract(code=code), code=code),
             probe.measure_frame(),
-        ]
+        )
         post[probe.address] = probe.post_account
     elif subject == "storage_key":
         reader = pre.deploy_contract(code=Op.POP(Op.SLOAD(SUBJECT_KEY)))
-        frames = [
+        frames = Frame.batch(
             Frame.default(
                 target=reader,
                 code=Op.POP(Op.SLOAD(SUBJECT_KEY, key_warm=False)),
-                **batched,
             ),
             # The receipt pins the frame's gas, which prices the key.
             Frame.default(
@@ -776,7 +769,7 @@ def test_warmth_carries_within_batch(
                 code=Op.POP(Op.SLOAD(SUBJECT_KEY, key_warm=True)),
                 warm=True,
             ),
-        ]
+        )
     else:
         raise ValueError(f"unknown subject: {subject}")
 
@@ -924,20 +917,16 @@ def test_skipped_frame_leaves_target_cold(
     target = pre.deploy_contract(code=Op.STOP)
     reverter_code = Op.REVERT(0, 0)
 
-    skipped = [
-        Frame.default(
-            target=target,
-            code=Op.STOP,
-            flags=FrameFlag(0) if closes_batch else Spec.ATOMIC_BATCH_FLAG,
-            outcome=FrameOutcome.SKIPPED,
-        )
-    ]
+    reverter = Frame.default(
+        target=pre.deploy_contract(code=reverter_code),
+        code=reverter_code,
+        outcome=FrameOutcome.REVERT,
+    )
+    skipped = [Frame.default(target=target, code=Op.STOP)]
     if not closes_batch:
         skipped.append(
             Frame.default(
-                target=pre.deploy_contract(code=Op.STOP),
-                code=Op.STOP,
-                outcome=FrameOutcome.SKIPPED,
+                target=pre.deploy_contract(code=Op.STOP), code=Op.STOP
             )
         )
 
@@ -945,13 +934,7 @@ def test_skipped_frame_leaves_target_cold(
         sender=sender,
         frames=[
             Frame.verify(),
-            Frame.default(
-                target=pre.deploy_contract(code=reverter_code),
-                code=reverter_code,
-                flags=Spec.ATOMIC_BATCH_FLAG,
-                outcome=FrameOutcome.REVERT,
-            ),
-            *skipped,
+            *Frame.batch(reverter, *skipped),
             Frame.default(target=target, code=Op.STOP),
         ],
     ).resolve_frames(fork)
