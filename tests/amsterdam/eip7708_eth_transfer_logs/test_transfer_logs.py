@@ -106,7 +106,7 @@ def test_transfer_to_self_no_log(
         sender=sender,
         to=sender,
         value=1,
-        expected_receipt=TransactionReceipt(logs=[]),
+        expected_receipt=TransactionReceipt(status=1, logs=[]),
     )
 
     state_test(env=env, pre=pre, post={}, tx=tx)
@@ -125,7 +125,7 @@ def test_zero_value_transfer_no_log(
         sender=sender,
         to=recipient,
         value=0,
-        expected_receipt=TransactionReceipt(logs=[]),
+        expected_receipt=TransactionReceipt(status=1, logs=[]),
     )
 
     state_test(env=env, pre=pre, post={}, tx=tx)
@@ -1169,7 +1169,7 @@ def test_reverted_transaction_no_log(
         sender=sender,
         to=contract,
         value=1000,
-        expected_receipt=TransactionReceipt(logs=[]),
+        expected_receipt=TransactionReceipt(status=0, logs=[]),
     )
 
     state_test(env=env, pre=pre, post={}, tx=tx)
