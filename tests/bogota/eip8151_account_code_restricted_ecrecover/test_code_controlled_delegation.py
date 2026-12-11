@@ -17,7 +17,9 @@ from execution_testing import (
     Alloc,
     Bytecode,
     DelegationDesignation,
+    Fork,
     Frame,
+    Hash,
     Op,
     StateTestFiller,
     Storage,
@@ -167,38 +169,93 @@ def test_signer_withheld_from_the_next_frame(
     )
 
 
-# A live network sets a delegation only through an authorization, which
-# cannot write the ECDSA-disabled designation.
-@pytest.mark.execute(
-    pytest.mark.skip(reason="Requires an ECDSA-disabled pre-state")
+@pytest.mark.parametrize(
+    "disabled_in",
+    [
+        pytest.param(
+            "pre_state",
+            # On a live network the pre-state's delegation is set by an
+            # authorization, which cannot write the ECDSA-disabled
+            # designation.
+            marks=pytest.mark.execute(
+                pytest.mark.skip(reason="Requires an ECDSA-disabled pre-state")
+            ),
+        ),
+        "earlier_frame",
+    ],
 )
 def test_disabled_account_vouches_from_delegate_code(
     state_test: StateTestFiller,
     pre: Alloc,
+    fork: Fork,
+    disabled_in: str,
 ) -> None:
     """
     Test that ecrecover withholds an ECDSA-disabled account until its
-    delegate code, running as the account, vouches for the signature.
+    delegate code, running as the account, vouches for the signature,
+    whether the account starts out disabled or an earlier frame of the
+    transaction disables it.
     """
-    signer = pre.fund_eoa(
-        delegation=pre.deploy_contract(VOUCH_CODE),
-        delegation_designation=DelegationDesignation.ECDSA_DISABLED,
-    )
+    vouch_delegate = pre.deploy_contract(VOUCH_CODE)
+    if disabled_in == "pre_state":
+        signer = pre.fund_eoa(
+            delegation=vouch_delegate,
+            delegation_designation=DelegationDesignation.ECDSA_DISABLED,
+        )
+    elif disabled_in == "earlier_frame":
+        signer = pre.fund_eoa(
+            delegation=pre.deploy_contract(SET_DELEGATE),
+            delegation_designation=DelegationDesignation.ECDSA_ENABLED,
+        )
+    else:
+        raise ValueError(f"unknown case: {disabled_in}")
     slot = vouch_slot(signed_input(signer))
 
     storage = Storage()
-    caller = pre.deploy_contract(
+    code = (
         LOAD_INPUT
         + store_recovery(storage, SENTINEL, label="unvouched")
         + Op.SSTORE(
             storage.store_next(1, "vouch_call"), write_vouch(signer, slot)
         )
-        + store_recovery(storage, signer, label="vouched"),
-        storage=storage.canary(),
+        + store_recovery(storage, signer, label="vouched")
     )
+    caller = pre.deploy_contract(code, storage=storage.canary())
 
-    tx = Transaction(
-        to=caller, data=signed_input(signer), sender=pre.fund_eoa()
+    sender = pre.fund_eoa()
+    if disabled_in == "pre_state":
+        tx = Transaction(to=caller, data=signed_input(signer), sender=sender)
+    else:
+        tx = Transaction(
+            sender=sender,
+            frames=[
+                Frame.proof(sender),
+                Frame.verify(),
+                # The account runs the instruction, and the end of this
+                # frame writes the indicator that the next frame meets.
+                Frame.default(
+                    target=signer,
+                    data=Hash(vouch_delegate, left_padding=True),
+                ),
+                # The witnesses are more new slots than a frame's default
+                # state gas pays for.
+                Frame.default(
+                    target=caller,
+                    data=signed_input(signer),
+                    state_gas_limit=code.state_cost(fork),
+                ),
+            ],
+        )
+
+    state_test(
+        pre=pre,
+        post={
+            caller: Account(storage=storage),
+            signer: Account(
+                code=DelegationDesignation.ECDSA_DISABLED.designate(
+                    vouch_delegate
+                )
+            ),
+        },
+        tx=tx,
     )
-
-    state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
