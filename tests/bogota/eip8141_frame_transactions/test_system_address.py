@@ -48,29 +48,14 @@ REFERENCE_SPEC_VERSION = ref_spec_8141.version
 
 pytestmark = pytest.mark.valid_from("Bogota")
 
+# TODO(marioevz): Add a `pre.fund_sender` that funds an account with an
+# estimate of the wei its transactions will need, replacing the fixed
+# `FUNDS` below.
 FUNDS = 10**18
 """Balance of the system address, or of the sender standing in for it."""
 
-SLOT_EXECUTED = 0x01
-"""Storage slot the body frame's target writes when it runs."""
-
 SYSTEM_CONTRACT_FRAME_GAS = 500_000
 """Execution gas budget of a frame calling a system contract."""
-
-BLOCK_NUMBER = 1
-"""Number of the block the system contract tests build."""
-
-BLOCK_TIMESTAMP = 0x1000
-"""Timestamp of the block the system contract tests build."""
-
-HEADER_BEACON_ROOT = Hash(0x11)
-"""Parent beacon block root the block's header carries."""
-
-FRAME_WORD = Hash(0x42)
-"""Word a frame hands a system contract to store."""
-
-TRANSFER_VALUE = 10**15
-"""Value a frame transfers to the system address."""
 
 
 @pytest.mark.exception_test
@@ -92,9 +77,10 @@ def test_codeless_system_address_sender(
     Reject a frame transaction sent from the system address while it
     holds no code, whichever frames try to approve it.
     """
+    slot_executed = 0x01
     pre.fund_address(SYSTEM_ADDRESS, amount=FUNDS)
     other = pre.fund_eoa()
-    target = pre.deploy_contract(code=Op.SSTORE(SLOT_EXECUTED, 1) + Op.STOP)
+    target = pre.deploy_contract(code=Op.SSTORE(slot_executed, 1) + Op.STOP)
     body = Frame.sender(target=target)
 
     if route == "default_code":
@@ -123,7 +109,7 @@ def test_codeless_system_address_sender(
         tx=tx,
         post={
             SYSTEM_ADDRESS: Account(nonce=0, balance=FUNDS),
-            target: Account(storage={SLOT_EXECUTED: 0}),
+            target: Account(storage={slot_executed: 0}),
         },
     )
 
@@ -144,6 +130,11 @@ def test_system_address_sender_sets_system_contract_storage(
     block's system call stored, when the system address sends the
     transaction through code that approves it.
     """
+    block_number = 1
+    block_timestamp = 0x1000
+    header_beacon_root = Hash(0x11)
+    frame_word = Hash(0x42)
+
     sender = pre.deploy_contract(
         address=SYSTEM_ADDRESS, code=APPROVE_ALL, balance=FUNDS
     )
@@ -151,13 +142,13 @@ def test_system_address_sender_sets_system_contract_storage(
     storage: Dict[int, int | Hash]
     if system_contract == "beacon_roots":
         target = Address(Spec4788.BEACON_ROOTS_ADDRESS)
-        timestamp_slot = BLOCK_TIMESTAMP % Spec4788.HISTORY_BUFFER_LENGTH
+        timestamp_slot = block_timestamp % Spec4788.HISTORY_BUFFER_LENGTH
         written_slot = timestamp_slot + Spec4788.HISTORY_BUFFER_LENGTH
-        storage = {timestamp_slot: BLOCK_TIMESTAMP, written_slot: FRAME_WORD}
+        storage = {timestamp_slot: block_timestamp, written_slot: frame_word}
     elif system_contract == "history_storage":
         target = Address(Spec2935.HISTORY_STORAGE_ADDRESS)
-        written_slot = (BLOCK_NUMBER - 1) % Spec2935.HISTORY_SERVE_WINDOW
-        storage = {written_slot: FRAME_WORD}
+        written_slot = (block_number - 1) % Spec2935.HISTORY_SERVE_WINDOW
+        storage = {written_slot: frame_word}
     else:
         raise ValueError(f"unknown system contract: {system_contract}")
 
@@ -168,7 +159,7 @@ def test_system_address_sender_sets_system_contract_storage(
             Frame.verify(code=APPROVE_ALL),
             Frame.sender(
                 target=target,
-                data=FRAME_WORD,
+                data=frame_word,
                 gas_limit=SYSTEM_CONTRACT_FRAME_GAS,
                 pin_gas=False,
             ),
@@ -180,8 +171,8 @@ def test_system_address_sender_sets_system_contract_storage(
         blocks=[
             Block(
                 txs=[tx],
-                timestamp=BLOCK_TIMESTAMP,
-                parent_beacon_block_root=HEADER_BEACON_ROOT,
+                timestamp=block_timestamp,
+                parent_beacon_block_root=header_beacon_root,
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations={
                         sender: BalAccountExpectation(
@@ -198,7 +189,7 @@ def test_system_address_sender_sets_system_contract_storage(
                                     slot_changes=[
                                         BalStorageChange(
                                             block_access_index=1,
-                                            post_value=FRAME_WORD,
+                                            post_value=frame_word,
                                         )
                                     ],
                                 )
@@ -345,7 +336,7 @@ def test_system_address_payer(
     "value",
     [
         pytest.param(0, id="default_frame"),
-        pytest.param(TRANSFER_VALUE, id="sender_frame_with_value"),
+        pytest.param(1, id="sender_frame_with_value"),
     ],
 )
 def test_system_address_frame_target(
