@@ -19,7 +19,7 @@ frame's target warm or cold, which the frame receipt's `gas_used`
 then pins.
 """
 
-from typing import Any, Callable, NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 from execution_testing import (
@@ -35,6 +35,7 @@ from execution_testing import (
     Fork,
     Frame,
     FrameFlag,
+    FrameMode,
     FrameOutcome,
     Op,
     StateTestFiller,
@@ -121,13 +122,13 @@ def warming_frames(
     pre: Alloc,
     body: Bytecode,
     ending: str,
-    frame_builder: Callable[..., Frame],
     *,
+    mode: FrameMode = FrameMode.DEFAULT,
     delegated: bool = False,
 ) -> Warming:
     """
-    Return the frames, built by `frame_builder`, that run `body` in a new
-    contract and end as `ending`. With `delegated`, the frame running
+    Return the frames, in `mode`, that run `body` in a new contract and
+    end as `ending`. With `delegated`, the frame running
     `body` targets an account delegating to that contract. In an unrolled
     batch the frame running `body` succeeds, and a later frame of its
     batch reverts.
@@ -135,7 +136,8 @@ def warming_frames(
     entered: list[tuple[Address, Address]] = []
 
     def frame(code: Bytecode, **facts: Any) -> Frame:
-        return frame_builder(
+        return Frame(
+            mode=mode,
             target=pre.deploy_contract(code=code),
             code=code,
             gas_limit=TOUCH_FRAME_GAS,
@@ -147,7 +149,9 @@ def warming_frames(
         contract = pre.deploy_contract(code=code)
         target = pre.fund_eoa(delegation=contract) if delegated else contract
         entered.append((target, contract))
-        return frame_builder(
+        return Frame(
+            mode=mode,
+            flags=FrameFlag(0),
             target=target,
             delegated=delegated,
             code=code,
@@ -212,15 +216,6 @@ ENDINGS = pytest.mark.parametrize(
     ],
 )
 """How the frames warming a subject end, and whether the warmth carries."""
-
-FRAME_MODES = pytest.mark.parametrize(
-    "frame_builder",
-    [
-        pytest.param(Frame.default, id="default_mode"),
-        pytest.param(Frame.sender, id="sender_mode"),
-    ],
-)
-"""Modes of the frames warming a subject."""
 
 
 def account_read(opcode: Op, subject: Address, *, warm: bool) -> Bytecode:
@@ -374,14 +369,20 @@ def test_frame_target_entry_charge(
 
 
 @ENDINGS
-@FRAME_MODES
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(FrameMode.DEFAULT, id="default_mode"),
+        pytest.param(FrameMode.SENDER, id="sender_mode"),
+    ],
+)
 def test_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     ending: str,
     carries: bool,
-    frame_builder: Callable[..., Frame],
+    mode: FrameMode,
 ) -> None:
     """
     Warm an address in one frame and measure its access cost in the
@@ -395,7 +396,7 @@ def test_warmth_carry_to_next_frame(
     sender = pre.fund_eoa()
     subject = pre.fund_eoa(amount=1)
     warming = warming_frames(
-        pre, Op.POP(Op.BALANCE(subject)), ending, frame_builder
+        pre, Op.POP(Op.BALANCE(subject)), ending, mode=mode
     )
     probe = BalanceProbe(pre, subject, fork, warm=carries)
 
@@ -416,7 +417,13 @@ def test_warmth_carry_to_next_frame(
 
 
 @ENDINGS
-@FRAME_MODES
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(FrameMode.DEFAULT, id="default_mode"),
+        pytest.param(FrameMode.SENDER, id="sender_mode"),
+    ],
+)
 @pytest.mark.parametrize(
     "subject",
     [
@@ -431,7 +438,7 @@ def test_entry_warmth_carry_to_next_frame(
     fork: Fork,
     ending: str,
     carries: bool,
-    frame_builder: Callable[..., Frame],
+    mode: FrameMode,
     subject: str,
 ) -> None:
     """
@@ -444,7 +451,7 @@ def test_entry_warmth_carry_to_next_frame(
         pre,
         Bytecode(),
         ending,
-        frame_builder,
+        mode=mode,
         delegated=subject != "plain_target",
     )
     measured: Address
@@ -473,14 +480,20 @@ def test_entry_warmth_carry_to_next_frame(
 
 
 @ENDINGS
-@FRAME_MODES
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(FrameMode.DEFAULT, id="default_mode"),
+        pytest.param(FrameMode.SENDER, id="sender_mode"),
+    ],
+)
 def test_storage_key_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     ending: str,
     carries: bool,
-    frame_builder: Callable[..., Frame],
+    mode: FrameMode,
 ) -> None:
     """
     Warm a storage key in one frame and read it again in the last.
@@ -503,7 +516,7 @@ def test_storage_key_warmth_carry_to_next_frame(
         address_warm=True,
         inner_call_cost=cold_key_read.gas_cost(fork),
     )
-    warming = warming_frames(pre, Op.POP(call_subject), ending, frame_builder)
+    warming = warming_frames(pre, Op.POP(call_subject), ending, mode=mode)
 
     tx = Transaction(
         sender=sender,
@@ -593,7 +606,7 @@ def test_unrolled_batch_keeps_earlier_warmth(
         )
     else:
         raise ValueError(f"unknown earlier: {earlier}")
-    unrolled = warming_frames(pre, Bytecode(), ending, Frame.default)
+    unrolled = warming_frames(pre, Bytecode(), ending)
 
     tx = Transaction(
         sender=sender,
@@ -828,14 +841,17 @@ def test_verify_frame_warmth_carry_to_next_frame(
         if subject == "read_address":
             measured = pre.fund_eoa(amount=1)
             warming = warming_frames(
-                pre, Op.POP(Op.BALANCE(measured)), "success", checking_frame
+                pre,
+                Op.POP(Op.BALANCE(measured)),
+                "success",
+                mode=FrameMode.VERIFY,
             )
         elif subject in ("plain_target", "delegated_target", "delegate"):
             warming = warming_frames(
                 pre,
                 Bytecode(),
                 "success",
-                checking_frame,
+                mode=FrameMode.VERIFY,
                 delegated=subject != "plain_target",
             )
             measured = (
@@ -860,13 +876,19 @@ def test_verify_frame_warmth_carry_to_next_frame(
     "delegated",
     [pytest.param(False, id="plain"), pytest.param(True, id="delegated")],
 )
-@FRAME_MODES
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(FrameMode.DEFAULT, id="default_mode"),
+        pytest.param(FrameMode.SENDER, id="sender_mode"),
+    ],
+)
 def test_entry_halt_discards_target_warmth(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     delegated: bool,
-    frame_builder: Callable[..., Frame],
+    mode: FrameMode,
 ) -> None:
     """
     Leave a frame's target, and its delegate, cold for the next frame
@@ -883,7 +905,8 @@ def test_entry_halt_discards_target_warmth(
         sender=sender,
         frames=[
             Frame.verify(),
-            frame_builder(
+            Frame(
+                mode=mode,
                 target=target,
                 delegated=delegated,
                 gas_limit_delta=-1,
