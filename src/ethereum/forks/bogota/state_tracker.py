@@ -94,7 +94,8 @@ class TransactionState:
     )
     code_writes: Dict[Hash32, Bytes] = field(default_factory=dict)
     created_accounts: Set[Address] = field(default_factory=set)
-    # Deferred EIP-7851 SETSELFDELEGATE indicators pending top-level commit.
+    # EIP-7851 indicators recorded by SETSELFDELEGATE, written when the
+    # top-level frame ends successfully.
     pending_delegations: Dict[Address, Bytes] = field(default_factory=dict)
     storage_clears: Set[Address] = field(default_factory=set)
     transient_storage: Dict[Tuple[Address, Bytes32], U256] = field(
@@ -733,18 +734,19 @@ def set_code(
 def set_pending_delegation(
     tx_state: TransactionState, address: Address, indicator: Bytes
 ) -> None:
-    """Record a deferred `SETSELFDELEGATE` indicator for `address`."""
+    """
+    Record `indicator` as the pending delegation indicator of `address`,
+    replacing any recorded before.
+    """
     tx_state.pending_delegations[address] = indicator
 
 
-def commit_all_pending_delegations(tx_state: TransactionState) -> None:
+def commit_pending_delegations(tx_state: TransactionState) -> None:
     """
-    Write and clear every pending `SETSELFDELEGATE` indicator in `tx_state`.
-
-    Called when a top-level frame ends successfully (the frame of a regular
-    transaction or each frame of an EIP-8141 frame transaction).
+    Write every pending delegation indicator to its account's code and
+    clear them, as a top-level frame that ends successfully does.
     """
-    for address, indicator in list(tx_state.pending_delegations.items()):
+    for address, indicator in tx_state.pending_delegations.items():
         set_code(tx_state, address, indicator)
     tx_state.pending_delegations.clear()
 

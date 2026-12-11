@@ -107,10 +107,11 @@ class SelfDelegateWithoutDelegation(ExceptionalHalt):
     pass
 
 
-class SelfDelegateToInvalidDelegate(ExceptionalHalt):
+class SelfDelegateToZeroAddress(ExceptionalHalt):
     """
-    Raised when `SETSELFDELEGATE` names a delegate that has no code to
-    run or can lose it (EIP-7851).
+    Raised when `SETSELFDELEGATE` names the zero address as the delegate
+    (EIP-7851), which would otherwise clear the delegation and restore
+    the ECDSA key.
     """
 
     pass
