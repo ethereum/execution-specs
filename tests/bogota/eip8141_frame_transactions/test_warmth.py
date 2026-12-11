@@ -19,7 +19,8 @@ frame's target warm or cold, which the frame receipt's `gas_used`
 then pins.
 """
 
-from typing import Any, Callable, NamedTuple
+from enum import StrEnum, auto
+from typing import Any, Self
 
 import pytest
 from execution_testing import (
@@ -28,13 +29,16 @@ from execution_testing import (
     Address,
     Alloc,
     BalAccountExpectation,
+    Block,
     BlockAccessListExpectation,
+    BlockchainTestFiller,
     Bytecode,
     CodeGasMeasure,
     Environment,
     Fork,
     Frame,
     FrameFlag,
+    FrameMode,
     FrameOutcome,
     Op,
     StateTestFiller,
@@ -42,6 +46,7 @@ from execution_testing import (
     Transaction,
 )
 
+from .helpers import identity_gas
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -49,11 +54,11 @@ REFERENCE_SPEC_VERSION = ref_spec_8141.version
 
 pytestmark = pytest.mark.valid_from("Bogota")
 
+IDENTITY = Address(0x04)
+"""A precompile, warm in every frame."""
+
 TOUCH_FRAME_GAS = 200_000
 """Gas limit of the frames that warm the subject address."""
-
-SUBJECT_KEY = 0x01
-"""Storage key of the subject that a frame warms."""
 
 
 class BalanceProbe:
@@ -71,6 +76,8 @@ class BalanceProbe:
         self, pre: Alloc, subject: Address, fork: Fork, *, warm: bool = False
     ) -> None:
         """Deploy a probe measuring a `BALANCE` on `subject`."""
+        self.pre = pre
+        self.subject = subject
         access_gas = Op.BALANCE(address_warm=warm).gas_cost(fork)
         measured = Op.BALANCE(address=subject, address_warm=warm)
         self.code = CodeGasMeasure(
@@ -91,6 +98,202 @@ class BalanceProbe:
         """
         return Frame.default(target=self.address, code=self.code)
 
+    def reentry_frame(self) -> Frame:
+        """Return a frame entering the warm subject as its target."""
+        return Frame.default(target=self.subject, warm=True)
+
+    def warming_frame(self, mode: FrameMode = FrameMode.DEFAULT) -> Frame:
+        """Return a frame warming the subject with a `BALANCE`."""
+        code = Op.POP(Op.BALANCE(self.subject))
+        return Frame(
+            mode=mode,
+            flags=FrameFlag(0),
+            target=self.pre.deploy_contract(code=code),
+            code=code,
+        )
+
+    @property
+    def post(self) -> dict[Address, Account]:
+        """Return the post state the measurement expects."""
+        return {self.address: self.post_account}
+
+    @classmethod
+    def deploy(cls, pre: Alloc, fork: Fork, *, warm: bool) -> Self:
+        """Deploy a probe measuring a new, funded account."""
+        return cls(pre, pre.fund_eoa(amount=1), fork, warm=warm)
+
+
+class StorageProbe:
+    """
+    A contract that warms its own storage key and reads it again.
+
+    The measure frame's receipt pins its gas, which prices the key.
+    """
+
+    def __init__(
+        self, pre: Alloc, *, key: int = 1, warm: bool = False
+    ) -> None:
+        """Deploy a contract reading storage `key`."""
+        self.key = key
+        self.warm = warm
+        self.address = pre.deploy_contract(code=Op.POP(Op.SLOAD(self.key)))
+
+    def warming_frame(self, mode: FrameMode = FrameMode.DEFAULT) -> Frame:
+        """Return a frame reading the key cold, warming it."""
+        return Frame(
+            mode=mode,
+            flags=FrameFlag(0),
+            target=self.address,
+            code=Op.POP(Op.SLOAD(self.key, key_warm=False)),
+        )
+
+    def reentry_frame(self) -> Frame:
+        """Return a frame entering the probe and reading the warm key."""
+        return Frame.default(
+            target=self.address,
+            code=Op.POP(Op.SLOAD(self.key, key_warm=True)),
+            warm=True,
+        )
+
+    def measure_frame(self) -> Frame:
+        """
+        Return a `DEFAULT` frame reading the key again, per `warm`.
+
+        The frame enters the probe warm, so an earlier frame must have
+        accessed the probe, as `warming_frame` does.
+        """
+        return Frame.default(
+            target=self.address,
+            code=Op.POP(Op.SLOAD(self.key, key_warm=self.warm)),
+            warm=True,
+        )
+
+    @property
+    def post(self) -> dict[Address, Account]:
+        """Return the post state the measurement expects: none."""
+        return {}
+
+    @classmethod
+    def deploy(cls, pre: Alloc, fork: Fork, *, warm: bool) -> Self:
+        """Deploy a probe measuring its own storage key."""
+        del fork
+        return cls(pre, warm=warm)
+
+
+class EntrySubject(StrEnum):
+    """Which address entering a frame warms, for a later frame to measure."""
+
+    PLAIN_TARGET = auto()
+    """The target, a contract."""
+    DELEGATED_TARGET = auto()
+    """The target, an account delegating to a contract."""
+    DELEGATE = auto()
+    """The contract the target delegates to."""
+
+    @property
+    def delegated(self) -> bool:
+        """Check whether the frame's target delegates."""
+        return self is not EntrySubject.PLAIN_TARGET
+
+
+class FrameFailure(StrEnum):
+    """Where a frame fails."""
+
+    REVERT = auto()
+    """Its code reverts."""
+    DELEGATED_REVERT = auto()
+    """Its code, run through a delegation, reverts."""
+    HALT = auto()
+    """Its code halts."""
+    DELEGATED_HALT = auto()
+    """Its code, run through a delegation, halts."""
+    ENTRY_HALT = auto()
+    """Its gas cannot pay the target's entry access."""
+    DELEGATE_ACCESS_SHORT = auto()
+    """Its gas cannot pay the delegate's access."""
+    BALANCE_SHORT = auto()
+    """The sender cannot pay the frame's value."""
+    REVIVAL_STATE_GAS_SHORT = auto()
+    """Its state gas cannot pay to create the target it sends value to."""
+
+    @property
+    def delegated(self) -> bool:
+        """Check whether the failing frame's target delegates."""
+        return self in (
+            FrameFailure.DELEGATED_REVERT,
+            FrameFailure.DELEGATED_HALT,
+            FrameFailure.DELEGATE_ACCESS_SHORT,
+        )
+
+    @property
+    def tail(self) -> Bytecode:
+        """Return the code the target's failing path ends with."""
+        if self in (FrameFailure.REVERT, FrameFailure.DELEGATED_REVERT):
+            return Op.REVERT(0, 0)
+        if self in (FrameFailure.HALT, FrameFailure.DELEGATED_HALT):
+            return Op.INVALID
+        return Op.STOP
+
+    @property
+    def targets_new_account(self) -> bool:
+        """Check whether the frame sends value to an account not yet made."""
+        return self is FrameFailure.REVIVAL_STATE_GAS_SHORT
+
+    def frame(self, fork: Fork, *, target: Address, warm: bool) -> Frame:
+        """
+        Return a frame entering `target` that fails this way. A code
+        failure takes the target's failing path, chosen by call data.
+        """
+        match self:
+            case FrameFailure.REVERT | FrameFailure.DELEGATED_REVERT:
+                return Frame.default(
+                    target=target,
+                    delegated=self.delegated,
+                    delegation_warm=self.delegated and warm,
+                    data=b"\x01",
+                    warm=warm,
+                    outcome=FrameOutcome.REVERT,
+                    pin_gas=False,
+                )
+            case FrameFailure.HALT | FrameFailure.DELEGATED_HALT:
+                return Frame.default(
+                    target=target,
+                    delegated=self.delegated,
+                    delegation_warm=self.delegated and warm,
+                    data=b"\x01",
+                    warm=warm,
+                    outcome=FrameOutcome.HALT,
+                )
+            case FrameFailure.ENTRY_HALT | FrameFailure.DELEGATE_ACCESS_SHORT:
+                # The last entry charge, the target's or the delegate's,
+                # fails.
+                return Frame.default(
+                    target=target,
+                    delegated=self.delegated,
+                    delegation_warm=self.delegated and warm,
+                    warm=warm,
+                    gas_limit_delta=-1,
+                    outcome=FrameOutcome.HALT,
+                )
+            case FrameFailure.BALANCE_SHORT:
+                # Far more than the sender holds, which only the value
+                # check reads.
+                return Frame.sender(
+                    target=target,
+                    value=2**200,
+                    warm=warm,
+                    outcome=FrameOutcome.REVERT,
+                )
+            case FrameFailure.REVIVAL_STATE_GAS_SHORT:
+                return Frame.sender(
+                    target=target,
+                    value=1,
+                    warm=warm,
+                    state_gas_limit=fork.gas_costs().NEW_ACCOUNT - 1,
+                    state_gas_used=0,
+                    outcome=FrameOutcome.HALT,
+                )
+
 
 def outcome_tail(outcome: FrameOutcome) -> Bytecode:
     """Return the code ending a contract with the given outcome."""
@@ -105,123 +308,137 @@ def outcome_tail(outcome: FrameOutcome) -> Bytecode:
             raise ValueError(f"no code ends a frame as {outcome}")
 
 
-class Warming(NamedTuple):
-    """Frames running a body that end one way, and what they entered."""
+class WarmingEnding(StrEnum):
+    """How the frames of an `WarmingFrames` end."""
 
-    frames: list[Frame]
-    bal: BlockAccessListExpectation | None
-    """The block access list showing that a halting frame ran the body."""
-    target: Address
-    """The target of the frame running the body."""
-    code_address: Address
-    """The contract holding the body: the target, or its delegate."""
+    SUCCESS = auto()
+    """The accessing frame succeeds alone."""
+    BATCH_SUCCESS = auto()
+    """The accessing frame opens an atomic batch that succeeds."""
+    CLOSING_BATCH_SUCCESS = auto()
+    """The accessing frame closes an atomic batch that succeeds."""
+    REVERT = auto()
+    """The accessing frame reverts."""
+    HALT = auto()
+    """The accessing frame halts."""
+    UNROLLED = auto()
+    """The accessing frame succeeds, then the batch's closing frame
+    reverts."""
+    UNROLLED_MID_BATCH = auto()
+    """The accessing frame succeeds, then the next frame reverts, and
+    the batch's closing frame is skipped."""
+    UNROLLED_BY_HALT = auto()
+    """The accessing frame succeeds, then the batch's closing frame
+    halts."""
 
-
-def warming_frames(
-    pre: Alloc,
-    body: Bytecode,
-    ending: str,
-    frame_builder: Callable[..., Frame],
-    *,
-    delegated: bool = False,
-) -> Warming:
-    """
-    Return the frames, built by `frame_builder`, that run `body` in a new
-    contract and end as `ending`. With `delegated`, the frame running
-    `body` targets an account delegating to that contract. In an unrolled
-    batch the frame running `body` succeeds, and a later frame of its
-    batch reverts.
-    """
-    entered: list[tuple[Address, Address]] = []
-
-    def frame(code: Bytecode, **facts: Any) -> Frame:
-        return frame_builder(
-            target=pre.deploy_contract(code=code),
-            code=code,
-            gas_limit=TOUCH_FRAME_GAS,
-            **facts,
+    @property
+    def stays_warm(self) -> bool:
+        """Check whether the access stays warm for the next frame."""
+        return self in (
+            WarmingEnding.SUCCESS,
+            WarmingEnding.BATCH_SUCCESS,
+            WarmingEnding.CLOSING_BATCH_SUCCESS,
         )
 
-    def body_frame(tail: Bytecode, **facts: Any) -> Frame:
-        code = body + tail
-        contract = pre.deploy_contract(code=code)
-        target = pre.fund_eoa(delegation=contract) if delegated else contract
-        entered.append((target, contract))
-        return frame_builder(
-            target=target,
+
+ENDINGS = [
+    pytest.param(
+        ending,
+        id=f"{ending}_{'carries' if ending.stays_warm else 'discards'}",
+    )
+    for ending in WarmingEnding
+]
+"""Every ending, with an id saying whether the warmth carries."""
+
+
+class WarmingFrames:
+    """
+    Frames where one frame runs `code`, then end as `ending`.
+
+    `stays_warm` tells whether what `code` accessed is still warm for
+    the next frame.
+    """
+
+    def __init__(
+        self,
+        pre: Alloc,
+        code: Bytecode,
+        ending: WarmingEnding,
+        *,
+        mode: FrameMode = FrameMode.DEFAULT,
+        delegated: bool = False,
+    ) -> None:
+        """Deploy the frames, and the target of the accessing frame."""
+
+        def partner_frame(
+            outcome: FrameOutcome = FrameOutcome.SUCCESS,
+        ) -> Frame:
+            partner_code = outcome_tail(outcome)
+            return Frame(
+                mode=mode,
+                target=pre.deploy_contract(code=partner_code),
+                code=partner_code,
+                gas_limit=TOUCH_FRAME_GAS,
+                outcome=outcome,
+            )
+
+        self.stays_warm = ending.stays_warm
+        self.bal: BlockAccessListExpectation | None = None
+        outcome = FrameOutcome.SUCCESS
+        if ending is WarmingEnding.REVERT:
+            outcome = FrameOutcome.REVERT
+        elif ending is WarmingEnding.HALT:
+            # The halt forfeits the whole budget, so only the block access
+            # list, listing an address read after `code`, shows it ran.
+            witness = pre.fund_eoa(amount=0)
+            self.bal = BlockAccessListExpectation(
+                account_expectations={witness: BalAccountExpectation.empty()}
+            )
+            code += Op.POP(Op.BALANCE(witness))
+            outcome = FrameOutcome.HALT
+
+        code += outcome_tail(outcome)
+        self.code_address = pre.deploy_contract(code=code)
+        self.target = (
+            pre.fund_eoa(delegation=self.code_address)
+            if delegated
+            else self.code_address
+        )
+        accessing = Frame(
+            mode=mode,
+            flags=FrameFlag(0),
+            target=self.target,
             delegated=delegated,
             code=code,
             gas_limit=TOUCH_FRAME_GAS,
-            **facts,
+            outcome=outcome,
         )
 
-    batched = {"flags": Spec.ATOMIC_BATCH_FLAG}
-    revert = Op.REVERT(0, 0)
-    bal = None
-    if ending == "success":
-        frames = [body_frame(Op.STOP)]
-    elif ending == "batch_success":
-        frames = [body_frame(Op.STOP, **batched), frame(Op.STOP)]
-    elif ending == "closing_batch_success":
-        frames = [frame(Op.STOP, **batched), body_frame(Op.STOP)]
-    elif ending == "revert":
-        frames = [body_frame(revert, outcome=FrameOutcome.REVERT)]
-    elif ending == "halt":
-        # The halt forfeits the whole budget, so only the block access
-        # list, listing an address read after the body, shows it ran.
-        witness = pre.fund_eoa(amount=0)
-        bal = BlockAccessListExpectation(
-            account_expectations={witness: BalAccountExpectation.empty()}
-        )
-        frames = [
-            body_frame(
-                Op.POP(Op.BALANCE(witness)) + Op.INVALID,
-                outcome=FrameOutcome.HALT,
-            )
-        ]
-    elif ending == "unrolled":
-        frames = [
-            body_frame(Op.STOP, outcome=FrameOutcome.UNROLLED, **batched),
-            frame(revert, outcome=FrameOutcome.REVERT),
-        ]
-    elif ending == "unrolled_mid_batch":
-        frames = [
-            body_frame(Op.STOP, outcome=FrameOutcome.UNROLLED, **batched),
-            frame(revert, outcome=FrameOutcome.REVERT, **batched),
-            frame(Op.STOP, outcome=FrameOutcome.SKIPPED),
-        ]
-    else:
-        raise ValueError(f"unknown ending: {ending}")
-    ((target, code_address),) = entered
-    return Warming(frames, bal, target, code_address)
-
-
-ENDINGS = pytest.mark.parametrize(
-    "ending,carries",
-    [
-        pytest.param("success", True, id="success_carries"),
-        pytest.param("batch_success", True, id="batch_success_carries"),
-        pytest.param(
-            "closing_batch_success", True, id="closing_batch_success_carries"
-        ),
-        pytest.param("revert", False, id="revert_discards"),
-        pytest.param("halt", False, id="halt_discards"),
-        pytest.param("unrolled", False, id="unrolled_discards"),
-        pytest.param(
-            "unrolled_mid_batch", False, id="unrolled_mid_batch_discards"
-        ),
-    ],
-)
-"""How the frames warming a subject end, and whether the warmth carries."""
-
-FRAME_MODES = pytest.mark.parametrize(
-    "frame_builder",
-    [
-        pytest.param(Frame.default, id="default_mode"),
-        pytest.param(Frame.sender, id="sender_mode"),
-    ],
-)
-"""Modes of the frames warming a subject."""
+        match ending:
+            case (
+                WarmingEnding.SUCCESS
+                | WarmingEnding.REVERT
+                | WarmingEnding.HALT
+            ):
+                self.frames = [accessing]
+            case WarmingEnding.BATCH_SUCCESS:
+                self.frames = Frame.batch(accessing, partner_frame())
+            case WarmingEnding.CLOSING_BATCH_SUCCESS:
+                self.frames = Frame.batch(partner_frame(), accessing)
+            case WarmingEnding.UNROLLED:
+                self.frames = Frame.batch(
+                    accessing, partner_frame(FrameOutcome.REVERT)
+                )
+            case WarmingEnding.UNROLLED_MID_BATCH:
+                self.frames = Frame.batch(
+                    accessing,
+                    partner_frame(FrameOutcome.REVERT),
+                    partner_frame(),
+                )
+            case WarmingEnding.UNROLLED_BY_HALT:
+                self.frames = Frame.batch(
+                    accessing, partner_frame(FrameOutcome.HALT)
+                )
 
 
 def account_read(opcode: Op, subject: Address, *, warm: bool) -> Bytecode:
@@ -234,72 +451,98 @@ def account_read(opcode: Op, subject: Address, *, warm: bool) -> Bytecode:
     return Op.POP(opcode(address=subject, address_warm=warm))
 
 
-def test_sender_is_warm(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    fork: Fork,
-) -> None:
-    """
-    Measure a `BALANCE` of the transaction sender from a `DEFAULT`
-    frame.
-
-    The sender seeds the warm journal of every frame transaction, so
-    the access is warm even though the frame involves the sender in no
-    other way.
-    """
-    sender = pre.fund_eoa()
-    probe = BalanceProbe(pre, sender, fork, warm=True)
-
-    tx = Transaction(
-        sender=sender,
-        frames=[
-            Frame.verify(),
-            probe.measure_frame(),
-        ],
-    ).resolve_frames(fork)
-
-    state_test(
-        pre=pre,
-        tx=tx,
-        post={
-            sender: Account(nonce=1),
-            probe.address: probe.post_account,
-        },
-    )
-
-
-def test_coinbase_is_warm(
+@pytest.mark.parametrize(
+    "position",
+    [
+        pytest.param("first", id="first_frame"),
+        pytest.param("after_success", id="after_success"),
+        pytest.param("after_failure", id="after_failure"),
+        pytest.param("after_unrolled_batch", id="after_unrolled_batch"),
+    ],
+)
+@pytest.mark.parametrize("access", ["read", "target", "delegate"])
+@pytest.mark.parametrize("seeded", ["sender", "coinbase", "precompile"])
+def test_seeded_address_is_warm(
     state_test: StateTestFiller,
     env: Environment,
     pre: Alloc,
     fork: Fork,
+    seeded: str,
+    access: str,
+    position: str,
 ) -> None:
     """
-    Measure a `BALANCE` of the coinbase from a `DEFAULT` frame.
-
-    The coinbase is warmed at the entry of every frame, so the access
-    is warm.
+    Read the sender, the coinbase or a precompile in a frame, enter it
+    as the frame's target, or follow a delegation to it: each is warm
+    from the start of the transaction, so before any frame succeeds,
+    and after a frame or an atomic batch that touched it and failed.
     """
     sender = pre.fund_eoa()
-    probe = BalanceProbe(pre, env.fee_recipient, fork, warm=True)
+    subject: Address
+    run_gas = 0
+    if seeded == "sender":
+        subject = sender
+    elif seeded == "coinbase":
+        subject = env.fee_recipient
+    elif seeded == "precompile":
+        subject = IDENTITY
+        # Entered as the target, the precompile runs on empty call data.
+        run_gas = identity_gas(fork, b"")
+    else:
+        raise ValueError(f"unknown seeded address: {seeded}")
 
-    tx = Transaction(
-        sender=sender,
-        frames=[
-            Frame.verify(),
-            probe.measure_frame(),
-        ],
-    ).resolve_frames(fork)
+    post: dict[Address, Account] = {sender: Account(nonce=1)}
+    if access == "read":
+        probe = BalanceProbe(pre, subject, fork, warm=True)
+        entering = probe.measure_frame()
+        post.update(probe.post)
+    elif access == "target":
+        # The receipt pins the frame's gas, which prices the entry.
+        entering = Frame.default(
+            target=subject, warm=True, execution_gas=run_gas
+        )
+    elif access == "delegate":
+        entering = Frame.default(
+            target=pre.fund_eoa(delegation=subject),
+            delegated=True,
+            delegation_warm=True,
+        )
+    else:
+        raise ValueError(f"unknown access: {access}")
 
-    state_test(
-        env=env,
-        pre=pre,
-        tx=tx,
-        post={
-            sender: Account(nonce=1),
-            probe.address: probe.post_account,
-        },
-    )
+    touching = Op.POP(Op.BALANCE(subject, address_warm=True))
+    if position == "first":
+        frames = [entering, Frame.verify()]
+    elif position == "after_success":
+        frames = [Frame.verify(), entering]
+    elif position == "after_failure":
+        reverting = touching + Op.REVERT(0, 0)
+        failing = Frame.default(
+            target=pre.deploy_contract(code=reverting),
+            code=reverting,
+            outcome=FrameOutcome.REVERT,
+        )
+        frames = [failing, entering, Frame.verify()]
+    elif position == "after_unrolled_batch":
+        # No batch may sit before the frame approving the transaction.
+        reverting = Op.REVERT(0, 0)
+        batch = Frame.batch(
+            Frame.default(
+                target=pre.deploy_contract(code=touching), code=touching
+            ),
+            Frame.default(
+                target=pre.deploy_contract(code=reverting),
+                code=reverting,
+                outcome=FrameOutcome.REVERT,
+            ),
+        )
+        frames = [Frame.verify(), *batch, entering]
+    else:
+        raise ValueError(f"unknown position: {position}")
+
+    tx = Transaction(sender=sender, frames=frames).resolve_frames(fork)
+
+    state_test(env=env, pre=pre, tx=tx, post=post)
 
 
 @pytest.mark.parametrize(
@@ -374,15 +617,20 @@ def test_frame_target_entry_charge(
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
 
 
-@ENDINGS
-@FRAME_MODES
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(FrameMode.DEFAULT, id="default_mode"),
+        pytest.param(FrameMode.SENDER, id="sender_mode"),
+    ],
+)
+@pytest.mark.parametrize("ending", ENDINGS)
 def test_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    ending: str,
-    carries: bool,
-    frame_builder: Callable[..., Frame],
+    ending: WarmingEnding,
+    mode: FrameMode,
 ) -> None:
     """
     Warm an address in one frame and measure its access cost in the
@@ -395,10 +643,15 @@ def test_warmth_carry_to_next_frame(
     """
     sender = pre.fund_eoa()
     subject = pre.fund_eoa(amount=1)
-    warming = warming_frames(
-        pre, Op.POP(Op.BALANCE(subject)), ending, frame_builder
+
+    warming = WarmingFrames(
+        pre,
+        Op.POP(Op.BALANCE(subject)),
+        ending,
+        mode=mode,
     )
-    probe = BalanceProbe(pre, subject, fork, warm=carries)
+
+    probe = BalanceProbe(pre, subject, fork, warm=warming.stays_warm)
 
     tx = Transaction(
         sender=sender,
@@ -416,24 +669,22 @@ def test_warmth_carry_to_next_frame(
     )
 
 
-@ENDINGS
-@FRAME_MODES
 @pytest.mark.parametrize(
-    "subject",
+    "mode",
     [
-        pytest.param("plain_target", id="plain_target"),
-        pytest.param("delegated_target", id="delegated_target"),
-        pytest.param("delegate", id="delegate"),
+        pytest.param(FrameMode.DEFAULT, id="default_mode"),
+        pytest.param(FrameMode.SENDER, id="sender_mode"),
     ],
 )
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize("subject", EntrySubject)
 def test_entry_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    ending: str,
-    carries: bool,
-    frame_builder: Callable[..., Frame],
-    subject: str,
+    ending: WarmingEnding,
+    mode: FrameMode,
+    subject: EntrySubject,
 ) -> None:
     """
     Enter a target in one frame and measure a `BALANCE` of the target,
@@ -441,21 +692,21 @@ def test_entry_warmth_carry_to_next_frame(
     carry under the same rule as the accesses the frame's code makes.
     """
     sender = pre.fund_eoa()
-    warming = warming_frames(
+
+    warming = WarmingFrames(
         pre,
         Bytecode(),
         ending,
-        frame_builder,
-        delegated=subject != "plain_target",
+        mode=mode,
+        delegated=subject.delegated,
     )
-    measured: Address
-    if subject in ("plain_target", "delegated_target"):
-        measured = warming.target
-    elif subject == "delegate":
-        measured = warming.code_address
-    else:
-        raise ValueError(f"unknown subject: {subject}")
-    probe = BalanceProbe(pre, measured, fork, warm=carries)
+
+    measured = (
+        warming.code_address
+        if subject is EntrySubject.DELEGATE
+        else warming.target
+    )
+    probe = BalanceProbe(pre, measured, fork, warm=warming.stays_warm)
 
     tx = Transaction(
         sender=sender,
@@ -473,15 +724,20 @@ def test_entry_warmth_carry_to_next_frame(
     )
 
 
-@ENDINGS
-@FRAME_MODES
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(FrameMode.DEFAULT, id="default_mode"),
+        pytest.param(FrameMode.SENDER, id="sender_mode"),
+    ],
+)
+@pytest.mark.parametrize("ending", ENDINGS)
 def test_storage_key_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    ending: str,
-    carries: bool,
-    frame_builder: Callable[..., Frame],
+    ending: WarmingEnding,
+    mode: FrameMode,
 ) -> None:
     """
     Warm a storage key in one frame and read it again in the last.
@@ -492,35 +748,32 @@ def test_storage_key_warmth_carry_to_next_frame(
     before the batch.
     """
     sender = pre.fund_eoa()
-    subject_code = Op.POP(Op.SLOAD(SUBJECT_KEY))
-    subject = pre.deploy_contract(code=subject_code)
-    address_warmer = Op.POP(Op.BALANCE(subject))
-    cold_key_read = Op.POP(Op.SLOAD(SUBJECT_KEY, key_warm=False))
+    probe = StorageProbe(pre, warm=ending.stays_warm)
+
+    address_warmer = Op.POP(Op.BALANCE(probe.address))
+    address_warming = Frame.default(
+        target=pre.deploy_contract(code=address_warmer), code=address_warmer
+    )
+
+    cold_key_read = Op.POP(Op.SLOAD(probe.key, key_warm=False))
     # Warming the key through a call keeps the warming frame's ending
-    # apart from the subject, which the last frame enters to read it.
-    call_subject = Op.CALL(
+    # apart from the probe, which the last frame enters to read it.
+    call_probe = Op.CALL(
         gas=Op.GAS,
-        address=subject,
+        address=probe.address,
         address_warm=True,
         inner_call_cost=cold_key_read.gas_cost(fork),
     )
-    warming = warming_frames(pre, Op.POP(call_subject), ending, frame_builder)
+
+    warming = WarmingFrames(pre, Op.POP(call_probe), ending, mode=mode)
 
     tx = Transaction(
         sender=sender,
         frames=[
             Frame.verify(),
-            Frame.default(
-                target=pre.deploy_contract(code=address_warmer),
-                code=address_warmer,
-            ),
+            address_warming,
             *warming.frames,
-            # The receipt pins the frame's gas, which prices the key.
-            Frame.default(
-                target=subject,
-                code=Op.POP(Op.SLOAD(SUBJECT_KEY, key_warm=carries)),
-                warm=True,
-            ),
+            probe.measure_frame(),
         ],
     ).resolve_frames(fork)
 
@@ -535,101 +788,100 @@ def test_storage_key_warmth_carry_to_next_frame(
 @pytest.mark.parametrize(
     "ending",
     [
-        pytest.param("unrolled", id="unrolled"),
-        pytest.param("unrolled_mid_batch", id="unrolled_mid_batch"),
+        pytest.param(WarmingEnding.UNROLLED, id="unrolled"),
+        pytest.param(
+            WarmingEnding.UNROLLED_MID_BATCH, id="unrolled_mid_batch"
+        ),
+        pytest.param(WarmingEnding.UNROLLED_BY_HALT, id="unrolled_by_halt"),
     ],
 )
 @pytest.mark.parametrize(
-    "earlier",
+    "earlier_in_batch",
     [
-        pytest.param("frame", id="earlier_frame"),
-        pytest.param("batch", id="earlier_batch"),
+        pytest.param(False, id="earlier_frame"),
+        pytest.param(True, id="earlier_batch"),
     ],
 )
-@pytest.mark.parametrize("subject", ["address", "storage_key"])
+@pytest.mark.parametrize(
+    "probe_type",
+    [
+        pytest.param(BalanceProbe, id="address"),
+        pytest.param(StorageProbe, id="storage_key"),
+    ],
+)
 def test_unrolled_batch_keeps_earlier_warmth(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    ending: str,
-    earlier: str,
-    subject: str,
+    ending: WarmingEnding,
+    earlier_in_batch: bool,
+    probe_type: type[BalanceProbe | StorageProbe],
 ) -> None:
     """
     Warm an address or a storage key in a frame, or in an atomic batch
-    that succeeds, before an atomic batch that unrolls, and find it warm
-    after: the unroll restores the warmth from just before its own batch.
+    that succeeds, enter it again in an atomic batch that unrolls, and
+    find it warm after: the unroll restores the warmth from just before
+    its own batch.
     """
     sender = pre.fund_eoa()
-    post: dict[Address, Account] = {sender: Account(nonce=1)}
-    reader_code: Bytecode
-    last: Frame
-    if subject == "address":
-        measured = pre.fund_eoa(amount=1)
-        reader_code = Op.POP(Op.BALANCE(measured))
-        probe = BalanceProbe(pre, measured, fork, warm=True)
-        last = probe.measure_frame()
-        post[probe.address] = probe.post_account
-    elif subject == "storage_key":
-        reader_code = Op.POP(Op.SLOAD(SUBJECT_KEY, key_warm=False))
-    else:
-        raise ValueError(f"unknown subject: {subject}")
-    reader = pre.deploy_contract(code=reader_code)
-    if subject == "storage_key":
-        # The receipt pins the frame's gas, which prices the key.
-        last = Frame.default(
-            target=reader,
-            code=Op.POP(Op.SLOAD(SUBJECT_KEY, key_warm=True)),
-            warm=True,
-        )
 
-    read = Frame.default(target=reader, code=reader_code)
-    if earlier == "frame":
-        warming = [read]
-    elif earlier == "batch":
+    probe = probe_type.deploy(pre, fork, warm=True)
+
+    committed = [probe.warming_frame()]
+
+    if earlier_in_batch:
         closing = pre.deploy_contract(code=Op.STOP)
-        warming = [
-            Frame.default(
-                target=reader, code=reader_code, flags=Spec.ATOMIC_BATCH_FLAG
-            ),
-            Frame.default(target=closing, code=Op.STOP),
-        ]
-    else:
-        raise ValueError(f"unknown earlier: {earlier}")
-    unrolled = warming_frames(pre, Bytecode(), ending, Frame.default)
+        committed = Frame.batch(
+            *committed, Frame.default(target=closing, code=Op.STOP)
+        )
+    unrolled_batch = WarmingFrames(pre, Bytecode(), ending)
+    # The unrolled batch opens with a frame entering the subject again.
+    reentry = probe.reentry_frame().model_copy(
+        update={
+            "flags": Spec.ATOMIC_BATCH_FLAG,
+            "outcome": FrameOutcome.UNROLLED,
+        }
+    )
 
     tx = Transaction(
         sender=sender,
-        frames=[Frame.verify(), *warming, *unrolled.frames, last],
+        frames=[
+            Frame.verify(),
+            *committed,
+            reentry,
+            *unrolled_batch.frames,
+            probe.measure_frame(),
+        ],
     ).resolve_frames(fork)
 
-    state_test(pre=pre, tx=tx, post=post)
+    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1), **probe.post})
 
 
 @pytest.mark.parametrize(
-    "failure",
+    "batch_position",
     [
-        "revert",
-        "delegated_revert",
-        "halt",
-        "delegated_halt",
-        "entry_halt",
-        "delegate_access_short",
-        "balance_short",
-        "revival_state_gas_short",
+        pytest.param(None, id="alone"),
+        pytest.param("closing", id="closes_batch"),
+        pytest.param("inner", id="inside_batch"),
     ],
 )
+@pytest.mark.parametrize("failure", FrameFailure)
 def test_earlier_warmth_survives_failed_frame(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    failure: str,
+    failure: FrameFailure,
+    batch_position: str | None,
 ) -> None:
     """
     Warm a target, a storage key of it and another address in one frame,
     fail the next frame at each point a frame can fail, entering what the
     first frame warmed, and find all three warm in the frame after: a
     failed frame discards only the warmth it added.
+
+    In an atomic batch, the failure unrolls batch frames that entered the
+    three again and warmed a new address: the three stay warm and the
+    new address turns cold again.
     """
     sender = pre.fund_eoa()
     # Nonexistent, so the revival failure can send it value.
@@ -641,23 +893,14 @@ def test_earlier_warmth_survives_failed_frame(
 
     def reads(*, warm: bool) -> Bytecode:
         return Op.POP(Op.BALANCE(address=subject, address_warm=warm)) + Op.POP(
-            Op.SLOAD(SUBJECT_KEY, key_warm=warm)
+            Op.SLOAD(1, key_warm=warm)
         )
 
     # After the reads, stop on empty call data and fail otherwise.
-    tail: Bytecode = Op.STOP
-    if failure in ("revert", "delegated_revert"):
-        tail = Op.REVERT(0, 0)
-    elif failure in ("halt", "delegated_halt"):
-        tail = Op.INVALID
     jump_from = len(reads(warm=False) + Op.JUMPI(0xFF, Op.CALLDATASIZE))
     branch = Op.JUMPI(jump_from + 1, Op.CALLDATASIZE)
-    code = reads(warm=False) + branch + Op.STOP + Op.JUMPDEST + tail
-    delegated = failure in (
-        "delegated_revert",
-        "delegated_halt",
-        "delegate_access_short",
-    )
+    code = reads(warm=False) + branch + Op.STOP + Op.JUMPDEST + failure.tail
+    delegated = failure.delegated
     contract = pre.deploy_contract(code=code)
     target = pre.fund_eoa(delegation=contract) if delegated else contract
 
@@ -672,136 +915,86 @@ def test_earlier_warmth_survives_failed_frame(
             **facts,
         )
 
-    failing: Frame
-    if failure in ("revert", "delegated_revert"):
-        failing = Frame.default(
-            target=target,
-            delegated=delegated,
-            delegation_warm=delegated,
-            data=b"\x01",
-            warm=True,
-            outcome=FrameOutcome.REVERT,
-            pin_gas=False,
-        )
-    elif failure in ("halt", "delegated_halt"):
-        failing = Frame.default(
-            target=target,
-            delegated=delegated,
-            delegation_warm=delegated,
-            data=b"\x01",
-            warm=True,
-            outcome=FrameOutcome.HALT,
-        )
-    elif failure in ("entry_halt", "delegate_access_short"):
-        # The last entry charge, the target's or the delegate's, fails.
-        failing = Frame.default(
-            target=target,
-            delegated=delegated,
-            warm=True,
-            delegation_warm=delegated,
-            gas_limit_delta=-1,
-            outcome=FrameOutcome.HALT,
-        )
-    elif failure == "balance_short":
-        failing = Frame.sender(
-            target=target,
-            delegated=delegated,
-            value=2**200,
-            warm=True,
-            outcome=FrameOutcome.REVERT,
-        )
-    elif failure == "revival_state_gas_short":
-        failing = Frame.sender(
-            target=subject,
-            value=1,
-            warm=True,
-            state_gas_limit=fork.gas_costs().NEW_ACCOUNT - 1,
-            state_gas_used=0,
-            outcome=FrameOutcome.HALT,
-        )
-    else:
-        raise ValueError(f"unknown failure: {failure}")
+    failing = failure.frame(
+        fork,
+        target=subject if failure.targets_new_account else target,
+        warm=True,
+    )
+
+    batch = [failing]
+    after: list[Frame] = []
+    if batch_position is not None:
+        # The batch enters the three again and warms a new address,
+        # which the unroll turns cold again.
+        new = BalanceProbe.deploy(pre, fork, warm=False)
+        batch = [stopping(warm=True), new.warming_frame(), failing]
+        if batch_position == "inner":
+            closing = pre.deploy_contract(code=Op.STOP)
+            batch.append(Frame.default(target=closing, code=Op.STOP))
+        elif batch_position != "closing":
+            raise ValueError(f"unknown batch position: {batch_position}")
+        batch = Frame.batch(*batch)
+        after = [new.measure_frame()]
+        post.update(new.post)
 
     tx = Transaction(
         sender=sender,
         frames=[
             Frame.verify(),
             stopping(warm=False),
-            failing,
+            *batch,
             # The receipt pins the frame's gas, which prices all three.
             stopping(warm=True),
+            *after,
         ],
     ).resolve_frames(fork)
 
     state_test(pre=pre, tx=tx, post=post)
 
 
-@pytest.mark.parametrize("subject", ["address", "storage_key"])
+@pytest.mark.parametrize(
+    "probe_type",
+    [
+        pytest.param(BalanceProbe, id="address"),
+        pytest.param(StorageProbe, id="storage_key"),
+    ],
+)
 def test_warmth_carries_within_batch(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    subject: str,
+    probe_type: type[BalanceProbe | StorageProbe],
 ) -> None:
     """
     Warm an address or a storage key in the opening frame of an atomic
     batch, and find it warm in the frame closing the batch.
     """
     sender = pre.fund_eoa()
-    post: dict[Address, Account] = {sender: Account(nonce=1)}
-    batched = {"flags": Spec.ATOMIC_BATCH_FLAG}
-    frames: list[Frame]
-    if subject == "address":
-        measured = pre.fund_eoa(amount=1)
-        code = Op.POP(Op.BALANCE(measured))
-        probe = BalanceProbe(pre, measured, fork, warm=True)
-        frames = [
-            Frame.default(
-                target=pre.deploy_contract(code=code), code=code, **batched
-            ),
-            probe.measure_frame(),
-        ]
-        post[probe.address] = probe.post_account
-    elif subject == "storage_key":
-        reader = pre.deploy_contract(code=Op.POP(Op.SLOAD(SUBJECT_KEY)))
-        frames = [
-            Frame.default(
-                target=reader,
-                code=Op.POP(Op.SLOAD(SUBJECT_KEY, key_warm=False)),
-                **batched,
-            ),
-            # The receipt pins the frame's gas, which prices the key.
-            Frame.default(
-                target=reader,
-                code=Op.POP(Op.SLOAD(SUBJECT_KEY, key_warm=True)),
-                warm=True,
-            ),
-        ]
-    else:
-        raise ValueError(f"unknown subject: {subject}")
+    probe = probe_type.deploy(pre, fork, warm=True)
 
     tx = Transaction(
-        sender=sender, frames=[Frame.verify(), *frames]
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            *Frame.batch(probe.warming_frame(), probe.measure_frame()),
+        ],
     ).resolve_frames(fork)
 
-    state_test(pre=pre, tx=tx, post=post)
+    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1), **probe.post})
 
 
 @pytest.mark.parametrize(
-    "subject",
+    "probe_type",
     [
-        "read_address",
-        "read_storage_key",
-        "plain_target",
-        "delegated_target",
-        "delegate",
+        pytest.param(BalanceProbe, id="address"),
+        pytest.param(StorageProbe, id="storage_key"),
     ],
 )
 def test_verify_frame_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    subject: str,
+    probe_type: type[BalanceProbe | StorageProbe],
 ) -> None:
     """
     Warm an address or a storage key in a `VERIFY` frame that runs code,
@@ -809,71 +1002,72 @@ def test_verify_frame_warmth_carry_to_next_frame(
     invalidates the transaction, so warmth here can only carry.
     """
     sender = pre.fund_eoa()
-    post: dict[Address, Account] = {sender: Account(nonce=1)}
-
-    def checking_frame(**facts: Any) -> Frame:
-        # A `VERIFY` frame that approves nothing, after the first approved.
-        return Frame.verify(flags=FrameFlag(0), **facts)
-
-    frames: list[Frame]
-    if subject == "read_storage_key":
-        reader = pre.deploy_contract(code=Op.POP(Op.SLOAD(SUBJECT_KEY)))
-        frames = [
-            checking_frame(
-                target=reader,
-                code=Op.POP(Op.SLOAD(SUBJECT_KEY, key_warm=False)),
-            ),
-            # The receipt pins the frame's gas, which prices the key.
-            Frame.default(
-                target=reader,
-                code=Op.POP(Op.SLOAD(SUBJECT_KEY, key_warm=True)),
-                warm=True,
-            ),
-        ]
-    else:
-        measured: Address
-        if subject == "read_address":
-            measured = pre.fund_eoa(amount=1)
-            warming = warming_frames(
-                pre, Op.POP(Op.BALANCE(measured)), "success", checking_frame
-            )
-        elif subject in ("plain_target", "delegated_target", "delegate"):
-            warming = warming_frames(
-                pre,
-                Bytecode(),
-                "success",
-                checking_frame,
-                delegated=subject != "plain_target",
-            )
-            measured = (
-                warming.code_address
-                if subject == "delegate"
-                else warming.target
-            )
-        else:
-            raise ValueError(f"unknown subject: {subject}")
-        probe = BalanceProbe(pre, measured, fork, warm=True)
-        frames = [*warming.frames, probe.measure_frame()]
-        post[probe.address] = probe.post_account
+    probe = probe_type.deploy(pre, fork, warm=True)
 
     tx = Transaction(
-        sender=sender, frames=[Frame.verify(), *frames]
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            # A `VERIFY` frame that approves nothing, after the first.
+            probe.warming_frame(FrameMode.VERIFY),
+            probe.measure_frame(),
+        ],
     ).resolve_frames(fork)
 
-    state_test(pre=pre, tx=tx, post=post)
+    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1), **probe.post})
+
+
+@pytest.mark.parametrize("subject", EntrySubject)
+def test_verify_frame_entry_warmth_carry_to_next_frame(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    subject: EntrySubject,
+) -> None:
+    """
+    Enter a target in a `VERIFY` frame, and find the target, or its
+    delegate, warm in the next frame.
+    """
+    sender = pre.fund_eoa()
+    warming = WarmingFrames(
+        pre,
+        Bytecode(),
+        WarmingEnding.SUCCESS,
+        mode=FrameMode.VERIFY,
+        delegated=subject.delegated,
+    )
+    measured = (
+        warming.code_address
+        if subject is EntrySubject.DELEGATE
+        else warming.target
+    )
+    probe = BalanceProbe(pre, measured, fork, warm=True)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[Frame.verify(), *warming.frames, probe.measure_frame()],
+    ).resolve_frames(fork)
+
+    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1), **probe.post})
 
 
 @pytest.mark.parametrize(
     "delegated",
     [pytest.param(False, id="plain"), pytest.param(True, id="delegated")],
 )
-@FRAME_MODES
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(FrameMode.DEFAULT, id="default_mode"),
+        pytest.param(FrameMode.SENDER, id="sender_mode"),
+    ],
+)
 def test_entry_halt_discards_target_warmth(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     delegated: bool,
-    frame_builder: Callable[..., Frame],
+    mode: FrameMode,
 ) -> None:
     """
     Leave a frame's target, and its delegate, cold for the next frame
@@ -890,7 +1084,8 @@ def test_entry_halt_discards_target_warmth(
         sender=sender,
         frames=[
             Frame.verify(),
-            frame_builder(
+            Frame(
+                mode=mode,
                 target=target,
                 delegated=delegated,
                 gas_limit_delta=-1,
@@ -924,20 +1119,18 @@ def test_skipped_frame_leaves_target_cold(
     target = pre.deploy_contract(code=Op.STOP)
     reverter_code = Op.REVERT(0, 0)
 
-    skipped = [
-        Frame.default(
-            target=target,
-            code=Op.STOP,
-            flags=FrameFlag(0) if closes_batch else Spec.ATOMIC_BATCH_FLAG,
-            outcome=FrameOutcome.SKIPPED,
-        )
-    ]
+    reverter = Frame.default(
+        target=pre.deploy_contract(code=reverter_code),
+        code=reverter_code,
+        outcome=FrameOutcome.REVERT,
+    )
+
+    skipped = [Frame.default(target=target, code=Op.STOP)]
+
     if not closes_batch:
         skipped.append(
             Frame.default(
-                target=pre.deploy_contract(code=Op.STOP),
-                code=Op.STOP,
-                outcome=FrameOutcome.SKIPPED,
+                target=pre.deploy_contract(code=Op.STOP), code=Op.STOP
             )
         )
 
@@ -945,13 +1138,7 @@ def test_skipped_frame_leaves_target_cold(
         sender=sender,
         frames=[
             Frame.verify(),
-            Frame.default(
-                target=pre.deploy_contract(code=reverter_code),
-                code=reverter_code,
-                flags=Spec.ATOMIC_BATCH_FLAG,
-                outcome=FrameOutcome.REVERT,
-            ),
-            *skipped,
+            *Frame.batch(reverter, *skipped),
             Frame.default(target=target, code=Op.STOP),
         ],
     ).resolve_frames(fork)
@@ -961,16 +1148,13 @@ def test_skipped_frame_leaves_target_cold(
 
 @pytest.mark.parametrize(
     "failure",
-    [
-        pytest.param("balance_short", id="balance_short"),
-        pytest.param("revival_state_gas_short", id="revival_state_gas_short"),
-    ],
+    [FrameFailure.BALANCE_SHORT, FrameFailure.REVIVAL_STATE_GAS_SHORT],
 )
 def test_value_failure_discards_target_warmth(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    failure: str,
+    failure: FrameFailure,
 ) -> None:
     """
     Discard the target warmth a `SENDER` frame charged at entry when the
@@ -980,29 +1164,20 @@ def test_value_failure_discards_target_warmth(
     sender = pre.fund_eoa()
     post: dict[Address, Account | None] = {sender: Account(nonce=1)}
     target: Address
-    if failure == "balance_short":
-        target = pre.fund_eoa(amount=1)
-        # Far more than the sender holds, which only the value check
-        # reads.
-        failing = Frame.sender(
-            target=target, value=2**200, outcome=FrameOutcome.REVERT
-        )
-    elif failure == "revival_state_gas_short":
+    if failure.targets_new_account:
         target = pre.nonexistent_account()
-        failing = Frame.sender(
-            target=target,
-            value=1,
-            state_gas_limit=fork.gas_costs().NEW_ACCOUNT - 1,
-            state_gas_used=0,
-            outcome=FrameOutcome.HALT,
-        )
         post[target] = Account.NONEXISTENT
     else:
-        raise ValueError(f"unknown failure: {failure}")
+        target = pre.fund_eoa(amount=1)
+    failing = failure.frame(fork, target=target, warm=False)
 
     tx = Transaction(
         sender=sender,
-        frames=[Frame.verify(), failing, Frame.default(target=target)],
+        frames=[
+            Frame.verify(),
+            failing,
+            Frame.default(target=target),
+        ],
     ).resolve_frames(fork)
 
     state_test(pre=pre, tx=tx, post=post)
@@ -1396,6 +1571,59 @@ def test_warmth_from_failed_verifier_call(
 
 
 @pytest.mark.with_all_protocol_verifiers
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(FrameMode.DEFAULT, id="default_mode"),
+        pytest.param(FrameMode.SENDER, id="sender_mode"),
+    ],
+)
+@pytest.mark.parametrize(
+    "delegated", [False, True], ids=["target", "delegate"]
+)
+def test_protocol_verifier_entry_warmth(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    mode: FrameMode,
+    delegated: bool,
+) -> None:
+    """
+    Enter a protocol verifier in a frame, as its target or as its
+    target's delegate, and measure a `BALANCE` of it in the next.
+
+    A frame targeting the verifier halts and discards its entry access,
+    so the verifier stays cold. Following a delegation to it runs no
+    code, so that frame succeeds and the verifier carries warm.
+    """
+    sender = pre.fund_eoa()
+    if delegated:
+        entering = Frame(
+            mode=mode,
+            flags=FrameFlag(0),
+            target=pre.fund_eoa(delegation=protocol_verifier),
+            delegated=True,
+        )
+    else:
+        entering = Frame(
+            mode=mode,
+            flags=FrameFlag(0),
+            target=protocol_verifier,
+            gas_limit=TOUCH_FRAME_GAS,
+            outcome=FrameOutcome.HALT,
+        )
+    probe = BalanceProbe(pre, protocol_verifier, fork, warm=delegated)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[Frame.verify(), entering, probe.measure_frame()],
+    ).resolve_frames(fork)
+
+    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1), **probe.post})
+
+
+@pytest.mark.with_all_protocol_verifiers
 def test_protocol_verifier_as_coinbase_is_warm(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -1451,3 +1679,75 @@ def test_protocol_verifier_in_access_list_is_warm(
     )
 
     state_test(pre=pre, tx=tx, post={probe.address: probe.post_account})
+
+
+@pytest.mark.parametrize(
+    "first_is_frame,second_is_frame",
+    [
+        pytest.param(True, True, id="frame_then_frame"),
+        pytest.param(True, False, id="frame_then_legacy"),
+        pytest.param(False, True, id="legacy_then_frame"),
+    ],
+)
+@pytest.mark.parametrize("subject", ["address", "storage_key"])
+def test_warmth_stays_in_its_transaction(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    first_is_frame: bool,
+    second_is_frame: bool,
+    subject: str,
+) -> None:
+    """
+    Measure a `BALANCE` of one address, or an `SLOAD` of one storage key,
+    in each of two transactions of a block, at least one of them a frame
+    transaction: both are cold, since warmth never outlives its
+    transaction.
+    """
+    targets: list[Address]
+    measuring: list[Frame]
+    post: dict[Address, Account]
+    if subject == "address":
+        measured = pre.fund_eoa(amount=1)
+        probes = [BalanceProbe(pre, measured, fork) for _ in range(2)]
+        targets = [probe.address for probe in probes]
+        measuring = [probe.measure_frame() for probe in probes]
+        post = {probe.address: probe.post_account for probe in probes}
+    elif subject == "storage_key":
+        # A key belongs to one contract, so both transactions call the
+        # same reader, and its slot keeps the second measurement.
+        access_gas = Op.SLOAD(key_warm=False).gas_cost(fork)
+        read = Op.SLOAD(1, key_warm=False)
+        code = CodeGasMeasure(
+            code=read,
+            overhead_cost=read.gas_cost(fork) - access_gas,
+            extra_stack_items=1,
+        )
+        reader = pre.deploy_contract(code=code)
+        targets = [reader, reader]
+        # The first write fills a fresh slot, which the code prices. The
+        # second rewrites it, so its frame's gas goes unpinned and the
+        # slot carries the check.
+        measuring = [
+            Frame.default(target=reader, code=code),
+            Frame.default(target=reader, pin_gas=False),
+        ]
+        post = {reader: Account(storage={0: access_gas})}
+    else:
+        raise ValueError(f"unknown subject: {subject}")
+
+    txs = []
+    for index, is_frame in enumerate((first_is_frame, second_is_frame)):
+        sender = pre.fund_eoa()
+        if is_frame:
+            # Only the block's first receipt can pin its cumulative gas.
+            txs.append(
+                Transaction(
+                    sender=sender,
+                    frames=[Frame.verify(), measuring[index]],
+                ).resolve_frames(fork, pin_total_gas=index == 0)
+            )
+        else:
+            txs.append(Transaction(sender=sender, to=targets[index]))
+
+    blockchain_test(pre=pre, blocks=[Block(txs=txs)], post=post)

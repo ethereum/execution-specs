@@ -562,6 +562,39 @@ class Frame(FrameGeneric[HexNumber]):
             overrides["signed_by"] = signer
         return cls(**overrides)
 
+    @classmethod
+    def batch(cls, *frames: Self) -> List[Self]:
+        """
+        Return `frames` as one atomic batch: flag every frame but the last,
+        and, if a frame reverts or halts, unroll the frames before it and
+        skip the frames after it.
+        """
+        assert len(frames) >= 2, "an atomic batch needs two frames or more"
+        assert not frames[-1].flags & FrameFlag.ATOMIC_BATCH, (
+            "the last frame of an atomic batch carries no batch flag"
+        )
+        assert all(
+            frame.outcome not in (FrameOutcome.UNROLLED, FrameOutcome.SKIPPED)
+            for frame in frames
+        ), "Frame.batch sets the unrolled and skipped outcomes itself"
+        failed = len(frames)
+        for index, frame in enumerate(frames):
+            if frame.outcome in (FrameOutcome.REVERT, FrameOutcome.HALT):
+                failed = index
+                break
+        batch = []
+        for index, frame in enumerate(frames):
+            assert frame.mode != FrameMode.VERIFY, "no VERIFY frame batches"
+            update: dict[str, Any] = {}
+            if index < len(frames) - 1:
+                update["flags"] = frame.flags | FrameFlag.ATOMIC_BATCH
+            if index < failed < len(frames):
+                update["outcome"] = FrameOutcome.UNROLLED
+            elif index > failed:
+                update["outcome"] = FrameOutcome.SKIPPED
+            batch.append(frame.model_copy(update=update))
+        return batch
+
     @property
     def proof_claim(self) -> Bytes:
         """Return a proof frame's claim, `key || msg`."""

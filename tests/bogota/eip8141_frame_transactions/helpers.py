@@ -91,6 +91,16 @@ def blob_versioned_hashes(count: int) -> List[Hash]:
     return add_kzg_version(list(range(1, count + 1)), 1)
 
 
+def identity_gas(fork: Fork, data: bytes) -> int:
+    """Return the gas `IDENTITY` charges for `data`."""
+    gas_costs = fork.gas_costs()
+    words = (len(data) + 31) // 32
+    return (
+        gas_costs.PRECOMPILE_IDENTITY_BASE
+        + gas_costs.PRECOMPILE_IDENTITY_PER_WORD * words
+    )
+
+
 def expiry_verifier_gas(fork: Fork) -> int:
     """
     Return the execution gas the verifier draws accepting its expiry.

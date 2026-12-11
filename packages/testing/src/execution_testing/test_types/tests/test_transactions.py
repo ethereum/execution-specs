@@ -40,6 +40,7 @@ from ..account_types import EOA, LeanSphincsKey, P256Signer
 from ..receipt_types import FrameReceipt, TransactionReceipt
 from ..transaction_types import (
     Frame,
+    FrameFlag,
     FrameMode,
     FrameOutcome,
     FrameSettlement,
@@ -580,6 +581,87 @@ def test_frame_tx_reused_frames_match_fresh_frames(
         sender=second_sender, frames=build_frames()
     ).resolve_frames(Bogota)
     assert reused.expected_receipt == fresh.expected_receipt
+
+
+@pytest.mark.parametrize(
+    "failing,expected",
+    [
+        pytest.param(
+            None,
+            [FrameOutcome.SUCCESS] * 3,
+            id="success",
+        ),
+        pytest.param(
+            (0, FrameOutcome.REVERT),
+            [FrameOutcome.REVERT, FrameOutcome.SKIPPED, FrameOutcome.SKIPPED],
+            id="first_reverts",
+        ),
+        pytest.param(
+            (1, FrameOutcome.HALT),
+            [FrameOutcome.UNROLLED, FrameOutcome.HALT, FrameOutcome.SKIPPED],
+            id="inner_halts",
+        ),
+        pytest.param(
+            (2, FrameOutcome.REVERT),
+            [
+                FrameOutcome.UNROLLED,
+                FrameOutcome.UNROLLED,
+                FrameOutcome.REVERT,
+            ],
+            id="closing_reverts",
+        ),
+    ],
+)
+def test_frame_batch(
+    failing: Tuple[int, FrameOutcome] | None,
+    expected: List[FrameOutcome],
+) -> None:
+    """
+    Flag every frame of a batch but the last, unroll the frames before
+    the first failing frame and skip those after it.
+    """
+    frames = [
+        Frame.default(),
+        Frame.sender(),
+        Frame.default(),
+    ]
+    if failing is not None:
+        index, outcome = failing
+        frames[index] = frames[index].model_copy(update={"outcome": outcome})
+
+    batch = Frame.batch(*frames)
+
+    assert [frame.flags for frame in batch] == [
+        FrameFlag.ATOMIC_BATCH,
+        FrameFlag.ATOMIC_BATCH,
+        0,
+    ]
+    assert [frame.outcome for frame in batch] == expected
+
+
+@pytest.mark.parametrize(
+    "frames",
+    [
+        pytest.param([Frame.default()], id="one_frame"),
+        pytest.param(
+            [Frame.default(), Frame.default(flags=FrameFlag.ATOMIC_BATCH)],
+            id="flagged_last_frame",
+        ),
+        pytest.param(
+            [Frame.default(outcome=FrameOutcome.UNROLLED), Frame.default()],
+            id="preset_unrolled",
+        ),
+        pytest.param(
+            [Frame.default(), Frame.default(outcome=FrameOutcome.SKIPPED)],
+            id="preset_skipped",
+        ),
+        pytest.param([Frame.default(), Frame.verify()], id="verify_frame"),
+    ],
+)
+def test_frame_batch_rejects(frames: List[Frame]) -> None:
+    """Refuse a batch the EIP's static validity or `Frame.batch` rules out."""
+    with pytest.raises(AssertionError):
+        Frame.batch(*frames)
 
 
 EXPECTATION_FIELDS = [
