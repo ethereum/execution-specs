@@ -155,6 +155,39 @@ def test_ecrecover_failure_at_infinity(
 
 @pytest.mark.repricing
 @pytest.mark.valid_from("EIP8151")
+def test_ecrecover_out_of_gas_after_recovery(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    Benchmark ECRECOVER given only its base cost: recovery succeeds, then
+    the code check runs out of gas.
+    """
+    signature = EcrecoverInput.signed(pre.fund_eoa(amount=0), DIGEST)
+    # The halted call returns 0, so the hash is stepped on its own.
+    attack_block = Op.POP(
+        Op.STATICCALL(
+            gas=fork.ecrecover_gas(recovered=False, address_warm=False),
+            address=EcrecoverSpec.ECRECOVER,
+            args_offset=Op.PUSH0,
+            args_size=EcrecoverInput.size(),
+            ret_offset=EcrecoverInput.size(),
+            ret_size=32,
+        )
+    ) + Op.MSTORE(Op.PUSH0, Op.ADD(Op.MLOAD(Op.PUSH0), 1))
+    benchmark_test(
+        target_opcode=Precompile.ECRECOVER,
+        code_generator=JumpLoopGenerator(
+            setup=Op.CALLDATACOPY(Op.PUSH0, Op.PUSH0, Op.CALLDATASIZE),
+            attack_block=attack_block,
+            tx_kwargs={"data": signature},
+        ),
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.valid_from("EIP8151")
 @pytest.mark.parametrize(
     "signer_kind",
     [
