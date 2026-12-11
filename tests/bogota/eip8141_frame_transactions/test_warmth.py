@@ -29,7 +29,9 @@ from execution_testing import (
     Address,
     Alloc,
     BalAccountExpectation,
+    Block,
     BlockAccessListExpectation,
+    BlockchainTestFiller,
     Bytecode,
     CodeGasMeasure,
     Environment,
@@ -44,12 +46,16 @@ from execution_testing import (
     Transaction,
 )
 
+from .helpers import identity_gas
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8141.version
 
 pytestmark = pytest.mark.valid_from("Bogota")
+
+IDENTITY = Address(0x04)
+"""A precompile, warm in every frame."""
 
 TOUCH_FRAME_GAS = 200_000
 """Gas limit of the frames that warm the subject address."""
@@ -445,72 +451,84 @@ def account_read(opcode: Op, subject: Address, *, warm: bool) -> Bytecode:
     return Op.POP(opcode(address=subject, address_warm=warm))
 
 
-def test_sender_is_warm(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    fork: Fork,
-) -> None:
-    """
-    Measure a `BALANCE` of the transaction sender from a `DEFAULT`
-    frame.
-
-    The sender seeds the warm journal of every frame transaction, so
-    the access is warm even though the frame involves the sender in no
-    other way.
-    """
-    sender = pre.fund_eoa()
-    probe = BalanceProbe(pre, sender, fork, warm=True)
-
-    tx = Transaction(
-        sender=sender,
-        frames=[
-            Frame.verify(),
-            probe.measure_frame(),
-        ],
-    ).resolve_frames(fork)
-
-    state_test(
-        pre=pre,
-        tx=tx,
-        post={
-            sender: Account(nonce=1),
-            probe.address: probe.post_account,
-        },
-    )
-
-
-def test_coinbase_is_warm(
+@pytest.mark.parametrize(
+    "position",
+    [
+        pytest.param("first", id="first_frame"),
+        pytest.param("after_success", id="after_success"),
+        pytest.param("after_failure", id="after_failure"),
+    ],
+)
+@pytest.mark.parametrize("access", ["read", "target", "delegate"])
+@pytest.mark.parametrize("seeded", ["sender", "coinbase", "precompile"])
+def test_seeded_address_is_warm(
     state_test: StateTestFiller,
     env: Environment,
     pre: Alloc,
     fork: Fork,
+    seeded: str,
+    access: str,
+    position: str,
 ) -> None:
     """
-    Measure a `BALANCE` of the coinbase from a `DEFAULT` frame.
-
-    The coinbase is warmed at the entry of every frame, so the access
-    is warm.
+    Read the sender, the coinbase or a precompile in a frame, enter it
+    as the frame's target, or follow a delegation to it: each is warm
+    from the start of the transaction, so before any frame succeeds,
+    and after a frame that touched it and failed.
     """
     sender = pre.fund_eoa()
-    probe = BalanceProbe(pre, env.fee_recipient, fork, warm=True)
+    subject: Address
+    run_gas = 0
+    if seeded == "sender":
+        subject = sender
+    elif seeded == "coinbase":
+        subject = env.fee_recipient
+    elif seeded == "precompile":
+        subject = IDENTITY
+        # Entered as the target, the precompile runs on empty call data.
+        run_gas = identity_gas(fork, b"")
+    else:
+        raise ValueError(f"unknown seeded address: {seeded}")
 
-    tx = Transaction(
-        sender=sender,
-        frames=[
-            Frame.verify(),
-            probe.measure_frame(),
-        ],
-    ).resolve_frames(fork)
+    post: dict[Address, Account] = {sender: Account(nonce=1)}
+    if access == "read":
+        probe = BalanceProbe(pre, subject, fork, warm=True)
+        entering = probe.measure_frame()
+        post.update(probe.post)
+    elif access == "target":
+        # The receipt pins the frame's gas, which prices the entry.
+        entering = Frame.default(
+            target=subject, warm=True, execution_gas=run_gas
+        )
+    elif access == "delegate":
+        entering = Frame.default(
+            target=pre.fund_eoa(delegation=subject),
+            delegated=True,
+            delegation_warm=True,
+        )
+    else:
+        raise ValueError(f"unknown access: {access}")
 
-    state_test(
-        env=env,
-        pre=pre,
-        tx=tx,
-        post={
-            sender: Account(nonce=1),
-            probe.address: probe.post_account,
-        },
-    )
+    if position == "first":
+        frames = [entering, Frame.verify()]
+    elif position == "after_success":
+        frames = [Frame.verify(), entering]
+    elif position == "after_failure":
+        touching = Op.POP(Op.BALANCE(subject, address_warm=True)) + Op.REVERT(
+            0, 0
+        )
+        failing = Frame.default(
+            target=pre.deploy_contract(code=touching),
+            code=touching,
+            outcome=FrameOutcome.REVERT,
+        )
+        frames = [failing, entering, Frame.verify()]
+    else:
+        raise ValueError(f"unknown position: {position}")
+
+    tx = Transaction(sender=sender, frames=frames).resolve_frames(fork)
+
+    state_test(env=env, pre=pre, tx=tx, post=post)
 
 
 @pytest.mark.parametrize(
@@ -1647,3 +1665,49 @@ def test_protocol_verifier_in_access_list_is_warm(
     )
 
     state_test(pre=pre, tx=tx, post={probe.address: probe.post_account})
+
+
+@pytest.mark.parametrize(
+    "first_is_frame,second_is_frame",
+    [
+        pytest.param(True, True, id="frame_then_frame"),
+        pytest.param(True, False, id="frame_then_legacy"),
+        pytest.param(False, True, id="legacy_then_frame"),
+    ],
+)
+def test_warmth_stays_in_its_transaction(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    first_is_frame: bool,
+    second_is_frame: bool,
+) -> None:
+    """
+    Measure a `BALANCE` of one address in each of two transactions of a
+    block, at least one of them a frame transaction: both are cold, since
+    warmth never outlives its transaction.
+    """
+    subject = pre.fund_eoa(amount=1)
+    probes = [BalanceProbe(pre, subject, fork) for _ in range(2)]
+
+    txs = []
+    for index, (probe, is_frame) in enumerate(
+        zip(probes, (first_is_frame, second_is_frame), strict=True)
+    ):
+        sender = pre.fund_eoa()
+        if is_frame:
+            # Only the block's first receipt can pin its cumulative gas.
+            txs.append(
+                Transaction(
+                    sender=sender,
+                    frames=[Frame.verify(), probe.measure_frame()],
+                ).resolve_frames(fork, pin_total_gas=index == 0)
+            )
+        else:
+            txs.append(Transaction(sender=sender, to=probe.address))
+
+    blockchain_test(
+        pre=pre,
+        blocks=[Block(txs=txs)],
+        post={probe.address: probe.post_account for probe in probes},
+    )
