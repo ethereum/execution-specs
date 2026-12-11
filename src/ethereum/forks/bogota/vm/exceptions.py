@@ -152,7 +152,8 @@ class InvalidInPureContext(ExceptionalHalt):
     """
     Raised when a proof frame's verifier, running in the pure context,
     executes an instruction the pure context does not admit, or calls an
-    account other than an active precompile.
+    account other than an active precompile, or a precompile that reads
+    state.
     """
 
     pass
