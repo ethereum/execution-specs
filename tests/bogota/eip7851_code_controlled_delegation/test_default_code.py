@@ -4,7 +4,7 @@ gives an account without code its first ECDSA-disabled delegation under
 [EIP-7851: Code-Controlled EOA Delegation](https://eips.ethereum.org/EIPS/eip-7851).
 """
 
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Tuple
 
 import pytest
 from execution_testing import (
@@ -12,9 +12,12 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
+    AuthorizationTuple,
     BalAccountExpectation,
     BalCodeChange,
+    Block,
     BlockAccessListExpectation,
+    BlockchainTestFiller,
     Bytecode,
     Conditional,
     DelegationDesignation,
@@ -27,6 +30,8 @@ from execution_testing import (
     StateTestFiller,
     Storage,
     Transaction,
+    TransactionException,
+    TransactionType,
     compute_create_address,
 )
 
@@ -178,6 +183,61 @@ def halts_on_the_indicator() -> Frame:
     halts the frame.
     """
     return next_frame(outcome=FrameOutcome.HALT, pin_gas=True)
+
+
+ENDINGS = ["reverts", "halts", "is_unrolled", "succeeds"]
+"""How the operation of `ending_frames` ends."""
+
+
+def ending_frames(
+    fork: Fork, delegate: Address, ending: str
+) -> Tuple[List[Frame], bool]:
+    """
+    Return the frames whose set-delegate operation for `delegate` ends as
+    `ending`, and whether its write stays. `delegate` reverts, so a batch
+    whose next frame runs it is unrolled.
+    """
+    alone = FrameFlag(0)
+    if ending == "reverts":
+        frames = [
+            set_delegate_frame(
+                fork,
+                set_delegate(Address(0)),
+                flags=alone,
+                outcome=FrameOutcome.REVERT,
+                execution_gas=0,
+                state_gas_limit=0,
+                state_gas_used=0,
+            )
+        ]
+    elif ending == "halts":
+        frames = [
+            set_delegate_frame(
+                fork,
+                set_delegate(delegate),
+                flags=alone,
+                gas_limit_delta=-1,
+                outcome=FrameOutcome.HALT,
+                state_gas_used=0,
+            )
+        ]
+    elif ending == "is_unrolled":
+        frames = [
+            set_delegate_frame(
+                fork,
+                set_delegate(delegate),
+                outcome=FrameOutcome.UNROLLED,
+                state_gas_used=0,
+            ),
+            next_frame(outcome=FrameOutcome.REVERT),
+        ]
+    elif ending == "succeeds":
+        frames = [
+            set_delegate_frame(fork, set_delegate(delegate), flags=alone)
+        ]
+    else:
+        raise ValueError(ending)
+    return frames, ending == "succeeds"
 
 
 @pytest.mark.parametrize(
@@ -955,3 +1015,328 @@ def test_block_access_list_holds_the_delegate_only_once_called(
         ),
         post={account: after},
     )
+
+
+@pytest.mark.with_all_typed_transactions(
+    selector=lambda tx_type: tx_type != TransactionType.FRAME
+)
+@pytest.mark.parametrize("block", ["same_block", "next_block"])
+@pytest.mark.parametrize(
+    "ending",
+    [
+        pytest.param(ending, marks=pytest.mark.exception_test)
+        if ending == "succeeds"
+        else ending
+        for ending in ENDINGS
+    ],
+)
+def test_a_failed_operation_leaves_the_key_sending(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    sender: EOA,
+    typed_transaction: Transaction,
+    ending: str,
+    block: str,
+) -> None:
+    """
+    Accept a transaction the account signs after its set-delegate
+    operation failed, in the same block or the next; reject it after the
+    operation succeeded.
+    """
+    delegate = pre.deploy_contract(code=Op.REVERT(0, 0))
+    frames, written = ending_frames(fork, delegate, ending)
+    # `typed_transaction` took the sender's first nonce when it was built.
+    disabling = Transaction(
+        sender=sender,
+        nonce=0,
+        frames=[Frame.proof(sender), Frame.verify(), *frames],
+    ).resolve_frames(fork, pin_total_gas=False)
+    stores_caller = pre.deploy_contract(code=Op.SSTORE(0, Op.CALLER))
+    signed = typed_transaction.copy(nonce=1, to=stores_caller)
+    if written:
+        signed.error = TransactionException.SENDER_NOT_EOA
+    if block == "same_block":
+        blocks = [Block(txs=[disabling, signed], exception=signed.error)]
+    elif block == "next_block":
+        blocks = [
+            Block(txs=[disabling]),
+            Block(txs=[signed], exception=signed.error),
+        ]
+    else:
+        raise ValueError(block)
+    if not written:
+        after = Account(code=b"", nonce=2)
+        stored = Account(storage={0: sender})
+    elif block == "same_block":
+        # The rejected block leaves the pre-state.
+        after = Account(code=b"", nonce=0)
+        stored = Account(storage={})
+    else:
+        after = delegated_to(delegate)
+        stored = Account(storage={})
+    blockchain_test(
+        pre=pre,
+        blocks=blocks,
+        post={sender: after, stores_caller: stored},
+    )
+
+
+@pytest.mark.parametrize("block", ["same_block", "next_block"])
+@pytest.mark.parametrize("ending", ENDINGS)
+def test_a_failed_operation_leaves_the_key_authorizing(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    recorder: Address,
+    ending: str,
+    block: str,
+) -> None:
+    """
+    Apply an EIP-7702 authorization the account signs after its
+    set-delegate operation failed, in the same block or the next; skip it
+    after the operation succeeded.
+    """
+    account = pre.fund_eoa()
+    delegate = pre.deploy_contract(code=Op.REVERT(0, 0))
+    frames, written = ending_frames(fork, delegate, ending)
+    disabling = transaction(account, fork, frames)
+    authorizing = Transaction(
+        sender=pre.fund_eoa(),
+        to=recorder,
+        authorization_list=[
+            AuthorizationTuple(
+                address=recorder, nonce=account.nonce, signer=account
+            )
+        ],
+    )
+    if block == "same_block":
+        blocks = [Block(txs=[disabling, authorizing])]
+    elif block == "next_block":
+        blocks = [Block(txs=[disabling]), Block(txs=[authorizing])]
+    else:
+        raise ValueError(block)
+    if written:
+        after = delegated_to(delegate)
+    else:
+        after = Account(
+            code=DelegationDesignation.ECDSA_ENABLED.designate(recorder),
+            storage={},
+            nonce=2,
+        )
+    blockchain_test(pre=pre, blocks=blocks, post={account: after})
+
+
+@pytest.mark.parametrize(
+    "budget",
+    [
+        "its_cost",
+        "one_gas_to_spare",
+        "one_execution_gas_less",
+        "the_account_but_not_the_indicator",
+        "one_gas_less_than_the_account",
+    ],
+)
+def test_halts_below_its_cost_for_an_account_that_does_not_exist_yet(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    recorder: Address,
+    budget: str,
+) -> None:
+    """
+    Succeed in a frame whose state budget holds exactly the new account
+    and the indicator, and halt with one unit less of either budget, also
+    once the account's creation is charged. After a halt the payment
+    approval creates the account, and charges its creation.
+    """
+    costs = fork.gas_costs()
+    account = pre.fund_eoa(amount=0)
+    payer = pre.fund_eoa()
+    both = costs.NEW_ACCOUNT + costs.AUTH_BASE
+    fields: Dict[str, Any] = {
+        "flags": FrameFlag(0),
+        "gas_limit_delta": 0,
+        "state_gas_limit": both,
+        "state_gas_used": both,
+    }
+    if budget == "its_cost":
+        halts = False
+    elif budget == "one_gas_to_spare":
+        fields["gas_limit_delta"] = 1
+        fields["state_gas_limit"] = both + 1
+        halts = False
+    elif budget == "one_execution_gas_less":
+        # The write's execution charge follows the account's state charge.
+        fields["gas_limit_delta"] = -1
+        halts = True
+    elif budget == "the_account_but_not_the_indicator":
+        # Execution gas to spare, which only a halt consumes.
+        del fields["gas_limit_delta"]
+        fields["state_gas_limit"] = both - 1
+        halts = True
+    elif budget == "one_gas_less_than_the_account":
+        fields["state_gas_limit"] = costs.NEW_ACCOUNT - 1
+        halts = True
+    else:
+        raise ValueError(budget)
+    if halts:
+        fields["outcome"] = FrameOutcome.HALT
+        fields["state_gas_used"] = 0
+        creation = costs.NEW_ACCOUNT
+        after = Account(code=b"", storage={}, nonce=1)
+    else:
+        creation = 0
+        after = delegated_to(recorder)
+    tx = Transaction(
+        sender=account,
+        frames=[
+            Frame.proof(account),
+            Frame.proof(payer),
+            Frame.verify(flags=FrameFlag.APPROVE_EXECUTION),
+            set_delegate_frame(fork, set_delegate(recorder), **fields),
+            # The same budget either way, so its charge shows which frame
+            # created the account.
+            Frame.verify(
+                flags=FrameFlag.APPROVE_PAYMENT,
+                target=payer,
+                state_gas_limit=costs.NEW_ACCOUNT,
+                state_gas_used=creation,
+            ),
+        ],
+    ).resolve_frames(fork, payer=payer, pin_total_gas=False)
+    state_test(pre=pre, tx=tx, post={account: after})
+
+
+@pytest.mark.parametrize("ending", ["revert", "halt"])
+def test_an_unrolled_operation_leaves_the_account_to_the_approval(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, ending: str
+) -> None:
+    """
+    Charge no creation to a set-delegate operation that created the
+    account in a batch that is then unrolled, and charge it to the
+    payment approval after the batch, which creates the account.
+    """
+    fails: Bytecode
+    if ending == "revert":
+        fails = Op.REVERT(0, 0)
+        outcome = FrameOutcome.REVERT
+    elif ending == "halt":
+        fails = Op.INVALID
+        outcome = FrameOutcome.HALT
+    else:
+        raise ValueError(ending)
+    costs = fork.gas_costs()
+    delegate = pre.deploy_contract(code=fails)
+    account = pre.fund_eoa(amount=0)
+    payer = pre.fund_eoa()
+    tx = Transaction(
+        sender=account,
+        frames=[
+            Frame.proof(account),
+            Frame.proof(payer),
+            Frame.verify(flags=FrameFlag.APPROVE_EXECUTION),
+            # "Executed frame receipts retain ... zero state gas used"
+            # once the batch is unrolled.
+            set_delegate_frame(
+                fork,
+                set_delegate(delegate),
+                state_gas_limit=costs.NEW_ACCOUNT + costs.AUTH_BASE,
+                outcome=FrameOutcome.UNROLLED,
+                state_gas_used=0,
+            ),
+            next_frame(outcome=outcome),
+            Frame.verify(
+                flags=FrameFlag.APPROVE_PAYMENT,
+                target=payer,
+                state_gas_limit=costs.NEW_ACCOUNT,
+                state_gas_used=costs.NEW_ACCOUNT,
+            ),
+        ],
+    ).resolve_frames(fork, payer=payer, pin_total_gas=False)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={account: Account(code=b"", storage={}, nonce=1)},
+    )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["halts_on_the_write", "halts_on_the_indicator", "is_unrolled"],
+)
+def test_a_failed_operation_charges_the_creation_again(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, failure: str
+) -> None:
+    """
+    Charge the account's creation again to a set-delegate operation that
+    follows one that charged it and then halted or was unrolled, since
+    the account still does not exist; the payment approval after it
+    charges none.
+    """
+    costs = fork.gas_costs()
+    both = costs.NEW_ACCOUNT + costs.AUTH_BASE
+    delegate = pre.deploy_contract(code=Op.REVERT(0, 0))
+    account = pre.fund_eoa(amount=0)
+    payer = pre.fund_eoa()
+    failed: List[Frame]
+    if failure == "halts_on_the_write":
+        failed = [
+            set_delegate_frame(
+                fork,
+                set_delegate(delegate),
+                flags=FrameFlag(0),
+                gas_limit_delta=-1,
+                state_gas_limit=both,
+                outcome=FrameOutcome.HALT,
+                state_gas_used=0,
+            )
+        ]
+    elif failure == "halts_on_the_indicator":
+        failed = [
+            set_delegate_frame(
+                fork,
+                set_delegate(delegate),
+                flags=FrameFlag(0),
+                state_gas_limit=both - 1,
+                outcome=FrameOutcome.HALT,
+                state_gas_used=0,
+            )
+        ]
+    elif failure == "is_unrolled":
+        # The next frame runs `delegate`, which reverts.
+        failed = [
+            set_delegate_frame(
+                fork,
+                set_delegate(delegate),
+                state_gas_limit=both,
+                outcome=FrameOutcome.UNROLLED,
+                state_gas_used=0,
+            ),
+            next_frame(outcome=FrameOutcome.REVERT),
+        ]
+    else:
+        raise ValueError(failure)
+    tx = Transaction(
+        sender=account,
+        frames=[
+            Frame.proof(account),
+            Frame.proof(payer),
+            Frame.verify(flags=FrameFlag.APPROVE_EXECUTION),
+            *failed,
+            set_delegate_frame(
+                fork,
+                set_delegate(delegate),
+                flags=FrameFlag(0),
+                state_gas_limit=both,
+                state_gas_used=both,
+            ),
+            Frame.verify(
+                flags=FrameFlag.APPROVE_PAYMENT,
+                target=payer,
+                state_gas_limit=costs.NEW_ACCOUNT,
+                state_gas_used=0,
+            ),
+        ],
+    ).resolve_frames(fork, payer=payer, pin_total_gas=False)
+    state_test(pre=pre, tx=tx, post={account: delegated_to(delegate)})
