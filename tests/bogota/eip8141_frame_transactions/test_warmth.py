@@ -335,6 +335,16 @@ class WarmingEnding(StrEnum):
         )
 
 
+ENDINGS = [
+    pytest.param(
+        ending,
+        id=f"{ending}_{'carries' if ending.stays_warm else 'discards'}",
+    )
+    for ending in WarmingEnding
+]
+"""Every ending, with an id saying whether the warmth carries."""
+
+
 class WarmingFrames:
     """
     Frames where one frame runs `code`, then end as `ending`.
@@ -582,7 +592,7 @@ def test_frame_target_entry_charge(
         pytest.param(FrameMode.SENDER, id="sender_mode"),
     ],
 )
-@pytest.mark.parametrize("ending", WarmingEnding)
+@pytest.mark.parametrize("ending", ENDINGS)
 def test_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -634,7 +644,7 @@ def test_warmth_carry_to_next_frame(
         pytest.param(FrameMode.SENDER, id="sender_mode"),
     ],
 )
-@pytest.mark.parametrize("ending", WarmingEnding)
+@pytest.mark.parametrize("ending", ENDINGS)
 @pytest.mark.parametrize("subject", EntrySubject)
 def test_entry_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
@@ -689,7 +699,7 @@ def test_entry_warmth_carry_to_next_frame(
         pytest.param(FrameMode.SENDER, id="sender_mode"),
     ],
 )
-@pytest.mark.parametrize("ending", WarmingEnding)
+@pytest.mark.parametrize("ending", ENDINGS)
 def test_storage_key_warmth_carry_to_next_frame(
     state_test: StateTestFiller,
     pre: Alloc,
