@@ -13,6 +13,7 @@ import pytest
 from execution_testing import (
     EOA,
     Account,
+    Address,
     Alloc,
     AuthorizationTuple,
     BalAccountExpectation,
@@ -30,9 +31,11 @@ from .helpers import (
     CONTRACT_CODE,
     INPUT_SIZE,
     OUTPUT_OFFSET,
+    REJECTED_INPUTS,
     SENTINEL,
     fund_signer,
     recover,
+    rejected_input,
     signed_input,
 )
 from .spec import Spec, ref_spec_8151
@@ -275,16 +278,18 @@ def test_rejected_code(
     )
 
 
-def test_invalid_v_reads_no_account(
+@pytest.mark.parametrize("rejection", REJECTED_INPUTS, ids=REJECTED_INPUTS)
+def test_rejected_input_reads_no_account(
     state_test: StateTestFiller,
     pre: Alloc,
+    rejection: str,
 ) -> None:
     """
-    Test that an invalid `v` on a real signer's signature fails before the
-    signer's account is read, so the signer stays out of the block access
-    list.
+    Test that an input failing a check on `v`, `r` or `s` fails before
+    any account is read, so every account that loosening the check could
+    recover stays out of the block access list.
     """
-    signer = pre.fund_eoa()
+    ecrecover_input, recoverable = rejected_input(pre, rejection)
 
     storage = Storage()
     caller = pre.deploy_contract(
@@ -296,52 +301,49 @@ def test_invalid_v_reads_no_account(
         ),
     )
 
-    # Swapping 27 and 28 would recover another address and read it, so only
-    # a `v` outside both values is an invalid signature.
-    tx = Transaction(
-        to=caller, data=signed_input(signer, v=29), sender=pre.fund_eoa()
-    )
+    tx = Transaction(to=caller, data=ecrecover_input, sender=pre.fund_eoa())
 
     state_test(
         pre=pre,
         post={caller: Account(storage=storage)},
         tx=tx,
         expected_block_access_list=BlockAccessListExpectation(
-            account_expectations={signer: None}
+            account_expectations=dict.fromkeys(recoverable)
         ),
     )
 
 
-def test_invalid_v_leaves_signer_cold(
+@pytest.mark.parametrize("rejection", REJECTED_INPUTS, ids=REJECTED_INPUTS)
+def test_rejected_input_leaves_signer_cold(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    rejection: str,
 ) -> None:
     """
-    Test that an invalid `v` on a real signer's signature leaves the signer
-    cold.
+    Test that an input failing a check on `v`, `r` or `s` leaves every
+    account that loosening the check could recover cold.
     """
-    signer = pre.fund_eoa()
+    ecrecover_input, recoverable = rejected_input(pre, rejection)
 
-    balance = Op.BALANCE(signer)
     cold_balance = Op.BALANCE.with_metadata(address_warm=False)
     storage = Storage()
-    caller = pre.deploy_contract(
-        Op.CALLDATACOPY(0, 0, INPUT_SIZE)
-        + Op.SSTORE(storage.store_next(1, "success"), recover())
-        + CodeGasMeasure(
+    code = Op.CALLDATACOPY(0, 0, INPUT_SIZE) + Op.SSTORE(
+        storage.store_next(1, "success"), recover()
+    )
+    for address in recoverable:
+        balance = Op.BALANCE(address)
+        code += CodeGasMeasure(
             code=balance,
             overhead_cost=balance.gas_cost(fork) - cold_balance.gas_cost(fork),
             extra_stack_items=1,
             sstore_key=storage.store_next(
-                cold_balance.gas_cost(fork), "balance_gas"
+                cold_balance.gas_cost(fork), f"balance_gas_{address}"
             ),
-        ),
-    )
+        )
+    caller = pre.deploy_contract(code)
 
-    tx = Transaction(
-        to=caller, data=signed_input(signer, v=29), sender=pre.fund_eoa()
-    )
+    tx = Transaction(to=caller, data=ecrecover_input, sender=pre.fund_eoa())
 
     state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
 
@@ -401,10 +403,10 @@ def test_returndatasize_after_rejection(
 
 
 @pytest.mark.parametrize(
-    "v,signer_read",
+    "v",
     [
-        pytest.param(None, True, id="valid"),
-        pytest.param(29, False, id="v-29"),
+        pytest.param(None, id="valid"),
+        pytest.param(29, id="v-29"),
     ],
 )
 def test_transaction_to_ecrecover(
@@ -412,18 +414,25 @@ def test_transaction_to_ecrecover(
     pre: Alloc,
     fork: Fork,
     v: int | None,
-    signer_read: bool,
 ) -> None:
     """
     Test that a transaction sent to ecrecover reads the recovered signer
     only when the signature is valid.
     """
-    signer = pre.fund_eoa()
+    signers: dict[Address, BalAccountExpectation | None]
+    if v is None:
+        signer = pre.fund_eoa()
+        ecrecover_input = signed_input(signer)
+        signers = {signer: BalAccountExpectation.empty()}
+    else:
+        # No account that a loosened check on `v` could recover is read.
+        ecrecover_input, recoverable = rejected_input(pre, f"v-{v}")
+        signers = dict.fromkeys(recoverable)
 
     # The gas used is not checked: with a 128-byte input, the calldata floor
     # exceeds the execution and the standard intrinsic cost together, so it
     # is the same whether the signer is read cold, warm or not at all.
-    data = bytes(signed_input(signer, v=v))
+    data = bytes(ecrecover_input)
     standard_cost = fork.transaction_intrinsic_cost_calculator()(
         calldata=data, return_cost_deducted_prior_execution=True
     )
@@ -445,7 +454,7 @@ def test_transaction_to_ecrecover(
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
                 Spec.ECRECOVER: BalAccountExpectation.empty(),
-                signer: BalAccountExpectation.empty() if signer_read else None,
+                **signers,
             }
         ),
     )
