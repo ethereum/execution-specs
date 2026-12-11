@@ -40,8 +40,8 @@ def head(number: int, **fields: Any) -> Dict[str, Any]:
             id="genesis_written_before_the_slot_number_fork",
         ),
         pytest.param(
-            head(0, slotNumber="0x0"),
-            1,
+            head(0, slotNumber="0x5"),
+            6,
             id="genesis_with_slot_number",
         ),
         pytest.param(
