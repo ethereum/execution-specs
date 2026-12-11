@@ -33,6 +33,7 @@ from execution_testing import (
     FrameOutcome,
     GasFee,
     Hash,
+    LeanSphincsKey,
     Op,
     Opcode,
     StateTestFiller,
@@ -48,6 +49,7 @@ from tests.osaka.eip7951_p256verify_precompiles.spec import Spec as Spec7951
 from .helpers import APPROVE_ALL
 from .proof_helpers import (
     DIGEST,
+    LEANSPHINCS_KEY,
     LEANSPHINCS_PUBLIC_KEY,
     LEANSPHINCS_SIGNATURE,
     P256_QY,
@@ -159,9 +161,9 @@ def contract_proof(
 def leansphincs_proof(**overrides: object) -> Frame:
     """Return a proof frame proving the leanSPHINCS vector's claim."""
     fields: Dict[str, object] = dict(
-        key=LEANSPHINCS_PUBLIC_KEY,
+        key=LEANSPHINCS_KEY,
         msg=DIGEST,
-        proof=LEANSPHINCS_SIGNATURE,
+        proof=LEANSPHINCS_PUBLIC_KEY + LEANSPHINCS_SIGNATURE,
         target=Spec.LEANSPHINCS_VERIFIER,
     )
     fields.update(overrides)
@@ -537,7 +539,8 @@ def p256_invalid_proof(variant: str) -> Frame:
 def leansphincs_invalid_proof(variant: str) -> Frame:
     """Return a leanSPHINCS proof of `DIGEST` broken as `variant` says."""
     signature = bytes(LEANSPHINCS_SIGNATURE)
-    key = bytes(LEANSPHINCS_PUBLIC_KEY)
+    public_key = bytes(LEANSPHINCS_PUBLIC_KEY)
+    key = bytes(LEANSPHINCS_KEY)
     msg = bytes(DIGEST)
     match variant:
         case "flipped_randomizer":
@@ -549,14 +552,16 @@ def leansphincs_invalid_proof(variant: str) -> Frame:
         case "long":
             signature = signature + b"\x00"
         case "other_key":
-            key = key[:16] + bytes(16)
+            # The claim names another key, while the proof carries the
+            # signer's own public key.
+            key = bytes(LeanSphincsKey(b"\x22" * 32))
         case "other_key_top_byte":
             key = bytes([key[0] ^ 1]) + key[1:]
         case "other_msg":
             msg = bytes(Hash(2))
         case _:
             raise ValueError(variant)
-    return leansphincs_proof(key=key, msg=msg, proof=signature)
+    return leansphincs_proof(key=key, msg=msg, proof=public_key + signature)
 
 
 @pytest.mark.parametrize(

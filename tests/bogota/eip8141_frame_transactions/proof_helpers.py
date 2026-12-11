@@ -61,12 +61,21 @@ P256_R, P256_S, P256_QX, P256_QY = (
 LEANSPHINCS_KEY = LeanSphincsKey(b"\x11" * 32)
 """The leanSPHINCS key grown from the seed `0x11` repeated 32 times."""
 
-LEANSPHINCS_PUBLIC_KEY = Bytes(LEANSPHINCS_KEY)
-"""`LEANSPHINCS_KEY`'s public key, `PK.seed || PK.root`."""
+LEANSPHINCS_PUBLIC_KEY = LEANSPHINCS_KEY.public_key
+"""
+`LEANSPHINCS_KEY`'s public key, `PK.seed || PK.root`. The key of its
+claims is its hash, the bytes of `LEANSPHINCS_KEY`.
+"""
 
-LEANSPHINCS_SIGNATURE = LEANSPHINCS_KEY.sign_message(DIGEST)
-"""A valid leanSPHINCS signature of `DIGEST` under `LEANSPHINCS_KEY`."""
+LEANSPHINCS_SIGNATURE = Bytes(
+    LEANSPHINCS_KEY.sign_message(DIGEST)[Spec.LEANSPHINCS_PUBLIC_KEY_LENGTH :]
+)
+"""
+The signature in `LEANSPHINCS_KEY`'s valid proof of `DIGEST`, which is
+`LEANSPHINCS_PUBLIC_KEY` followed by it.
+"""
 
+assert len(LEANSPHINCS_PUBLIC_KEY) == Spec.LEANSPHINCS_PUBLIC_KEY_LENGTH
 assert len(LEANSPHINCS_SIGNATURE) == Spec.LEANSPHINCS_SIGNATURE_LENGTH
 
 
