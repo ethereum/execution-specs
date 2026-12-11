@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 from execution_testing import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     SECP256K1_VERIFIER,
     Address,
     FrameFlag,
@@ -66,11 +65,12 @@ class Spec:
     # Protocol verifiers, at the EIP's provisional devnet addresses,
     # and their fixed costs.
     SECP256K1_VERIFIER = SECP256K1_VERIFIER
-    P256_VERIFIER = P256_VERIFIER
     LEANSPHINCS_VERIFIER = LEANSPHINCS_VERIFIER
     SECP256K1_VERIFIER_GAS = 3_000
-    P256_VERIFIER_GAS = 6_900
     LEANSPHINCS_VERIFIER_GAS = 21_200
+    # The address of the P-256 protocol verifier the EIP removed: an
+    # ordinary address again.
+    REMOVED_P256_VERIFIER = Address(0x81A2)
     LEANSPHINCS_PUBLIC_KEY_LENGTH = 36
     LEANSPHINCS_SIGNATURE_LENGTH = 5_646
     PROOF_CLAIM_LENGTH = 64
