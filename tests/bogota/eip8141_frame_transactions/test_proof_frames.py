@@ -56,18 +56,11 @@ from .proof_helpers import (
     LEANSPHINCS_SIGNATURE_PARTS,
     LEANSPHINCS_VECTORS,
     P256_CONTRACT_VERIFIER_CODE,
-    P256_QY,
-    P256_S,
-    P256_SIGNATURE,
     P256_SIGNER,
     SECP256K1_NON_RESIDUE_R,
     SECP256K1N,
-    SECP256R1N,
-    SECP256R1P,
     LeanSphincsVector,
     high_s_complement,
-    p256_digest_proof,
-    p256_half_order_proof,
     p256_key,
     protocol_verifier_proof,
     secp256k1_half_order_proof,
@@ -95,7 +88,6 @@ A contract verifier's is the fork's cold account access.
 
 VERIFIER_GAS: Dict[Address, int] = {
     Spec.SECP256K1_VERIFIER: Spec.SECP256K1_VERIFIER_GAS,
-    Spec.P256_VERIFIER: Spec.P256_VERIFIER_GAS,
     Spec.LEANSPHINCS_VERIFIER: Spec.LEANSPHINCS_VERIFIER_GAS,
 }
 
@@ -550,97 +542,6 @@ class Secp256k1Proof(ProofVariant):
         return frame
 
 
-class P256Proof(ProofVariant):
-    """
-    Proofs of `DIGEST` signed by `P256_SIGNER`. A case replacing the
-    public key names the replacement in its claim, so the key's own
-    checks are reached.
-    """
-
-    VALID = "valid"
-    S_HALF_ORDER = "s_half_order"
-    R_ZERO = "r_zero"
-    R_ORDER = "r_order"
-    S_ZERO = "s_zero"
-    S_ABOVE_HALF_ORDER = "s_above_half_order"
-    HIGH_S = "high_s"
-    OFF_CURVE = "off_curve"
-    QX_FIELD_PRIME = "qx_field_prime"
-    QY_FIELD_PRIME = "qy_field_prime"
-    INFINITY = "infinity"
-    SHORT = "short"
-    LONG = "long"
-    OTHER_KEY = "other_key"
-    UNPADDED_KEY_HIGH_BYTES = "unpadded_key_high_bytes"
-    OTHER_MSG = "other_msg"
-
-    @classmethod
-    def verifier_name(cls) -> str:
-        """Return the verifier's name, which prefixes the case ids."""
-        return "p256"
-
-    @property
-    def valid(self) -> bool:
-        """Return whether the proof holds."""
-        return self in (P256Proof.VALID, P256Proof.S_HALF_ORDER)
-
-    @property
-    def replaces_key(self) -> bool:
-        """Return whether the case replaces the public key."""
-        return self in (
-            P256Proof.S_HALF_ORDER,
-            P256Proof.OFF_CURVE,
-            P256Proof.QX_FIELD_PRIME,
-            P256Proof.QY_FIELD_PRIME,
-            P256Proof.INFINITY,
-        )
-
-    def __call__(self, signer: EOA) -> Frame:  # noqa: ARG002
-        """Return `P256_SIGNER`'s proof frame of this case."""
-        frame = Frame.proof(P256_SIGNER, msg=DIGEST)
-        claim = bytes(frame.proof_claim)
-        proof: bytes = P256_SIGNATURE
-        match self:
-            case P256Proof.VALID:
-                return frame
-            case P256Proof.R_ZERO:
-                proof = p256_digest_proof(r=0)
-            case P256Proof.R_ORDER:
-                proof = p256_digest_proof(r=SECP256R1N)
-            case P256Proof.S_ZERO:
-                proof = p256_digest_proof(s=0)
-            case P256Proof.S_HALF_ORDER:
-                proof = p256_half_order_proof()
-            case P256Proof.S_ABOVE_HALF_ORDER:
-                proof = p256_digest_proof(s=SECP256R1N // 2 + 1)
-            case P256Proof.HIGH_S:
-                proof = p256_digest_proof(s=SECP256R1N - P256_S)
-            case P256Proof.OFF_CURVE:
-                proof = p256_digest_proof(qy=P256_QY ^ 1)
-            case P256Proof.QX_FIELD_PRIME:
-                proof = p256_digest_proof(qx=SECP256R1P)
-            case P256Proof.QY_FIELD_PRIME:
-                proof = p256_digest_proof(qy=SECP256R1P)
-            case P256Proof.INFINITY:
-                proof = p256_digest_proof(qx=0, qy=0)
-            case P256Proof.SHORT:
-                proof = proof[:127]
-            case P256Proof.LONG:
-                proof = proof + b"\x00"
-            case P256Proof.OTHER_KEY:
-                claim = bytes(Address(0x1234)).rjust(32, b"\x00") + claim[32:]
-            case P256Proof.UNPADDED_KEY_HIGH_BYTES:
-                claim = b"\x01" + claim[1:]
-            case P256Proof.OTHER_MSG:
-                claim = claim[:32] + bytes(Hash(2))
-            case _:
-                raise ValueError(self)
-        if self.replaces_key:
-            claim = bytes(p256_key(proof)) + claim[32:]
-        frame.data = Bytes(claim + proof)
-        return frame
-
-
 def with_flipped_bit(data: bytes, at: int) -> bytes:
     """Return `data` with the lowest bit of its byte `at` flipped."""
     at %= len(data)
@@ -806,7 +707,6 @@ the signature flips.
     "variant",
     [
         *Secp256k1Proof.params(),
-        *P256Proof.params(),
         *LeanSphincsProof.params(),
     ],
 )
@@ -837,7 +737,6 @@ def test_protocol_verifier_claims(
     "verifier",
     [
         pytest.param(Spec.SECP256K1_VERIFIER, id="secp256k1"),
-        pytest.param(Spec.P256_VERIFIER, id="p256"),
         pytest.param(Spec.LEANSPHINCS_VERIFIER, id="leansphincs"),
     ],
 )
@@ -875,8 +774,6 @@ def test_protocol_verifier_gas(
         proof = Frame.proof(
             pre.fund_eoa(amount=0), msg=DIGEST, gas_limit=gas_limit
         )
-    elif verifier == Spec.P256_VERIFIER:
-        proof = Frame.proof(P256_SIGNER, msg=DIGEST, gas_limit=gas_limit)
     else:
         proof = leansphincs_proof(gas_limit=gas_limit)
     valid = gas_delta is not None and gas_delta >= 0
@@ -2009,7 +1906,12 @@ def test_default_code_claim(
         case "explicit_msg":
             proofs = [Frame.proof(sender, msg=DIGEST)]
         case "p256_proof":
-            proofs = [Frame.proof(P256_SIGNER)]
+            proofs = [
+                Frame.proof(
+                    P256_SIGNER,
+                    target=pre.deploy_contract(P256_CONTRACT_VERIFIER_CODE),
+                )
+            ]
         case "contract_verifier":
             proof = contract_proof(
                 accepting_verifier(pre),
@@ -2190,8 +2092,9 @@ def test_default_code_of_p256_account(
     """
     Refuse to approve through the default code for a code-less sender
     whose address is that of a P-256 key, although the transaction
-    proves the key's claim over the canonical signature hash under the
-    P-256 verifier: the default code tests for a secp256k1 claim only.
+    proves the key's claim over the canonical signature hash under a
+    P-256 contract verifier: the default code tests for a secp256k1
+    claim only.
     """
     sender = Address(P256_SIGNER)
     pre.fund_address(sender, 10**18)
@@ -2200,7 +2103,10 @@ def test_default_code_of_p256_account(
         sender=sender,
         nonce=0,
         frames=[
-            Frame.proof(P256_SIGNER),
+            Frame.proof(
+                P256_SIGNER,
+                target=pre.deploy_contract(P256_CONTRACT_VERIFIER_CODE),
+            ),
             Frame.verify(),
             Frame.sender(target=target),
         ],
@@ -2586,13 +2492,6 @@ def test_receipts_of_several_proof_frames(
             msg=DIGEST,
             gas_limit=PROTOCOL_VERIFIER_ENTRY_GAS
             + Spec.SECP256K1_VERIFIER_GAS
-            + surplus,
-        ),
-        Frame.proof(
-            P256_SIGNER,
-            msg=DIGEST,
-            gas_limit=PROTOCOL_VERIFIER_ENTRY_GAS
-            + Spec.P256_VERIFIER_GAS
             + surplus,
         ),
         leansphincs_proof(

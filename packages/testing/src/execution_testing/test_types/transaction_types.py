@@ -34,7 +34,6 @@ from spec256k1 import PrivateKey, PublicKey
 
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     PROOF_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     AccessList,
@@ -296,7 +295,6 @@ are gas-sensitive should set `gas_limit` explicitly.
 
 PROTOCOL_VERIFIER_GAS = {
     SECP256K1_VERIFIER: 3_000,
-    P256_VERIFIER: 6_900,
     LEANSPHINCS_VERIFIER: 21_200,
 }
 """The fixed cost of each protocol verifier."""
@@ -507,10 +505,12 @@ class Frame(FrameGeneric[HexNumber]):
 
         With a `signer`, the verifier defaults to the signer's protocol
         verifier, the `key` to the signer's identifying bytes, and the
-        proof to the signer's signature of `msg`. A `msg` left unset
-        stands for the canonical signature hash, which the signer signs
-        when the transaction is signed; until then the proof is a
-        placeholder of the signature's length, which prices the same.
+        proof to the signer's signature of `msg`; a signer that no
+        protocol verifier checks needs its verifier given as `target`.
+        A `msg` left unset stands for the canonical signature hash, which
+        the signer signs when the transaction is signed; until then the
+        proof is a placeholder of the signature's length, which prices
+        the same.
         An explicit `msg`, which must not be zero, is signed right away.
         The execution budget defaults to exactly what a protocol verifier
         needs.
@@ -518,7 +518,12 @@ class Frame(FrameGeneric[HexNumber]):
         mode = overrides.setdefault("mode", FrameMode.PROOF)
         assert mode == FrameMode.PROOF, f"not a PROOF frame: mode {mode}"
         if signer is not None:
-            overrides.setdefault("target", signer.proof_verifier)
+            if "target" not in overrides:
+                assert signer.proof_verifier is not None, (
+                    "no protocol verifier checks this signer's signatures: "
+                    "pass the contract verifier as target"
+                )
+                overrides["target"] = signer.proof_verifier
             if key is None:
                 key = bytes(signer)
         assert key is not None, "a proof frame needs a key or a signer"

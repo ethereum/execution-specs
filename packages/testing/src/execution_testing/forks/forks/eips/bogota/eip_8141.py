@@ -14,7 +14,6 @@ from ethereum_types.numeric import Uint
 
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     PROOF_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     Address,
@@ -82,14 +81,13 @@ class EIP8141(BaseFork):
     @classmethod
     def protocol_verifiers(cls) -> List[Address]:
         """
-        Add the secp256k1, P-256 and leanSPHINCS protocol verifiers.
+        Add the secp256k1 and leanSPHINCS protocol verifiers.
 
         They are not precompiles: each is valid only as the verifier of
         a proof frame, and any other message call to one halts.
         """
         return [
             SECP256K1_VERIFIER,
-            P256_VERIFIER,
             LEANSPHINCS_VERIFIER,
         ] + super(EIP8141, cls).protocol_verifiers()
 
@@ -104,7 +102,6 @@ class EIP8141(BaseFork):
             TX_FRAME_INTRINSIC=12_000,
             TX_PER_FRAME=475,
             PROTOCOL_VERIFIER_SECP256K1=3_000,
-            PROTOCOL_VERIFIER_P256=6_900,
             PROTOCOL_VERIFIER_LEANSPHINCS=21_200,
         )
 

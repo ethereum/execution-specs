@@ -6,8 +6,8 @@ An account's code tests for a claim with `HASCLAIM`, naming the verifier,
 key and `msg` it expects: its owner's key under the owner's verifier, over
 the canonical signature hash to approve a transaction, or over a hash
 bound to the account to attest it to a contract. The owner proves with any
-verifier: the secp256k1, P-256 and leanSPHINCS protocol verifiers, or a
-contract verifier.
+verifier: the secp256k1 and leanSPHINCS protocol verifiers, or a contract
+verifier, such as one of P-256 signatures.
 """
 
 from dataclasses import dataclass
@@ -141,7 +141,10 @@ def make_owner(scheme: str, pre: Alloc, seed: int) -> Owner:
         case "secp256k1":
             return Owner(EOA(key=0x2000 + seed), Spec.SECP256K1_VERIFIER)
         case "p256":
-            return Owner(P256Signer(0x3000 + seed), Spec.P256_VERIFIER)
+            return Owner(
+                P256Signer(0x3000 + seed),
+                pre.deploy_contract(P256_CONTRACT_VERIFIER_CODE),
+            )
         case "leansphincs":
             return Owner(
                 LeanSphincsKey(bytes([seed]) * 32), Spec.LEANSPHINCS_VERIFIER

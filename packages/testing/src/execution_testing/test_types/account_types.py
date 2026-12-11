@@ -36,7 +36,6 @@ from spec256k1 import PrivateKey
 
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     SECP256K1_VERIFIER,
     Address,
     Bytes,
@@ -175,12 +174,14 @@ class P256Signer(Address, Signer):
     A NIST P-256 (secp256r1) private key, identified by the address its
     public key hashes to: `keccak256(qx || qy)[12:]`.
 
-    Signs the proofs of EIP-8141 proof frames for the P-256 verifier. A
-    P256 key cannot authorize a transaction through the default code, so
-    an account using it needs code of its own.
+    Signs the proofs of EIP-8141 proof frames for a contract verifier: no
+    protocol verifier checks P-256 signatures, so a proof frame for this
+    signer must name its verifier as `target`. A P256 key cannot
+    authorize a transaction through the default code, so an account using
+    it needs code of its own.
     """
 
-    proof_verifier: ClassVar[Address] = P256_VERIFIER
+    proof_verifier: ClassVar[Optional[Address]] = None
     signature_length: ClassVar[int] = 128
     """Length of a P256 signature: `r || s || qx || qy`."""
 

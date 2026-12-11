@@ -4,7 +4,6 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from cryptography.hazmat.primitives.asymmetric import ec
 from execution_testing import (
     EOA,
     Address,
@@ -34,12 +33,6 @@ SECP256K1N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 SECP256K1P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
 """Field prime of the secp256k1 curve."""
 
-SECP256R1N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
-"""Order of the NIST P-256 (secp256r1) curve."""
-
-SECP256R1P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
-"""Field prime of the NIST P-256 (secp256r1) curve."""
-
 SECP256K1_NON_RESIDUE_R = next(
     x
     for x in count(1)
@@ -52,18 +45,6 @@ The least `r` that is no point's x-coordinate on secp256k1, since
 
 P256_SIGNER = P256Signer(1)
 """The NIST P-256 key `1`, signing the P-256 proofs of the tests."""
-
-P256_SIGNATURE = bytes(P256_SIGNER.sign_message(DIGEST))
-"""
-A valid P-256 proof over `DIGEST` by `P256_SIGNER`: `r || s || qx || qy`
-with low `s`. Malformed proofs tamper with its words.
-"""
-
-P256_R, P256_S, P256_QX, P256_QY = (
-    int.from_bytes(P256_SIGNATURE[start : start + 32], "big")
-    for start in range(0, 128, 32)
-)
-"""The words of `P256_SIGNATURE`."""
 
 P256_CONTRACT_VERIFIER_CODE = (
     Op.CALLDATACOPY(0, 32, 160)
@@ -195,23 +176,6 @@ def high_s_complement(proof: bytes) -> Bytes:
     return tampered_secp256k1(proof, v=proof[0] ^ 1, s=SECP256K1N - s)
 
 
-def p256_proof(r: int, s: int, qx: int, qy: int) -> Bytes:
-    """Return the P-256 proof `r || s || qx || qy`."""
-    return Bytes(
-        b"".join(value.to_bytes(32, "big") for value in (r, s, qx, qy))
-    )
-
-
-def p256_digest_proof(**components: int) -> Bytes:
-    """
-    Return `P256_SIGNATURE` with the given words replaced, for variants
-    that break the rule on one component and nothing else.
-    """
-    words = dict(r=P256_R, s=P256_S, qx=P256_QX, qy=P256_QY)
-    words.update(components)
-    return p256_proof(**words)
-
-
 def p256_key(proof: bytes) -> Bytes:
     """
     Return the claim `key` of the P-256 proof `r || s || qx || qy`: the
@@ -251,26 +215,6 @@ def secp256k1_half_order_proof() -> Tuple[Bytes, Bytes]:
     return Bytes(bytes(address).rjust(32, b"\x00")), Bytes(proof)
 
 
-def _p256_public_point(private_key: int) -> Tuple[int, int]:
-    numbers = (
-        ec.derive_private_key(private_key, ec.SECP256R1())
-        .public_key()
-        .public_numbers()
-    )
-    return numbers.x, numbers.y
-
-
-def p256_half_order_proof() -> Bytes:
-    """
-    Return a valid P-256 proof of `DIGEST` whose `s` is `N // 2`, under
-    the key it names.
-    """
-    k = 2
-    r = _p256_public_point(k)[0] % SECP256R1N
-    d = _half_order_private_key(r, k, SECP256R1N)
-    return p256_proof(r, SECP256R1N // 2, *_p256_public_point(d))
-
-
 def protocol_verifier_proof(
     verifier: Address, secp256k1_signer: EOA, **overrides: Any
 ) -> Frame:
@@ -280,7 +224,7 @@ def protocol_verifier_proof(
     fixed key of these helpers for each other scheme. Keyword arguments
     are those of `Frame.proof`.
     """
-    for signer in (secp256k1_signer, P256_SIGNER, LEANSPHINCS_KEY):
+    for signer in (secp256k1_signer, LEANSPHINCS_KEY):
         if signer.proof_verifier == verifier:
             return Frame.proof(signer, **overrides)
     raise ValueError(f"no signer for the protocol verifier {verifier}")

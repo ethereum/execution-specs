@@ -2,7 +2,6 @@
 
 from .base_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     SECP256K1_VERIFIER,
     AccessList,
     Address,
@@ -173,7 +172,6 @@ from .vm import (
 
 __all__ = (
     "LEANSPHINCS_VERIFIER",
-    "P256_VERIFIER",
     "SECP256K1_VERIFIER",
     "DETERMINISTIC_FACTORY_ADDRESS",
     "AccessList",

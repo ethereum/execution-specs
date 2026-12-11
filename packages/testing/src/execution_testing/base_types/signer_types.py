@@ -12,9 +12,6 @@ verifier, which the EIP assigns for devnets. A protocol verifier is
 valid only as the verifier of a proof frame.
 """
 
-P256_VERIFIER = Address(0x81A2, label="P256_VERIFIER")
-"""Provisional address of the EIP-8141 P-256 protocol verifier."""
-
 LEANSPHINCS_VERIFIER = Address(0x81A3, label="LEANSPHINCS_VERIFIER")
 """Provisional address of the EIP-8141 leanSPHINCS protocol verifier."""
 
@@ -29,8 +26,8 @@ class Signer(SupportsBytes, Protocol):
 
     `bytes()` of a signer gives the key that identifies it in the claim of
     an EIP-8141 proof frame, before left-padding to 32 bytes: its address
-    for the secp256k1 and P-256 verifiers, the hash of its public key for
-    the leanSPHINCS verifier.
+    for the secp256k1 verifier, the hash of its public key for the
+    leanSPHINCS verifier.
     """
 
     @property
