@@ -457,6 +457,7 @@ def account_read(opcode: Op, subject: Address, *, warm: bool) -> Bytecode:
         pytest.param("first", id="first_frame"),
         pytest.param("after_success", id="after_success"),
         pytest.param("after_failure", id="after_failure"),
+        pytest.param("after_unrolled_batch", id="after_unrolled_batch"),
     ],
 )
 @pytest.mark.parametrize("access", ["read", "target", "delegate"])
@@ -474,7 +475,7 @@ def test_seeded_address_is_warm(
     Read the sender, the coinbase or a precompile in a frame, enter it
     as the frame's target, or follow a delegation to it: each is warm
     from the start of the transaction, so before any frame succeeds,
-    and after a frame that touched it and failed.
+    and after a frame or an atomic batch that touched it and failed.
     """
     sender = pre.fund_eoa()
     subject: Address
@@ -509,20 +510,33 @@ def test_seeded_address_is_warm(
     else:
         raise ValueError(f"unknown access: {access}")
 
+    touching = Op.POP(Op.BALANCE(subject, address_warm=True))
     if position == "first":
         frames = [entering, Frame.verify()]
     elif position == "after_success":
         frames = [Frame.verify(), entering]
     elif position == "after_failure":
-        touching = Op.POP(Op.BALANCE(subject, address_warm=True)) + Op.REVERT(
-            0, 0
-        )
+        reverting = touching + Op.REVERT(0, 0)
         failing = Frame.default(
-            target=pre.deploy_contract(code=touching),
-            code=touching,
+            target=pre.deploy_contract(code=reverting),
+            code=reverting,
             outcome=FrameOutcome.REVERT,
         )
         frames = [failing, entering, Frame.verify()]
+    elif position == "after_unrolled_batch":
+        # No batch may sit before the frame approving the transaction.
+        reverting = Op.REVERT(0, 0)
+        batch = Frame.batch(
+            Frame.default(
+                target=pre.deploy_contract(code=touching), code=touching
+            ),
+            Frame.default(
+                target=pre.deploy_contract(code=reverting),
+                code=reverting,
+                outcome=FrameOutcome.REVERT,
+            ),
+        )
+        frames = [Frame.verify(), *batch, entering]
     else:
         raise ValueError(f"unknown position: {position}")
 
@@ -1675,39 +1689,65 @@ def test_protocol_verifier_in_access_list_is_warm(
         pytest.param(False, True, id="legacy_then_frame"),
     ],
 )
+@pytest.mark.parametrize("subject", ["address", "storage_key"])
 def test_warmth_stays_in_its_transaction(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
     first_is_frame: bool,
     second_is_frame: bool,
+    subject: str,
 ) -> None:
     """
-    Measure a `BALANCE` of one address in each of two transactions of a
-    block, at least one of them a frame transaction: both are cold, since
-    warmth never outlives its transaction.
+    Measure a `BALANCE` of one address, or an `SLOAD` of one storage key,
+    in each of two transactions of a block, at least one of them a frame
+    transaction: both are cold, since warmth never outlives its
+    transaction.
     """
-    subject = pre.fund_eoa(amount=1)
-    probes = [BalanceProbe(pre, subject, fork) for _ in range(2)]
+    targets: list[Address]
+    measuring: list[Frame]
+    post: dict[Address, Account]
+    if subject == "address":
+        measured = pre.fund_eoa(amount=1)
+        probes = [BalanceProbe(pre, measured, fork) for _ in range(2)]
+        targets = [probe.address for probe in probes]
+        measuring = [probe.measure_frame() for probe in probes]
+        post = {probe.address: probe.post_account for probe in probes}
+    elif subject == "storage_key":
+        # A key belongs to one contract, so both transactions call the
+        # same reader, and its slot keeps the second measurement.
+        access_gas = Op.SLOAD(key_warm=False).gas_cost(fork)
+        read = Op.SLOAD(1, key_warm=False)
+        code = CodeGasMeasure(
+            code=read,
+            overhead_cost=read.gas_cost(fork) - access_gas,
+            extra_stack_items=1,
+        )
+        reader = pre.deploy_contract(code=code)
+        targets = [reader, reader]
+        # The first write fills a fresh slot, which the code prices. The
+        # second rewrites it, so its frame's gas goes unpinned and the
+        # slot carries the check.
+        measuring = [
+            Frame.default(target=reader, code=code),
+            Frame.default(target=reader, pin_gas=False),
+        ]
+        post = {reader: Account(storage={0: access_gas})}
+    else:
+        raise ValueError(f"unknown subject: {subject}")
 
     txs = []
-    for index, (probe, is_frame) in enumerate(
-        zip(probes, (first_is_frame, second_is_frame), strict=True)
-    ):
+    for index, is_frame in enumerate((first_is_frame, second_is_frame)):
         sender = pre.fund_eoa()
         if is_frame:
             # Only the block's first receipt can pin its cumulative gas.
             txs.append(
                 Transaction(
                     sender=sender,
-                    frames=[Frame.verify(), probe.measure_frame()],
+                    frames=[Frame.verify(), measuring[index]],
                 ).resolve_frames(fork, pin_total_gas=index == 0)
             )
         else:
-            txs.append(Transaction(sender=sender, to=probe.address))
+            txs.append(Transaction(sender=sender, to=targets[index]))
 
-    blockchain_test(
-        pre=pre,
-        blocks=[Block(txs=txs)],
-        post={probe.address: probe.post_account for probe in probes},
-    )
+    blockchain_test(pre=pre, blocks=[Block(txs=txs)], post=post)
