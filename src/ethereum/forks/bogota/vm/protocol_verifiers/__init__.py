@@ -27,7 +27,6 @@ from ...utils.hexadecimal import hex_to_address
 # outside the active precompiles and the range EIP-7587 reserves for
 # RIPs.
 SECP256K1_VERIFIER_ADDRESS = hex_to_address("0x81a1")
-P256_VERIFIER_ADDRESS = hex_to_address("0x81a2")
 LEANSPHINCS_VERIFIER_ADDRESS = hex_to_address("0x81a3")
 
 
