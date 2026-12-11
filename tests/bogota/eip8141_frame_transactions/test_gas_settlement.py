@@ -497,6 +497,78 @@ def test_calldata_floor_prices_frame_list_edges(
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
 
 
+@pytest.mark.parametrize(
+    "payload_length",
+    # The lengths `test_calldata_floor_prices_frame_list_edges` leaves out.
+    [
+        length
+        for length in RLP_EDGE_PAYLOADS
+        if length <= RLP_PREFIX_EDGES[0] + 1
+    ],
+)
+@pytest.mark.parametrize("container", ["frames", "transaction"])
+def test_calldata_floor_prices_short_list_edges(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    container: str,
+    payload_length: int,
+) -> None:
+    """
+    Bind the calldata floor on a transaction whose frame list or own list
+    has a payload on the edge of the one-byte RLP list prefix. An EOA
+    sender's proof frame alone is longer than that, so a contract sender
+    approves in the only frame, which also carries the padding.
+    """
+    verify_code = Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT)
+    sender = pre.deploy_contract(code=verify_code, balance=10**18)
+    nonce = 1
+
+    def build(padding: int) -> Transaction:
+        # Every candidate transaction is built with the same nonce.
+        return Transaction(
+            sender=sender,
+            nonce=nonce,
+            frames=[
+                Frame.verify(
+                    code=verify_code,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                    data=bytes(padding),
+                )
+            ],
+        ).resolve_frames(fork)
+
+    def measured(tx: Transaction) -> int:
+        # Each container is read from the transaction as sent, past its
+        # type byte.
+        if container == "frames":
+            return rlp_list_payload_length(rlp.encode(sent_frames(tx)))
+        elif container == "transaction":
+            return rlp_list_payload_length(tx.rlp()[1:])
+        raise ValueError(f"unknown container: {container}")
+
+    # The same monotone search the floor boundary uses.
+    padding = floor_binding_padding(
+        lambda length: measured(build(length)) >= payload_length,
+        upper_bound=payload_length,
+    )
+    tx = build(padding)
+    assert measured(tx) == payload_length
+    settlement = tx.frame_settlement(fork)
+    assert settlement.floor_binds()
+    if container == "frames":
+        # The frame list's payload is exactly what the floor prices.
+        floor = fork.frame_transaction_data_floor_cost_calculator()
+        assert settlement.calldata_floor == floor(
+            frames=[]
+        ) + fork.calldata_gas_calculator()(
+            data=bytes(payload_length), floor=True
+        )
+
+    state_test(pre=pre, tx=tx, post={sender: Account(nonce=nonce + 1)})
+
+
 @pytest.mark.with_all_protocol_verifiers
 @pytest.mark.parametrize(
     "floor_bound", [True, False], ids=["floor", "below_floor"]

@@ -95,6 +95,11 @@ def test_max_gas_adds_state_budgets_to_a_binding_floor() -> None:
 
 def test_frame_count_stands_for_empty_default_frames() -> None:
     """Price a frame count as that many empty `DEFAULT` frames."""
-    floor = Bogota.frame_transaction_data_floor_cost_calculator()
-    empty = Frame.default(gas_limit=0, state_gas_limit=0)
-    assert floor(frames=3) == floor(frames=[empty] * 3)
+    fork = Bogota
+    intrinsic = fork.frame_transaction_intrinsic_cost_calculator()
+    empty = [Frame.default(gas_limit=0, state_gas_limit=0)] * 3
+    # The premise: the floor binds, so the count is priced as encoded.
+    assert fork.frame_transaction_data_floor_cost_calculator()(
+        frames=empty
+    ) > intrinsic(frames=empty, return_cost_deducted_prior_execution=True)
+    assert intrinsic(frames=3) == intrinsic(frames=empty)

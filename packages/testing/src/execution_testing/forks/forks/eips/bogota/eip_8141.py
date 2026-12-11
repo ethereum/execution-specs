@@ -234,10 +234,9 @@ class EIP8141(BaseFork):
         gas_costs = cls.gas_costs()
         floor_per_byte = 4 * gas_costs.TX_DATA_TOKEN_FLOOR
 
-        def fn(*, frames: Sequence[FrameGasInfo] | int) -> int:
+        def fn(*, frames: Sequence[FrameGasInfo]) -> int:
             content_bytes = sum(
-                cls._frame_encoded_size(frame)
-                for frame in cls._frame_list(frames)
+                cls._frame_encoded_size(frame) for frame in frames
             )
             return (
                 gas_costs.TX_FRAME_INTRINSIC + content_bytes * floor_per_byte

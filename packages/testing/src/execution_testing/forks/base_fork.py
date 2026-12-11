@@ -286,13 +286,12 @@ class FrameTransactionDataFloorCostCalculator(Protocol):
     ``TransactionDataFloorCostCalculator`` for the frame shape.
     """
 
-    def __call__(self, *, frames: Sequence[FrameGasInfo] | int) -> int:
+    def __call__(self, *, frames: Sequence[FrameGasInfo]) -> int:
         """
         Return the calldata floor anchor of a frame transaction given
         its frames: the base cost plus every byte of every frame, as
         RLP-encoded in the transaction payload, at the floor price of a
-        non-zero byte. An integer stands for that many `DEFAULT` frames
-        with no target, no data, no value and no frame gas.
+        non-zero byte.
         """
         pass
 
