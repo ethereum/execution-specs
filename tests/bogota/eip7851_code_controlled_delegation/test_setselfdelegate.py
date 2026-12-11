@@ -1079,8 +1079,23 @@ def test_accepts_any_delegate_but_the_zero_address(
     txs.append(Transaction(sender=relayer, to=later_caller, data=data))
     if halts:
         # A transaction to the account halts the same way and burns
-        # its gas.
-        given = 100_000
+        # its gas. The same gas lets a second account record a delegate
+        # the instruction accepts, so the halting one reaches it too.
+        given = 1_000_000
+        control = pre.fund_eoa(delegation=wallet)
+        accepted = pre.deploy_contract(code=Op.STOP)
+        txs.append(
+            Transaction(
+                sender=relayer,
+                to=control,
+                data=Hash(accepted, left_padding=True),
+                gas_limit=given,
+            )
+        )
+        post[control] = Account(
+            code=DelegationDesignation.ECDSA_DISABLED.designate(accepted),
+            storage={1: 1},
+        )
         txs.append(
             Transaction(
                 sender=relayer,
