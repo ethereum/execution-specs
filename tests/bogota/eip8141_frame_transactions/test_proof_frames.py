@@ -10,6 +10,7 @@ is called in the pure context. The transaction is invalid unless every
 claim holds, and each proof frame is charged its full execution budget.
 """
 
+from enum import StrEnum
 from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
@@ -33,12 +34,14 @@ from execution_testing import (
     FrameOutcome,
     GasFee,
     Hash,
+    LeanSphincsKey,
     Op,
     Opcode,
     StateTestFiller,
     Transaction,
     TransactionException,
     TransactionTestFiller,
+    keccak256,
 )
 from execution_testing.base_types import HexNumber
 
@@ -47,8 +50,11 @@ from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
 from .helpers import APPROVE_ALL
 from .proof_helpers import (
     DIGEST,
+    LEANSPHINCS_KEY,
     LEANSPHINCS_PUBLIC_KEY,
     LEANSPHINCS_SIGNATURE,
+    LEANSPHINCS_SIGNATURE_PARTS,
+    LEANSPHINCS_VECTORS,
     P256_CONTRACT_VERIFIER_CODE,
     P256_QY,
     P256_S,
@@ -58,6 +64,7 @@ from .proof_helpers import (
     SECP256K1N,
     SECP256R1N,
     SECP256R1P,
+    LeanSphincsVector,
     high_s_complement,
     p256_digest_proof,
     p256_half_order_proof,
@@ -159,9 +166,9 @@ def contract_proof(
 def leansphincs_proof(**overrides: object) -> Frame:
     """Return a proof frame proving the leanSPHINCS vector's claim."""
     fields: Dict[str, object] = dict(
-        key=LEANSPHINCS_PUBLIC_KEY,
+        key=LEANSPHINCS_KEY,
         msg=DIGEST,
-        proof=LEANSPHINCS_SIGNATURE,
+        proof=LEANSPHINCS_PUBLIC_KEY + LEANSPHINCS_SIGNATURE,
         target=Spec.LEANSPHINCS_VERIFIER,
     )
     fields.update(overrides)
@@ -426,219 +433,388 @@ def test_leading_proof_frames(
 # --- Protocol verifiers ----------------------------------------------------
 
 
-def secp256k1_invalid_proof(signer: EOA, variant: str) -> Frame:
-    """Return a secp256k1 proof of `DIGEST` varied as `variant` says."""
-    frame = Frame.proof(signer, msg=DIGEST)
-    proof = bytes(frame.proof_bytes)
-    claim = bytes(frame.proof_claim)
-    match variant:
-        case "v_2":
-            proof = tampered_secp256k1(proof, v=2)
-        case "v_27":
-            proof = tampered_secp256k1(proof, v=27)
-        case "v_plus_27":
-            # The recovery id as `ecrecover` takes it, with the parity
-            # the signature has.
-            proof = tampered_secp256k1(proof, v=proof[0] + 27)
-        case "r_zero":
-            proof = tampered_secp256k1(proof, r=0)
-        case "r_order":
-            proof = tampered_secp256k1(proof, r=SECP256K1N)
-        case "r_not_on_curve":
-            proof = tampered_secp256k1(proof, r=SECP256K1_NON_RESIDUE_R)
-        case "s_zero":
-            proof = tampered_secp256k1(proof, s=0)
-        case "s_half_order":
-            key, proof = secp256k1_half_order_proof()
-            claim = bytes(key) + claim[32:]
-        case "s_above_half_order":
-            proof = tampered_secp256k1(proof, s=SECP256K1N // 2 + 1)
-        case "high_s":
-            proof = high_s_complement(proof)
-        case "flipped_v":
-            proof = tampered_secp256k1(proof, v=proof[0] ^ 1)
-        case "short":
-            proof = proof[:64]
-        case "long":
-            proof = proof + b"\x00"
-        case "other_key":
-            claim = bytes(Address(0x1234)).rjust(32, b"\x00") + claim[32:]
-        case "unpadded_key_high_bytes":
-            claim = b"\x01" + claim[1:]
-        case "other_msg":
-            claim = claim[:32] + bytes(Hash(2))
-        case _:
-            raise ValueError(variant)
-    frame.data = Bytes(claim + proof)
-    return frame
-
-
-P256_KEY_VARIANTS = (
-    "s_half_order",
-    "off_curve",
-    "qx_field_prime",
-    "qy_field_prime",
-    "infinity",
-)
-"""P-256 variants replacing the public key, whose claims name the new key."""
-
-VALID_VARIANTS = ("valid", "s_half_order")
-"""Variants of `test_protocol_verifier_claims` whose proof holds."""
-
-
-def p256_invalid_proof(variant: str) -> Frame:
+class ProofVariant(StrEnum):
     """
-    Return a P-256 proof of `DIGEST` varied as `variant` says. A variant
-    replacing the public key names the replacement in its claim, so the
-    key's own checks are reached.
+    A proof of the explicit-digest claim of one protocol verifier, valid
+    or varied in one way.
+
+    Each protocol verifier has an enum of this type, whose members are its
+    cases. Calling a member with a signer returns its proof frame; a
+    verifier whose key is fixed by the test ignores the signer.
     """
-    frame = Frame.proof(P256_SIGNER, msg=DIGEST)
-    claim = bytes(frame.proof_claim)
-    proof: bytes = P256_SIGNATURE
-    match variant:
-        case "r_zero":
-            proof = p256_digest_proof(r=0)
-        case "r_order":
-            proof = p256_digest_proof(r=SECP256R1N)
-        case "s_zero":
-            proof = p256_digest_proof(s=0)
-        case "s_half_order":
-            proof = p256_half_order_proof()
-        case "s_above_half_order":
-            proof = p256_digest_proof(s=SECP256R1N // 2 + 1)
-        case "high_s":
-            proof = p256_digest_proof(s=SECP256R1N - P256_S)
-        case "off_curve":
-            proof = p256_digest_proof(qy=P256_QY ^ 1)
-        case "qx_field_prime":
-            proof = p256_digest_proof(qx=SECP256R1P)
-        case "qy_field_prime":
-            proof = p256_digest_proof(qy=SECP256R1P)
-        case "infinity":
-            proof = p256_digest_proof(qx=0, qy=0)
-        case "short":
-            proof = proof[:127]
-        case "long":
-            proof = proof + b"\x00"
-        case "other_key":
-            claim = bytes(Address(0x1234)).rjust(32, b"\x00") + claim[32:]
-        case "unpadded_key_high_bytes":
-            claim = b"\x01" + claim[1:]
-        case "other_msg":
-            claim = claim[:32] + bytes(Hash(2))
-        case _:
-            raise ValueError(variant)
-    if variant in P256_KEY_VARIANTS:
-        claim = bytes(p256_key(proof)) + claim[32:]
-    frame.data = Bytes(claim + proof)
-    return frame
+
+    @classmethod
+    def verifier_name(cls) -> str:
+        """Return the verifier's name, which prefixes the case ids."""
+        raise NotImplementedError
+
+    @property
+    def valid(self) -> bool:
+        """Return whether the proof holds."""
+        raise NotImplementedError
+
+    def __call__(self, signer: EOA) -> Frame:
+        """Return the proof frame of this case."""
+        raise NotImplementedError
+
+    @classmethod
+    def params(cls) -> List[ParameterSet]:
+        """Return a parameter for each case, an exception test if invalid."""
+        return [
+            pytest.param(
+                variant,
+                id=f"{cls.verifier_name()}-{variant}",
+                marks=[] if variant.valid else [pytest.mark.exception_test],
+            )
+            for variant in cls
+        ]
 
 
-def leansphincs_invalid_proof(variant: str) -> Frame:
-    """Return a leanSPHINCS proof of `DIGEST` broken as `variant` says."""
-    signature = bytes(LEANSPHINCS_SIGNATURE)
-    key = bytes(LEANSPHINCS_PUBLIC_KEY)
-    msg = bytes(DIGEST)
-    match variant:
-        case "flipped_randomizer":
-            signature = bytes([signature[0] ^ 1]) + signature[1:]
-        case "flipped_last_byte":
-            signature = signature[:-1] + bytes([signature[-1] ^ 1])
-        case "short":
-            signature = signature[:-1]
-        case "long":
-            signature = signature + b"\x00"
-        case "other_key":
-            key = key[:16] + bytes(16)
-        case "other_key_top_byte":
-            key = bytes([key[0] ^ 1]) + key[1:]
-        case "other_msg":
-            msg = bytes(Hash(2))
-        case _:
-            raise ValueError(variant)
-    return leansphincs_proof(key=key, msg=msg, proof=signature)
+class Secp256k1Proof(ProofVariant):
+    """Proofs of `DIGEST` signed by the signer with secp256k1."""
+
+    VALID = "valid"
+    S_HALF_ORDER = "s_half_order"
+    V_2 = "v_2"
+    V_27 = "v_27"
+    V_PLUS_27 = "v_plus_27"
+    R_ZERO = "r_zero"
+    R_ORDER = "r_order"
+    R_NOT_ON_CURVE = "r_not_on_curve"
+    S_ZERO = "s_zero"
+    S_ABOVE_HALF_ORDER = "s_above_half_order"
+    HIGH_S = "high_s"
+    FLIPPED_V = "flipped_v"
+    SHORT = "short"
+    LONG = "long"
+    OTHER_KEY = "other_key"
+    UNPADDED_KEY_HIGH_BYTES = "unpadded_key_high_bytes"
+    OTHER_MSG = "other_msg"
+
+    @classmethod
+    def verifier_name(cls) -> str:
+        """Return the verifier's name, which prefixes the case ids."""
+        return "secp256k1"
+
+    @property
+    def valid(self) -> bool:
+        """Return whether the proof holds."""
+        return self in (Secp256k1Proof.VALID, Secp256k1Proof.S_HALF_ORDER)
+
+    def __call__(self, signer: EOA) -> Frame:
+        """Return `signer`'s proof frame of this case."""
+        frame = Frame.proof(signer, msg=DIGEST)
+        proof = bytes(frame.proof_bytes)
+        claim = bytes(frame.proof_claim)
+        match self:
+            case Secp256k1Proof.VALID:
+                return frame
+            case Secp256k1Proof.V_2:
+                proof = tampered_secp256k1(proof, v=2)
+            case Secp256k1Proof.V_27:
+                proof = tampered_secp256k1(proof, v=27)
+            case Secp256k1Proof.V_PLUS_27:
+                # The recovery id as `ecrecover` takes it, with the parity
+                # the signature has.
+                proof = tampered_secp256k1(proof, v=proof[0] + 27)
+            case Secp256k1Proof.R_ZERO:
+                proof = tampered_secp256k1(proof, r=0)
+            case Secp256k1Proof.R_ORDER:
+                proof = tampered_secp256k1(proof, r=SECP256K1N)
+            case Secp256k1Proof.R_NOT_ON_CURVE:
+                proof = tampered_secp256k1(proof, r=SECP256K1_NON_RESIDUE_R)
+            case Secp256k1Proof.S_ZERO:
+                proof = tampered_secp256k1(proof, s=0)
+            case Secp256k1Proof.S_HALF_ORDER:
+                key, proof = secp256k1_half_order_proof()
+                claim = bytes(key) + claim[32:]
+            case Secp256k1Proof.S_ABOVE_HALF_ORDER:
+                proof = tampered_secp256k1(proof, s=SECP256K1N // 2 + 1)
+            case Secp256k1Proof.HIGH_S:
+                proof = high_s_complement(proof)
+            case Secp256k1Proof.FLIPPED_V:
+                proof = tampered_secp256k1(proof, v=proof[0] ^ 1)
+            case Secp256k1Proof.SHORT:
+                proof = proof[:64]
+            case Secp256k1Proof.LONG:
+                proof = proof + b"\x00"
+            case Secp256k1Proof.OTHER_KEY:
+                claim = bytes(Address(0x1234)).rjust(32, b"\x00") + claim[32:]
+            case Secp256k1Proof.UNPADDED_KEY_HIGH_BYTES:
+                claim = b"\x01" + claim[1:]
+            case Secp256k1Proof.OTHER_MSG:
+                claim = claim[:32] + bytes(Hash(2))
+            case _:
+                raise ValueError(self)
+        frame.data = Bytes(claim + proof)
+        return frame
+
+
+class P256Proof(ProofVariant):
+    """
+    Proofs of `DIGEST` signed by `P256_SIGNER`. A case replacing the
+    public key names the replacement in its claim, so the key's own
+    checks are reached.
+    """
+
+    VALID = "valid"
+    S_HALF_ORDER = "s_half_order"
+    R_ZERO = "r_zero"
+    R_ORDER = "r_order"
+    S_ZERO = "s_zero"
+    S_ABOVE_HALF_ORDER = "s_above_half_order"
+    HIGH_S = "high_s"
+    OFF_CURVE = "off_curve"
+    QX_FIELD_PRIME = "qx_field_prime"
+    QY_FIELD_PRIME = "qy_field_prime"
+    INFINITY = "infinity"
+    SHORT = "short"
+    LONG = "long"
+    OTHER_KEY = "other_key"
+    UNPADDED_KEY_HIGH_BYTES = "unpadded_key_high_bytes"
+    OTHER_MSG = "other_msg"
+
+    @classmethod
+    def verifier_name(cls) -> str:
+        """Return the verifier's name, which prefixes the case ids."""
+        return "p256"
+
+    @property
+    def valid(self) -> bool:
+        """Return whether the proof holds."""
+        return self in (P256Proof.VALID, P256Proof.S_HALF_ORDER)
+
+    @property
+    def replaces_key(self) -> bool:
+        """Return whether the case replaces the public key."""
+        return self in (
+            P256Proof.S_HALF_ORDER,
+            P256Proof.OFF_CURVE,
+            P256Proof.QX_FIELD_PRIME,
+            P256Proof.QY_FIELD_PRIME,
+            P256Proof.INFINITY,
+        )
+
+    def __call__(self, signer: EOA) -> Frame:  # noqa: ARG002
+        """Return `P256_SIGNER`'s proof frame of this case."""
+        frame = Frame.proof(P256_SIGNER, msg=DIGEST)
+        claim = bytes(frame.proof_claim)
+        proof: bytes = P256_SIGNATURE
+        match self:
+            case P256Proof.VALID:
+                return frame
+            case P256Proof.R_ZERO:
+                proof = p256_digest_proof(r=0)
+            case P256Proof.R_ORDER:
+                proof = p256_digest_proof(r=SECP256R1N)
+            case P256Proof.S_ZERO:
+                proof = p256_digest_proof(s=0)
+            case P256Proof.S_HALF_ORDER:
+                proof = p256_half_order_proof()
+            case P256Proof.S_ABOVE_HALF_ORDER:
+                proof = p256_digest_proof(s=SECP256R1N // 2 + 1)
+            case P256Proof.HIGH_S:
+                proof = p256_digest_proof(s=SECP256R1N - P256_S)
+            case P256Proof.OFF_CURVE:
+                proof = p256_digest_proof(qy=P256_QY ^ 1)
+            case P256Proof.QX_FIELD_PRIME:
+                proof = p256_digest_proof(qx=SECP256R1P)
+            case P256Proof.QY_FIELD_PRIME:
+                proof = p256_digest_proof(qy=SECP256R1P)
+            case P256Proof.INFINITY:
+                proof = p256_digest_proof(qx=0, qy=0)
+            case P256Proof.SHORT:
+                proof = proof[:127]
+            case P256Proof.LONG:
+                proof = proof + b"\x00"
+            case P256Proof.OTHER_KEY:
+                claim = bytes(Address(0x1234)).rjust(32, b"\x00") + claim[32:]
+            case P256Proof.UNPADDED_KEY_HIGH_BYTES:
+                claim = b"\x01" + claim[1:]
+            case P256Proof.OTHER_MSG:
+                claim = claim[:32] + bytes(Hash(2))
+            case _:
+                raise ValueError(self)
+        if self.replaces_key:
+            claim = bytes(p256_key(proof)) + claim[32:]
+        frame.data = Bytes(claim + proof)
+        return frame
+
+
+def with_flipped_bit(data: bytes, at: int) -> bytes:
+    """Return `data` with the lowest bit of its byte `at` flipped."""
+    at %= len(data)
+    return data[:at] + bytes([data[at] ^ 1]) + data[at + 1 :]
+
+
+class LeanSphincsProof(ProofVariant):
+    """
+    Proofs of `DIGEST` signed by `LEANSPHINCS_KEY`, and the vectors of
+    `LEANSPHINCS_VECTORS`. A case replacing the public key names the
+    replacement's hash in its claim, so the signature's own checks are
+    reached.
+    """
+
+    VALID = "valid"
+
+    # The vectors, by their names in `LEANSPHINCS_VECTORS`.
+    SECOND_COUNTER = "second_counter"
+    COUNTER = "counter"
+    TOP_LEAF_3FFFF = "top_leaf_3ffff"
+    SUM_ABOVE_LAYER0 = "sum_above_layer0"
+    SUM_BELOW_LAYER2 = "sum_below_layer2"
+    ROOT_BIT143 = "root_bit143"
+
+    # A bit flipped at the start of each part of the signature, by the
+    # part's name in `LEANSPHINCS_SIGNATURE_PARTS`.
+    FLIPPED_RANDOMIZER = "flipped_randomizer"
+    FLIPPED_FORS_SECRET = "flipped_fors_secret"
+    FLIPPED_FORS_PATH = "flipped_fors_path"
+    FLIPPED_COUNTER_0 = "flipped_counter_0"
+    FLIPPED_CHAIN_0 = "flipped_chain_0"
+    FLIPPED_PATH_0 = "flipped_path_0"
+    FLIPPED_COUNTER_1 = "flipped_counter_1"
+    FLIPPED_CHAIN_1 = "flipped_chain_1"
+    FLIPPED_PATH_1 = "flipped_path_1"
+    FLIPPED_COUNTER_2 = "flipped_counter_2"
+    FLIPPED_CHAIN_2 = "flipped_chain_2"
+    FLIPPED_PATH_2 = "flipped_path_2"
+
+    FLIPPED_LAST_BYTE = "flipped_last_byte"
+    SHORT = "short"
+    LONG = "long"
+    SIGNATURE_ALONE = "signature_alone"
+    PUBLIC_KEY_LAST = "public_key_last"
+    OTHER_KEY = "other_key"
+    OTHER_KEY_TOP_BYTE = "other_key_top_byte"
+    OTHER_KEY_LOW_BYTE = "other_key_low_byte"
+    PUBLIC_KEY_START_AS_KEY = "public_key_start_as_key"
+    ADDRESS_AS_KEY = "address_as_key"
+    OTHER_PUBLIC_KEY = "other_public_key"
+    FLIPPED_PUBLIC_KEY_SEED = "flipped_public_key_seed"
+    FLIPPED_PUBLIC_KEY_ROOT = "flipped_public_key_root"
+    ZEROS_BEFORE_MSG = "zeros_before_msg"
+    NONZERO_PADDING = "nonzero_padding"
+    OTHER_MSG = "other_msg"
+
+    @classmethod
+    def verifier_name(cls) -> str:
+        """Return the verifier's name, which prefixes the case ids."""
+        return "leansphincs"
+
+    @property
+    def valid(self) -> bool:
+        """Return whether the proof holds."""
+        if self in LEANSPHINCS_VECTOR_PROOFS:
+            return LEANSPHINCS_VECTOR_PROOFS[self].valid
+        return self is LeanSphincsProof.VALID
+
+    def __call__(self, signer: EOA) -> Frame:  # noqa: ARG002
+        """Return `LEANSPHINCS_KEY`'s proof frame of this case."""
+        signature = bytes(LEANSPHINCS_SIGNATURE)
+        public_key = bytes(LEANSPHINCS_PUBLIC_KEY)
+        key = bytes(LEANSPHINCS_KEY)
+        msg = bytes(DIGEST)
+        other = LeanSphincsKey(b"\x22" * 32)
+        public_key_first = True
+        if self in LEANSPHINCS_VECTOR_PROOFS:
+            vector = LEANSPHINCS_VECTOR_PROOFS[self]
+            # The verifier checks `msg` followed by four zero bytes.
+            assert vector.message[32:] == bytes(4)
+            msg = bytes(vector.message[:32])
+            public_key = bytes(vector.public_key)
+            signature = bytes(vector.signature)
+            key = bytes(keccak256(public_key))
+        elif self in LEANSPHINCS_FLIPPED_PART_PROOFS:
+            signature = with_flipped_bit(
+                signature, LEANSPHINCS_FLIPPED_PART_PROOFS[self]
+            )
+        else:
+            match self:
+                case LeanSphincsProof.VALID:
+                    return leansphincs_proof()
+                case LeanSphincsProof.FLIPPED_LAST_BYTE:
+                    signature = with_flipped_bit(signature, -1)
+                case LeanSphincsProof.SHORT:
+                    signature = signature[:-1]
+                case LeanSphincsProof.LONG:
+                    signature = signature + b"\x00"
+                case LeanSphincsProof.SIGNATURE_ALONE:
+                    public_key = b""
+                case LeanSphincsProof.PUBLIC_KEY_LAST:
+                    public_key_first = False
+                case LeanSphincsProof.OTHER_KEY:
+                    # The claim names another key, while the proof carries
+                    # the signer's own public key.
+                    key = bytes(other)
+                case LeanSphincsProof.OTHER_KEY_TOP_BYTE:
+                    key = with_flipped_bit(key, 0)
+                case LeanSphincsProof.OTHER_KEY_LOW_BYTE:
+                    key = with_flipped_bit(key, -1)
+                case LeanSphincsProof.PUBLIC_KEY_START_AS_KEY:
+                    key = public_key[:32]
+                case LeanSphincsProof.ADDRESS_AS_KEY:
+                    # The form of a P-256 key: the hash's last 20 bytes.
+                    key = bytes(12) + key[12:]
+                case LeanSphincsProof.OTHER_PUBLIC_KEY:
+                    # The claim names the key whose public key the proof
+                    # carries, while the signature is the signer's.
+                    public_key, key = bytes(other.public_key), bytes(other)
+                case LeanSphincsProof.FLIPPED_PUBLIC_KEY_SEED:
+                    public_key = with_flipped_bit(public_key, 0)
+                    key = bytes(keccak256(public_key))
+                case LeanSphincsProof.FLIPPED_PUBLIC_KEY_ROOT:
+                    public_key = with_flipped_bit(public_key, -1)
+                    key = bytes(keccak256(public_key))
+                case LeanSphincsProof.ZEROS_BEFORE_MSG:
+                    signature = bytes(
+                        LEANSPHINCS_KEY.signature(bytes(4) + msg)
+                    )
+                case LeanSphincsProof.NONZERO_PADDING:
+                    signature = bytes(
+                        LEANSPHINCS_KEY.signature(msg + b"\x00\x00\x00\x01")
+                    )
+                case LeanSphincsProof.OTHER_MSG:
+                    msg = bytes(Hash(2))
+                case _:
+                    raise ValueError(self)
+        proof = (
+            public_key + signature
+            if public_key_first
+            else signature + public_key
+        )
+        return leansphincs_proof(key=key, msg=msg, proof=proof)
+
+
+LEANSPHINCS_VECTOR_PROOFS: Dict[LeanSphincsProof, LeanSphincsVector] = {
+    LeanSphincsProof(name): vector
+    for name, vector in LEANSPHINCS_VECTORS.items()
+}
+"""The vector of each `LeanSphincsProof` case that is one."""
+
+LEANSPHINCS_FLIPPED_PART_PROOFS: Dict[LeanSphincsProof, int] = {
+    LeanSphincsProof(f"flipped_{part}"): offset
+    for part, offset in LEANSPHINCS_SIGNATURE_PARTS.items()
+}
+"""
+The offset of the bit each `LeanSphincsProof` case flipping a part of
+the signature flips.
+"""
 
 
 @pytest.mark.parametrize(
-    "verifier,variant",
+    "variant",
     [
-        *[
-            pytest.param("secp256k1", v, id=f"secp256k1-{v}")
-            for v in VALID_VARIANTS
-        ],
-        *[
-            pytest.param(
-                "secp256k1",
-                v,
-                id=f"secp256k1-{v}",
-                marks=pytest.mark.exception_test,
-            )
-            for v in (
-                "v_2",
-                "v_27",
-                "v_plus_27",
-                "r_zero",
-                "r_order",
-                "r_not_on_curve",
-                "s_zero",
-                "s_above_half_order",
-                "high_s",
-                "flipped_v",
-                "short",
-                "long",
-                "other_key",
-                "unpadded_key_high_bytes",
-                "other_msg",
-            )
-        ],
-        *[pytest.param("p256", v, id=f"p256-{v}") for v in VALID_VARIANTS],
-        *[
-            pytest.param(
-                "p256", v, id=f"p256-{v}", marks=pytest.mark.exception_test
-            )
-            for v in (
-                "r_zero",
-                "r_order",
-                "s_zero",
-                "s_above_half_order",
-                "high_s",
-                "off_curve",
-                "qx_field_prime",
-                "qy_field_prime",
-                "infinity",
-                "short",
-                "long",
-                "other_key",
-                "unpadded_key_high_bytes",
-                "other_msg",
-            )
-        ],
-        pytest.param("leansphincs", "valid", id="leansphincs-valid"),
-        *[
-            pytest.param(
-                "leansphincs",
-                v,
-                id=f"leansphincs-{v}",
-                marks=pytest.mark.exception_test,
-            )
-            for v in (
-                "flipped_randomizer",
-                "flipped_last_byte",
-                "short",
-                "long",
-                "other_key",
-                "other_key_top_byte",
-                "other_msg",
-            )
-        ],
+        *Secp256k1Proof.params(),
+        *P256Proof.params(),
+        *LeanSphincsProof.params(),
     ],
 )
 def test_protocol_verifier_claims(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    verifier: str,
-    variant: str,
+    variant: ProofVariant,
 ) -> None:
     """
     Prove an explicit-digest claim with each protocol verifier: a valid
@@ -647,30 +823,14 @@ def test_protocol_verifier_claims(
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
-    signer = pre.fund_eoa(amount=0)
-    match verifier, variant:
-        case "secp256k1", "valid":
-            proof = Frame.proof(signer, msg=DIGEST)
-        case "secp256k1", _:
-            proof = secp256k1_invalid_proof(signer, variant)
-        case "p256", "valid":
-            proof = Frame.proof(P256_SIGNER, msg=DIGEST)
-        case "p256", _:
-            proof = p256_invalid_proof(variant)
-        case "leansphincs", "valid":
-            proof = leansphincs_proof()
-        case "leansphincs", _:
-            proof = leansphincs_invalid_proof(variant)
-        case _:
-            raise ValueError(verifier)
-    valid = variant in VALID_VARIANTS
+    proof = variant(pre.fund_eoa(amount=0))
     tx = proving_tx(
         sender,
         target,
         [proof],
-        error=None if valid else INVALID_EXECUTION,
+        error=None if variant.valid else INVALID_EXECUTION,
     )
-    expect_outcome(state_test, pre, fork, sender, target, tx, valid)
+    expect_outcome(state_test, pre, fork, sender, target, tx, variant.valid)
 
 
 @pytest.mark.parametrize(
