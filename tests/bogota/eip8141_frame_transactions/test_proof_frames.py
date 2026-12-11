@@ -582,6 +582,11 @@ class LeanSphincsProof(ProofVariant):
     FLIPPED_PATH_2 = "flipped_path_2"
 
     FLIPPED_LAST_BYTE = "flipped_last_byte"
+    # Every string of the right lengths decodes, even these.
+    ZERO_SIGNATURE = "zero_signature"
+    MAX_SIGNATURE = "max_signature"
+    ZERO_PUBLIC_KEY = "zero_public_key"
+    MAX_PUBLIC_KEY = "max_public_key"
     SHORT = "short"
     LONG = "long"
     SIGNATURE_ALONE = "signature_alone"
@@ -636,6 +641,16 @@ class LeanSphincsProof(ProofVariant):
                     return leansphincs_proof()
                 case LeanSphincsProof.FLIPPED_LAST_BYTE:
                     signature = with_flipped_bit(signature, -1)
+                case LeanSphincsProof.ZERO_SIGNATURE:
+                    signature = bytes(len(signature))
+                case LeanSphincsProof.MAX_SIGNATURE:
+                    signature = b"\xff" * len(signature)
+                case LeanSphincsProof.ZERO_PUBLIC_KEY:
+                    public_key = bytes(len(public_key))
+                    key = bytes(keccak256(public_key))
+                case LeanSphincsProof.MAX_PUBLIC_KEY:
+                    public_key = b"\xff" * len(public_key)
+                    key = bytes(keccak256(public_key))
                 case LeanSphincsProof.SHORT:
                     signature = signature[:-1]
                 case LeanSphincsProof.LONG:
