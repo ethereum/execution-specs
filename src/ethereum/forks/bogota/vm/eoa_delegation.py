@@ -31,8 +31,6 @@ from ..vm.gas import (
     charge_state_gas_from_meter,
 )
 from . import BlockEnvironment, Evm, TransactionEnvironment
-from .exceptions import SelfDelegateToInvalidDelegate
-from .precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
 from .protocol_verifiers.mapping import PROTOCOL_VERIFIERS
 
 SET_CODE_TX_MAGIC = b"\x05"
@@ -77,32 +75,6 @@ def is_ecdsa_disabled_delegation(code: bytes) -> bool:
         and code[:EOA_DELEGATION_MARKER_LENGTH]
         == ECDSA_DISABLED_DELEGATION_MARKER
     )
-
-
-def check_ecdsa_disabled_delegate(
-    tx_state: TransactionState, delegate_address: Address
-) -> None:
-    """
-    Halt unless `delegate_address` can be the delegate of an
-    ECDSA-disabled delegation ([EIP-7851]).
-
-    The key is gone once the indicator is written, so a delegate that
-    has no code to run, or can still lose it, would lock the account.
-
-    [EIP-7851]: https://eips.ethereum.org/EIPS/eip-7851
-    """
-    delegate_code = get_code(
-        tx_state, get_account(tx_state, delegate_address).code_hash
-    )
-    if (
-        delegate_address == NULL_ADDRESS
-        or delegate_address in PRE_COMPILED_CONTRACTS
-        or delegate_address in PROTOCOL_VERIFIERS
-        or len(delegate_code) == 0
-        or is_valid_delegation(delegate_code)
-        or delegate_address in tx_state.created_accounts
-    ):
-        raise SelfDelegateToInvalidDelegate
 
 
 def get_delegated_code_address(code: bytes) -> Optional[Address]:

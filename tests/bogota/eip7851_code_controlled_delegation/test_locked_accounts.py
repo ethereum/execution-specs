@@ -3,8 +3,8 @@ Tests of accounts that an ECDSA-disabled delegation leaves without code
 to run, which nothing can authorize again, under
 [EIP-7851: Code-Controlled EOA Delegation](https://eips.ethereum.org/EIPS/eip-7851).
 
-`SETSELFDELEGATE` refuses every delegate here, so these accounts only
-exist in a pre-state: they pin what a client does if one ever does.
+`SETSELFDELEGATE` can write such a delegation; these tests build the
+account in the pre-state so that each pins one read path.
 """
 
 from typing import Literal
@@ -21,6 +21,7 @@ from execution_testing import (
     Frame,
     FrameOutcome,
     Op,
+    RecipientType,
     StateTestFiller,
     Storage,
     Transaction,
@@ -321,6 +322,30 @@ def test_a_call_runs_no_precompile(
     """
     account = locked_account(pre, Address(precompile))
     call_runs_no_code(state_test, pre, account, call_opcode, succeeds=True)
+
+
+@pytest.mark.with_all_precompiles
+def test_a_transaction_runs_no_precompile(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, precompile: int
+) -> None:
+    """
+    Run no code for a transaction to an account that delegates to a
+    precompile: it costs the intrinsic gas and the delegate's access.
+    """
+    account = locked_account(pre, Address(precompile))
+    gas_used = fork.transaction_intrinsic_cost_calculator()(
+        return_cost_deducted_prior_execution=True
+    ) + fork.transaction_top_frame_execution_gas(
+        recipient_type=RecipientType.DELEGATION_7702,
+        # Precompiles are warm from the transaction's start.
+        delegation_warm=True,
+    )
+    tx = Transaction(
+        sender=pre.fund_eoa(),
+        to=account,
+        expected_receipt=TransactionReceipt(gas_used=gas_used),
+    )
+    state_test(pre=pre, tx=tx, post={account: unchanged(pre, account)})
 
 
 @pytest.mark.with_all_call_opcodes

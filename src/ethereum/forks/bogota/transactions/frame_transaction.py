@@ -84,10 +84,10 @@ Selector of `setDelegate(address)`, which leads the data of a frame that
 runs the set-delegate operation of the protocol default code.
 """
 
-SET_DELEGATE_DATA_LENGTH: Final[int] = 36
+SET_DELEGATE_DATA_LENGTH: Final[int] = 24
 """
 Exact length, in bytes, of a set-delegate frame's data: the selector
-followed by the delegate's address, left-padded to 32 bytes.
+followed by the delegate's 20-byte address.
 """
 
 PROOF_CLAIM_LENGTH: Final[int] = 64

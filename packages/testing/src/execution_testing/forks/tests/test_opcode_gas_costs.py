@@ -130,6 +130,20 @@ from ..helpers import Fork
             ),
             id="framedatacopy_expansion",
         ),
+        # SETSELFDELEGATE tests
+        pytest.param(
+            Bogota,
+            Op.SETSELFDELEGATE,
+            Bogota.gas_costs().OPCODE_SETSELFDELEGATE_ACCESS
+            + Bogota.gas_costs().OPCODE_SETSELFDELEGATE_WRITE,
+            id="setselfdelegate_changes_the_indicator",
+        ),
+        pytest.param(
+            Bogota,
+            Op.SETSELFDELEGATE(indicator_unchanged=True),
+            Bogota.gas_costs().OPCODE_SETSELFDELEGATE_ACCESS,
+            id="setselfdelegate_indicator_unchanged",
+        ),
         # CODECOPY tests
         pytest.param(
             Osaka,

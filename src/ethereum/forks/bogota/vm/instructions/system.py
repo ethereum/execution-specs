@@ -37,8 +37,8 @@ from ...utils.address import (
 )
 from ...vm.eoa_delegation import (
     ECDSA_DISABLED_DELEGATION_MARKER,
+    NULL_ADDRESS,
     calculate_delegation_cost,
-    check_ecdsa_disabled_delegate,
     get_delegated_code_address,
 )
 from .. import (
@@ -52,6 +52,7 @@ from ..exceptions import (
     InvalidInPureContext,
     OutOfGasError,
     Revert,
+    SelfDelegateToZeroAddress,
     SelfDelegateWithoutDelegation,
     WriteInStaticContext,
 )
@@ -1055,14 +1056,16 @@ def revert(evm: Evm) -> None:
 
 def setselfdelegate(evm: Evm) -> None:
     """
-    Record a deferred ECDSA-disabled delegation of the current account to
-    `delegate_address`.
+    Record an ECDSA-disabled delegation of the current account to
+    `delegate_address` as pending and end the frame, as `RETURN` with no
+    data would.
 
     Halts exceptionally in a static context, when the current account's
-    raw code is not a delegation indicator, or when `delegate_address`
-    cannot serve as a delegate. Otherwise records
-    `0xef0101 || delegate_address` as pending. Pending indicators are
-    written when the top-level frame ends successfully.
+    raw code is not a delegation indicator, or when `delegate_address` is
+    zero. The write is charged when the indicator differs from the
+    account's pending one, or from its code if none is pending. Pending
+    indicators are undone with a failed frame, and written when the
+    top-level frame ends successfully.
 
     See [EIP-7851].
 
@@ -1075,13 +1078,6 @@ def setselfdelegate(evm: Evm) -> None:
     delegate_address = to_address_masked(pop(evm.stack))
 
     # GAS
-    if delegate_address in evm.accessed_addresses:
-        access_gas_cost = GasCosts.WARM_ACCESS
-    else:
-        evm.accessed_addresses.add(delegate_address)
-        access_gas_cost = GasCosts.COLD_ACCOUNT_ACCESS
-    charge_gas(evm, GasCosts.OPCODE_SETSELFDELEGATE + access_gas_cost)
-
     tx_state = evm.tx_env.state
     current_code = get_code(
         tx_state, get_account(tx_state, evm.current_target).code_hash
@@ -1089,14 +1085,24 @@ def setselfdelegate(evm: Evm) -> None:
     if get_delegated_code_address(current_code) is None:
         raise SelfDelegateWithoutDelegation
 
-    check_ecdsa_disabled_delegate(tx_state, delegate_address)
+    if delegate_address == NULL_ADDRESS:
+        raise SelfDelegateToZeroAddress
+
+    # Every failure above halts and consumes the frame's gas, so the
+    # access is charged once with the write.
+    gas_cost = GasCosts.OPCODE_SETSELFDELEGATE_ACCESS
+    indicator = ECDSA_DISABLED_DELEGATION_MARKER + delegate_address
+    pending = tx_state.pending_delegations.get(
+        evm.current_target, current_code
+    )
+    if indicator != pending:
+        gas_cost += GasCosts.OPCODE_SETSELFDELEGATE_WRITE
+    charge_gas(evm, gas_cost)
 
     # OPERATION
-    set_pending_delegation(
-        tx_state,
-        evm.current_target,
-        ECDSA_DISABLED_DELEGATION_MARKER + delegate_address,
-    )
+    set_pending_delegation(tx_state, evm.current_target, indicator)
+    evm.output = Bytes(b"")
+    evm.running = False
 
     # PROGRAM COUNTER
-    evm.pc += Uint(1)
+    pass

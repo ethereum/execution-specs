@@ -3,6 +3,8 @@ Tests of a key retirement in one frame transaction under
 [EIP-7851: Code-Controlled EOA Delegation](https://eips.ethereum.org/EIPS/eip-7851).
 """
 
+from typing import Any, Dict, Tuple
+
 import pytest
 from execution_testing import (
     EOA,
@@ -74,7 +76,6 @@ MIGRATE = (
     )
     + Op.SSTORE(PQ_SLOT, Op.CALLDATALOAD(0))
     + Op.SETSELFDELEGATE(Op.CALLDATALOAD(32))
-    + Op.STOP
 )
 """
 `migrate(key, delegate)`: store a key that signed for this account and
@@ -98,10 +99,8 @@ Check that the stored key signed this transaction and that the account
 now holds the ECDSA-disabled indicator.
 """
 
-REDELEGATE = (
-    require(Op.EQ(Op.CALLER, Op.ADDRESS))
-    + Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
-    + Op.STOP
+REDELEGATE = require(Op.EQ(Op.CALLER, Op.ADDRESS)) + Op.SETSELFDELEGATE(
+    Op.CALLDATALOAD(0)
 )
 """`redelegate(delegate)`, for the account itself."""
 
@@ -129,20 +128,35 @@ RECORDER = Op.SSTORE(0, Op.CALLER) + Op.STOP
 
 
 def retirement(
-    account: EOA, wallet: Address, atomic: bool = True, checked: bool = True
+    account: EOA,
+    wallet: Address,
+    atomic: bool = True,
+    checked: bool = True,
+    ends: Tuple[Dict[str, Any], Dict[str, Any]] | None = None,
 ) -> Transaction:
     """
     Return the frame transaction that retires `account`'s ECDSA key: a
     frame stores a post-quantum key and disables ECDSA, in a batch with
     a second frame that checks the result under the new indicator when
-    `checked`.
+    `checked`. With `ends`, the two frames expect to end as they say, and
+    the gas of every frame is left unpinned.
     """
+    migrate_ends: Dict[str, Any] = {}
+    check_ends: Dict[str, Any] = {}
+    unpinned: Dict[str, Any] = {}
+    if ends is not None:
+        unpinned = {"pin_gas": False}
+        migrate_ends = {**ends[0], **unpinned}
+        check_ends = {**ends[1], **unpinned}
     possession = Bytes(
         Hash(account, left_padding=True) + Hash(wallet, left_padding=True)
     ).keccak256()
-    proofs = [Frame.proof(account), Frame.proof(PQ_KEY, msg=possession)]
+    proofs = [
+        Frame.proof(account, **unpinned),
+        Frame.proof(PQ_KEY, msg=possession, **unpinned),
+    ]
     if checked:
-        proofs.append(Frame.proof(PQ_KEY))
+        proofs.append(Frame.proof(PQ_KEY, **unpinned))
     flags = FrameFlag(0)
     if atomic:
         flags = FrameFlag.ATOMIC_BATCH
@@ -151,16 +165,20 @@ def retirement(
         nonce=1,
         frames=[
             *proofs,
-            Frame.verify(gas_limit=60_000),
+            Frame.verify(gas_limit=60_000, **unpinned),
             Frame.sender(
                 data=Hash(bytes(PQ_KEY), left_padding=True)
                 + Hash(wallet, left_padding=True),
                 flags=flags,
                 gas_limit=200_000,
                 state_gas_limit=200_000,
+                **migrate_ends,
             ),
             Frame.sender(
-                data=b"\x01", gas_limit=200_000, state_gas_limit=200_000
+                data=b"\x01",
+                gas_limit=200_000,
+                state_gas_limit=200_000,
+                **check_ends,
             ),
         ],
     )
@@ -195,6 +213,7 @@ def call_as(
 def test_key_retirement_in_one_transaction(
     state_test: StateTestFiller,
     pre: Alloc,
+    fork: Fork,
     atomic: bool,
     self_check_passes: bool,
 ) -> None:
@@ -206,7 +225,28 @@ def test_key_retirement_in_one_transaction(
     """
     wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa(delegation=wallet)
-    tx = retirement(account, wallet, atomic=atomic, checked=self_check_passes)
+    # A failed check unrolls a migration that succeeded, so the
+    # migration frame's own failure would not look the same.
+    migrated = {
+        "outcome": FrameOutcome.SUCCESS,
+        "state_gas_used": Op.SSTORE(PQ_SLOT, 1).state_cost(fork),
+    }
+    if self_check_passes:
+        checked = {
+            "outcome": FrameOutcome.SUCCESS,
+            "state_gas_used": Op.SSTORE(CHECKED_SLOT, 1).state_cost(fork),
+        }
+        ends = (migrated, checked)
+    elif atomic:
+        ends = (
+            {"outcome": FrameOutcome.UNROLLED},
+            {"outcome": FrameOutcome.REVERT},
+        )
+    else:
+        ends = (migrated, {"outcome": FrameOutcome.REVERT})
+    tx = retirement(
+        account, wallet, atomic=atomic, checked=self_check_passes, ends=ends
+    ).resolve_frames(fork, pin_total_gas=False)
 
     if atomic and not self_check_passes:
         after = Account(
@@ -394,20 +434,28 @@ def test_payment_is_approved_by_the_code_delegated_to_in_between(
 ) -> None:
     """
     Run the new delegate's code in a `VERIFY` frame that follows the
-    frame that redelegated: the old code approves execution only, so
-    the transaction is valid exactly when the new code approves payment.
+    frame that redelegated, so the transaction is valid exactly when the
+    new code approves payment. In each case the old code would decide
+    the other way: it approves execution only, or for a one-byte input
+    payment too.
     """
     old_code = Conditional(
         condition=Op.ISZERO(Op.CALLDATASIZE),
         if_true=Op.APPROVE(0, 0, FrameFlag.APPROVE_EXECUTION),
-        if_false=REDELEGATE,
+        if_false=Conditional(
+            condition=Op.EQ(Op.CALLDATASIZE, 1),
+            if_true=Op.APPROVE(0, 0, FrameFlag.APPROVE_PAYMENT),
+            if_false=REDELEGATE,
+        ),
     )
     if new_code == "approves_payment":
         new = pre.deploy_contract(
             code=Op.APPROVE(0, 0, FrameFlag.APPROVE_PAYMENT)
         )
+        payment_input = b""
     elif new_code == "approves_nothing":
         new = pre.deploy_contract(code=Op.STOP)
+        payment_input = b"\x01"
     else:
         raise ValueError(new_code)
     old = pre.deploy_contract(code=old_code)
@@ -422,7 +470,11 @@ def test_payment_is_approved_by_the_code_delegated_to_in_between(
                 gas_limit=200_000,
                 state_gas_limit=200_000,
             ),
-            Frame.verify(flags=FrameFlag.APPROVE_PAYMENT, gas_limit=60_000),
+            Frame.verify(
+                data=payment_input,
+                flags=FrameFlag.APPROVE_PAYMENT,
+                gas_limit=60_000,
+            ),
         ],
     )
     if new_code == "approves_payment":
@@ -580,7 +632,7 @@ def redelegating_wallet(otherwise: Bytecode) -> Bytecode:
     """
     return Conditional(
         condition=Op.EQ(Op.CALLDATASIZE, 32),
-        if_true=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)) + Op.STOP,
+        if_true=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)),
         if_false=otherwise,
     )
 
