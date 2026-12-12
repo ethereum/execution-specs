@@ -178,7 +178,8 @@ class RethExceptionMapper(ExceptionMapper):
             r"block access list item cost exceeds gas limit"
         ),
         BlockException.SYSTEM_CONTRACT_EMPTY: (
-            r"system contract .* has no code"
+            r"system contract .* has no code|"
+            r"PQ registration contract at 0x[0-9a-fA-F]{40} has no code"
         ),
         BlockException.INCORRECT_BLOCK_FORMAT: (
             r"block access list hash mismatch|"
@@ -207,6 +208,9 @@ class RethExceptionMapper(ExceptionMapper):
         ),
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             r"invalid EIP-8141 frame format:|"
+            r"invalid EIP-8141 proof frame|"
+            r"nonce keys must be empty|"
+            r"too many EIP-8141 frames|"
             r"invalid EIP-8141 address length|"
             r"invalid EIP-8141 frame mode|"
             r"invalid EIP-8141 signature scheme|"
@@ -227,6 +231,7 @@ class RethExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"EIP-8141 SENDER frame executed before execution approval|"
             r"EIP-8141 VERIFY frame failed|"
+            r"EIP-8141 proof frame failed|"
             r"EIP-8141 transaction did not approve a payer"
         ),
     }
