@@ -1,12 +1,12 @@
 """
-Test leanSPHINCS keys against EthLib's known answer.
+Test leanSPHINCS keys against the known answer of ethereum/lean-sphincs.
 
-EIP-8141 pins the scheme to the `lean_sphincs` crate of leanEthereum/leanVM
-at commit `f26be5b12a353776deca4bd44c5834c9bc773691`. The crate keeps the
-test cases of ethereum/EthLib's former `Cryptography/Sphincs` module under
-`crates/lean_sphincs/tests/lean_sphincs/ethlib`. The `key_gen` and `sign`
-known-answer cases are rebuilt from the key's output and checked against
-the `SHA256SUMS` of that directory.
+EIP-8141 pins the scheme to `formal/Scheme/Spec.lean` of
+ethereum/lean-sphincs at commit
+`e03316dff00781c6e11a9ddaba15d3f6b63a87d5`. `formal/Tests/Spec.lean` of
+that commit runs the scheme on a vector of its Python reference: a key of
+the standard profile, a message and the signature. The key and the
+signature are rebuilt here from the seed and checked against that vector.
 """
 
 import copy
@@ -16,63 +16,85 @@ from typing import Any, Callable
 
 import pytest
 from ethereum.crypto import lean_sphincs
+from ethereum.forks.bogota.vm.protocol_verifiers.leansphincs import (
+    leansphincs_verifier,
+)
 
 from execution_testing.base_types import LEANSPHINCS_VERIFIER, Hash
 
 from ..account_types import LeanSphincsKey
 from ..transaction_types import Frame
+from ..utils import keccak256
 
-SEED = bytes((37 * i + 11) % 256 for i in range(32))
-"""The seed of EthLib's known answer: byte `i` is `37 i + 11`."""
+SEED = bytes(range(0x80, 0xA0))
+"""The seed of the vector: the bytes `80 81 … 9f`."""
 
-MESSAGE = Hash(bytes(7 * i + 3 for i in range(32)))
-"""The message of EthLib's known answer: byte `i` is `7 i + 3`."""
+MESSAGE = bytes(range(0xA0, 0xC4))
+"""The message of the vector, of the scheme's length: `a0 a1 … c3`."""
 
-KEY_GEN_SHA256 = (
-    "92ef6600e2ef7ea31662e030843c09c2fd595beede003ed831dee5e2b899e43b"
+PUBLIC_KEY = bytes.fromhex(
+    "44912ee3d24337b15f6a4a72f5a7660a52498f47d487be44cb276ae40de787f98b48a2d3"
 )
-"""EthLib's sum of `key_gen/key_gen_known_answer/data.yaml`."""
+"""The public key of the vector."""
 
-SIGN_SHA256 = (
-    "7998aa54e0e40298fb908c6d03060bd10cb343d394b51eafc88b384b7bd0b3a7"
+SIGNATURE_SHA256 = (
+    "c4695ca32e892dea01f77d1535bed0482204c3f65590545935a49e7d98fbca85"
 )
-"""EthLib's sum of `sign/sign_known_answer/data.yaml`."""
+"""The SHA-256 sum of the signature of the vector."""
 
 
-def data_yaml_sha256(inputs: dict[str, bytes], output: bytes) -> str:
-    """Return the sum of a case's `data.yaml`, as EthLib writes it."""
-    lines = ["input:"]
-    lines += [
-        f"  {name}: '0x{bytes(value).hex()}'" for name, value in inputs.items()
-    ]
-    lines.append(f"output: '0x{bytes(output).hex()}'")
-    return hashlib.sha256(("\n".join(lines) + "\n").encode()).hexdigest()
-
-
-def test_ethlib_known_answer() -> None:
+def test_known_answer() -> None:
     """
-    The key's public key and signature are EthLib's known answer, and the
-    signature verifies under the public key, for that message only.
+    The key's public key and signature are the vector's, the key is the
+    hash of the public key, and the signature verifies under the public
+    key, for that message only.
     """
     key = LeanSphincsKey(SEED)
-    assert data_yaml_sha256({"seed": SEED}, bytes(key)) == KEY_GEN_SHA256
-    signature = key.sign_message(MESSAGE)
-    assert len(signature) == LeanSphincsKey.signature_length
-    assert (
-        data_yaml_sha256({"seed": SEED, "message": MESSAGE}, signature)
-        == SIGN_SHA256
-    )
-    assert lean_sphincs.verify(bytes(key), MESSAGE, signature)
+    assert key.public_key == PUBLIC_KEY
+    assert len(key.public_key) == lean_sphincs.PUBLIC_KEY_LENGTH
+    assert bytes(key) == keccak256(PUBLIC_KEY)
+    signature = key.signature(MESSAGE)
+    assert len(signature) == lean_sphincs.SIGNATURE_LENGTH
+    assert hashlib.sha256(signature).hexdigest() == SIGNATURE_SHA256
+    assert lean_sphincs.verify(PUBLIC_KEY, MESSAGE, signature)
     other_message = bytes([MESSAGE[0] ^ 1]) + MESSAGE[1:]
-    assert not lean_sphincs.verify(bytes(key), other_message, signature)
+    assert not lean_sphincs.verify(PUBLIC_KEY, other_message, signature)
+
+
+def test_sign_message_gives_the_verifier_its_proof() -> None:
+    """
+    A signed message is the proof the leanSPHINCS verifier accepts for
+    the key: the public key, then the signature of the message followed
+    by four zero bytes.
+    """
+    key = LeanSphincsKey(SEED)
+    message = Hash(1)
+    proof = key.sign_message(message)
+    assert len(proof) == LeanSphincsKey.signature_length
+    assert LeanSphincsKey.signature_length == (
+        lean_sphincs.PUBLIC_KEY_LENGTH + lean_sphincs.SIGNATURE_LENGTH
+    )
+    public_key = proof[: lean_sphincs.PUBLIC_KEY_LENGTH]
+    signature = proof[lean_sphincs.PUBLIC_KEY_LENGTH :]
+    assert public_key == key.public_key
+    assert signature == key.signature(message + bytes(4))
+    assert leansphincs_verifier(key + message + proof)
+    assert not leansphincs_verifier(key + Hash(2) + proof)
+    assert not leansphincs_verifier(
+        key + message + public_key + key.signature(bytes(4) + message)
+    )
 
 
 def test_proof_frame() -> None:
-    """A leanSPHINCS key's proof frame names its public key."""
+    """
+    A leanSPHINCS key's proof frame names the hash of its public key and
+    leaves room for the public key and the signature.
+    """
     key = LeanSphincsKey(SEED)
     frame = Frame.proof(key)
     assert frame.target == LEANSPHINCS_VERIFIER
     assert frame.data[:32] == bytes(key)
+    assert len(frame.proof_bytes) == LeanSphincsKey.signature_length
     assert frame.signed_by is key
 
 
@@ -85,9 +107,13 @@ def test_proof_frame() -> None:
     ],
 )
 def test_duplicates(duplicate: Callable[[Any], Any]) -> None:
-    """A copied or unpickled key keeps its public key and its seed."""
+    """
+    A copied or unpickled key keeps its bytes, its public key and its
+    seed.
+    """
     key = LeanSphincsKey(SEED)
     duplicated = duplicate(key)
     assert isinstance(duplicated, LeanSphincsKey)
     assert bytes(duplicated) == bytes(key)
+    assert duplicated.public_key == key.public_key
     assert duplicated.seed == key.seed

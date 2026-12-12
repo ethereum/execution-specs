@@ -81,7 +81,6 @@ class GasCosts:
     TX_FRAME_INTRINSIC: int = 0
     TX_PER_FRAME: int = 0
     PROTOCOL_VERIFIER_SECP256K1: int = 0
-    PROTOCOL_VERIFIER_P256: int = 0
     PROTOCOL_VERIFIER_LEANSPHINCS: int = 0
 
     # Refunds

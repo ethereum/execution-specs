@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 from execution_testing import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     SECP256K1_VERIFIER,
     Address,
     FrameFlag,
@@ -26,7 +25,7 @@ class ReferenceSpec:
 
 
 ref_spec_8141 = ReferenceSpec(
-    "EIPS/eip-8141.md", "8fbadd9b1da43994ef8a12da5bc89580b4f8c65c"
+    "EIPS/eip-8141.md", "a4688c54ca77b8189c0876ad53740409def40a38"
 )
 
 
@@ -66,12 +65,14 @@ class Spec:
     # Protocol verifiers, at the EIP's provisional devnet addresses,
     # and their fixed costs.
     SECP256K1_VERIFIER = SECP256K1_VERIFIER
-    P256_VERIFIER = P256_VERIFIER
     LEANSPHINCS_VERIFIER = LEANSPHINCS_VERIFIER
     SECP256K1_VERIFIER_GAS = 3_000
-    P256_VERIFIER_GAS = 6_900
-    LEANSPHINCS_VERIFIER_GAS = 13_200
-    LEANSPHINCS_SIGNATURE_LENGTH = 7_740
+    LEANSPHINCS_VERIFIER_GAS = 21_200
+    # The address of the P-256 protocol verifier the EIP removed: an
+    # ordinary address again.
+    REMOVED_P256_VERIFIER = Address(0x81A2)
+    LEANSPHINCS_PUBLIC_KEY_LENGTH = 36
+    LEANSPHINCS_SIGNATURE_LENGTH = 5_646
     PROOF_CLAIM_LENGTH = 64
 
     STATUS_FAILURE = FrameStatus.FAILURE

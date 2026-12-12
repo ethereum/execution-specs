@@ -12,7 +12,6 @@ from ethereum_types.bytes import Bytes20, Bytes32
 from ethereum_types.numeric import U256, Uint
 
 from execution_testing.base_types import (
-    P256_VERIFIER,
     Address,
     Hash,
     StateCommitment,
@@ -23,6 +22,9 @@ from ..account_types import Account, Alloc, P256Signer
 from ..p256 import SECP256R1N
 from ..transaction_types import Frame
 from ..utils import keccak256
+
+CONTRACT_VERIFIER = Address(0xC0DE)
+"""A contract verifier for the proof frames of P256 signers."""
 
 STORAGE_WRITES: dict[str, Callable[[Storage], object]] = {
     "setitem": lambda storage: storage.__setitem__(1, 2),
@@ -232,10 +234,14 @@ def test_p256_signer_sign_message(message_byte: int) -> None:
 
 
 def test_p256_signer_proof_frame() -> None:
-    """A P256 signer's proof frame names its address for the P-256 verifier."""
+    """
+    A P256 signer's proof frame names its address for the contract
+    verifier it is given, since no protocol verifier checks P-256.
+    """
     signer = P256Signer(1)
-    frame = Frame.proof(signer)
-    assert frame.target == P256_VERIFIER
+    assert signer.proof_verifier is None
+    frame = Frame.proof(signer, target=CONTRACT_VERIFIER)
+    assert frame.target == CONTRACT_VERIFIER
     assert frame.data[:32] == bytes(signer).rjust(32, b"\x00")
     assert frame.signed_by is signer
 
