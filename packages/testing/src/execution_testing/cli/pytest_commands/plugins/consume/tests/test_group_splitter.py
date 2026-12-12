@@ -66,9 +66,8 @@ conftest_source = textwrap.dedent(
         )
 
 
-    @pytest.hookimpl(trylast=True)
-    def pytest_collection_modifyitems(config, items):
-        group_splitter.split_oversized_groups(config, items)
+    def pytest_configure(config):
+        config.supported_fixture_formats = [BlockchainEngineXFixture]
     """
 )
 
@@ -80,9 +79,15 @@ test_module_source = textwrap.dedent(
 )
 
 
-def run_split(pytester: pytest.Pytester, *args: str) -> pytest.RunResult:
-    """Run the parametrized group with `args` and return the result."""
-    pytester.makeconftest(conftest_source)
+def run_split(
+    pytester: pytest.Pytester, *args: str, simulator: str = "enginex"
+) -> pytest.RunResult:
+    """Run the parametrized group with the simulator's collection hook."""
+    hook = (
+        "from execution_testing.cli.pytest_commands.plugins.consume."
+        f"simulators.{simulator}.conftest import pytest_collection_modifyitems"
+    )
+    pytester.makeconftest(hook + "\n" + conftest_source)
     pytester.makepyfile(test_split=test_module_source)
     result = pytester.runpytest_subprocess(
         "-p", "no:cacheprovider", "--dist", "loadgroup", "-v", *args
@@ -140,8 +145,9 @@ def test_file_larger_than_a_sub_group_stays_whole() -> None:
     assert indices == [0] * 2 + [0] * 8 + [3] * 2
 
 
+@pytest.mark.parametrize("simulator", ["enginex", "wirex"])
 def test_split_group_runs_on_several_workers(
-    pytester: pytest.Pytester,
+    pytester: pytest.Pytester, simulator: str
 ) -> None:
     """
     A group too large for one worker is spread over all of them.
@@ -150,7 +156,9 @@ def test_split_group_runs_on_several_workers(
     scheduler, and each of its sub-groups still has to be pinned to a
     single worker so that the sub-group's client can be shared.
     """
-    tests = reported_tests(run_split(pytester, "-n", str(WORKER_COUNT)))
+    tests = reported_tests(
+        run_split(pytester, "-n", str(WORKER_COUNT), simulator=simulator)
+    )
     assert len(tests) == GROUP_SIZE
 
     workers_of: dict[str, set[str]] = {}
