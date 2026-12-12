@@ -1,8 +1,8 @@
 """
 Split oversized pre-alloc groups so that xdist can spread them out.
 
-`consume enginex` pins every test of a pre-alloc group to a single xdist
-worker (via `--dist loadgroup`) so that the whole group can share one
+`consume enginex` and `consume wirex` pin each pre-alloc group to one
+xdist worker (via `--dist loadgroup`) so that the whole group can share one
 client container. That makes a group indivisible. When one group holds a
 large share of the selected tests, as a single fork's tests do under
 `--sim.limit`, the run cannot finish before that group does, and the
