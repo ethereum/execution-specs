@@ -49,7 +49,7 @@ def test_split_transaction(
     )
 
     # Test the split_transaction method
-    assert benchmark_test.tx is not None, "Transaction should not be None"
+    assert isinstance(benchmark_test.tx, Transaction)
     split_txs = benchmark_test.split_transaction(
         benchmark_test.tx, gas_limit_cap
     )
@@ -121,7 +121,7 @@ def test_split_transaction_edge_cases(
         gas_benchmark_value=gas_benchmark_value,
     )
 
-    assert benchmark_test.tx is not None, "Transaction should not be None"
+    assert isinstance(benchmark_test.tx, Transaction)
     split_txs = benchmark_test.split_transaction(
         benchmark_test.tx, gas_limit_cap
     )
@@ -135,7 +135,7 @@ def test_split_transaction_edge_cases(
     else:
         # When cap > benchmark, gas_limit should be
         # min of tx.gas_limit and benchmark
-        assert benchmark_test.tx is not None, "Transaction should not be None"
+        assert isinstance(benchmark_test.tx, Transaction)
         benchmark_test_tx_gas_limit = benchmark_test.tx.gas_limit
         assert benchmark_test_tx_gas_limit is not None, (
             "Transaction gas limit should not be None"
