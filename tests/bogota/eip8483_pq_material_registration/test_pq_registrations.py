@@ -22,7 +22,6 @@ from execution_testing import (
     Op,
     ParameterSet,
     Requests,
-    Storage,
     SystemContractInteractionBase,
     SystemContractInteractionContract,
     SystemContractInteractionTransaction,
@@ -52,7 +51,7 @@ REFERENCE_SPEC_VERSION = ref_spec_8483.version
 pytestmark = [
     pytest.mark.valid_from("Bogota"),
     # The cases assume the predeploys at their genesis state: no balance,
-    # an empty queue and the fee at its minimum.
+    # an empty queue and the inhibitor cleared.
     pytest.mark.execute(
         pytest.mark.skip(reason="Assumes the predeploys' genesis state")
     ),
@@ -144,7 +143,7 @@ def test_registrations(
     pre: Alloc,
     blocks: list[Block],
     included_requests: list[list[FeeSystemContractRequest]],
-    request_class: type[FeeSystemContractRequest],
+    request_class: PQRequestClass,
 ) -> None:
     """
     The system call returns the queued registrations in queue order, with
@@ -154,6 +153,18 @@ def test_registrations(
     accepted_value = sum(
         request.value for block in included_requests for request in block
     )
+    # Verify the first three proof vectors span leaf 0, a mixed non-zero leaf,
+    # and the maximum leaf (2**32 - 1), so registrations exercise any-leaf
+    # proofs.
+    first_leaves = [
+        int.from_bytes(
+            bytes(request_class.from_index(i).signature)[:4], "little"
+        )
+        for i in range(3)
+    ]
+    assert first_leaves[0] == 0
+    assert 0 < first_leaves[1] < 2**32 - 1
+    assert first_leaves[2] == 2**32 - 1
     blockchain_test(
         pre=pre,
         blocks=blocks,
@@ -226,8 +237,9 @@ def test_invalid_request_rejected(
     elif case == "bit_in_key_parameter":
         rejected = flip(key_parameter)
     elif case == "bit_in_proof_leaf":
-        # The leaf index comes first, so this signs at leaf 1, not 0.
-        rejected = flip(proof + 3)
+        # The 4-byte little-endian leaf index comes first; flipping a bit
+        # changes the message digest and Merkle path so verification fails.
+        rejected = flip(proof)
     elif case == "bit_in_proof_randomizer":
         rejected = flip(proof + 4)
     elif case == "bit_in_first_chain_value":
@@ -463,32 +475,21 @@ def test_unsigned_validator_pq_data(
     )
 
 
-@pytest.mark.pre_alloc_mutable
 @with_both_registrations
 @EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Under()
-def test_fixed_fee_beyond_target(
+def test_fixed_fee(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     request_class: PQRequestClass,
 ) -> None:
     """
-    While `excess_pre_fork` is stored, every registration pays exactly the
-    fixed fee, also past the per-block target: one wei less reverts, an
-    overpayment is kept in full, and the fee getter returns the fixed fee
+    Every registration pays the constant fixed fee: zero or one wei less
+    reverts, exact fee succeeds for repeated requests in the same block,
+    an overpayment is kept in full, and the fee getter returns the fixed fee
     and rejects any value.
     """
     predeploy = request_class.system_contract_address
-    fixed_fee = request_class.pre_fork_fee
-    assert fixed_fee is not None
-    # A block's worth of registrations is already counted, so each one here
-    # is past the target and would raise a dynamic fee.
-    pre.update_account(
-        predeploy,
-        storage={
-            request_class.excess_slot: request_class.excess_pre_fork,
-            request_class.count_slot: request_class.target_per_block,
-        },
-    )
+    fixed_fee = request_class.fixed_fee
     requests = [
         request_class.from_index(0).copy(fee=fixed_fee),
         request_class.from_index(1).copy(fee=fixed_fee),
@@ -502,6 +503,7 @@ def test_fixed_fee_beyond_target(
             RelayCall(b"", value, success=False, fee=0)
             for value in (1, 2, fixed_fee, 10**18)
         ),
+        RelayCall(requests[0].calldata, 0, success=False),
         RelayCall(requests[0].calldata, fixed_fee, success=True),
         RelayCall(requests[1].calldata, fixed_fee - 1, success=False),
         RelayCall(requests[1].calldata, fixed_fee, success=True),
@@ -529,8 +531,8 @@ def test_fixed_fee_beyond_target(
         ],
         post={
             address: Account(storage=made.storage, balance=made.kept),
-            # The first system call starts the excess and the count from zero
-            # and empties the queue, which leaves the records' slots behind.
+            # The dequeue empties the queue and leaves the records' slots
+            # behind.
             predeploy: Account(
                 balance=paid,
                 storage={
@@ -545,54 +547,62 @@ def test_fixed_fee_beyond_target(
 
 @pytest.mark.pre_alloc_mutable
 @with_both_registrations
-def test_excess_below_pre_fork(
+def test_non_inhibitor_slot_value(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     request_class: PQRequestClass,
 ) -> None:
     """
-    An excess one below `excess_pre_fork` is an excess like any other, not
-    the sentinel of the fixed fee: computing its fee takes more gas than a
-    call has, and the system call lowers it by the target instead of
-    starting from zero.
+    Only exact `INHIBITOR` (`2**256 - 1`) in slot 0 disables the queue:
+    `INHIBITOR - 1` still quotes and accepts registrations at the fixed fee,
+    and the end-of-block system call resets slot 0 to zero.
     """
     predeploy = request_class.system_contract_address
-    assert request_class.excess_pre_fork is not None
-    excess = request_class.excess_pre_fork - 1
-    pre.update_account(predeploy, storage={request_class.excess_slot: excess})
-    getter_gas = 1_000_000
-    storage = Storage()
-    # A call that runs out of gas uses all it was given, and one that
-    # reverts leaves most of it.
-    code = (
-        Op.MSTORE(0, Op.GAS)
-        + Op.SSTORE(
-            storage.store_next(0, "getter_success"),
-            Op.CALL(getter_gas, predeploy, 0, 0, 0, 0, 0),
-        )
-        + Op.SSTORE(
-            storage.store_next(1, "getter_out_of_gas"),
-            Op.GT(Op.SUB(Op.MLOAD(0), Op.GAS), getter_gas),
-        )
+    fee = request_class.fixed_fee
+    pre.update_account(
+        predeploy,
+        storage={request_class.inhibitor_slot: Spec.INHIBITOR - 1},
     )
-    address = pre.deploy_contract(code, storage=storage.canary())
+    request = request_class.from_index(0).copy(fee=fee)
+    address, made = deploy_relay(
+        pre,
+        predeploy,
+        RelayCall(b"", 0, success=True, fee=fee),
+        RelayCall(request.calldata, fee, success=True),
+    )
+    record = request.with_source_address(address)
 
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
-                txs=[Transaction(sender=pre.fund_eoa(), to=address)],
-                header_verify=Header(requests_hash=Requests()),
+                txs=[
+                    Transaction(
+                        sender=pre.fund_eoa(),
+                        to=address,
+                        data=made.calldata,
+                        expected_receipt=TransactionReceipt(
+                            logs=registration_logs(predeploy, record)
+                        ),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests(record)),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            storage_changes=[
+                                BalStorageSlot.from_changes(
+                                    request_class.inhibitor_slot, (2, 0)
+                                )
+                            ]
+                        )
+                    }
+                ),
             )
         ],
         post={
-            address: Account(storage=storage),
-            predeploy: Account(
-                storage={
-                    request_class.excess_slot: excess
-                    - request_class.target_per_block
-                }
-            ),
+            address: Account(storage=made.storage, balance=0),
+            predeploy: Account(balance=fee, storage=record_storage(record, 0)),
         },
     )
 
@@ -615,9 +625,9 @@ def test_registration_inhibited(
     predeploy = request_class.system_contract_address
     pre.update_account(
         predeploy,
-        storage={request_class.excess_slot: Spec.EXCESS_INHIBITOR},
+        storage={request_class.inhibitor_slot: Spec.INHIBITOR},
     )
-    fee = request_class.get_fee(0)
+    fee = request_class.fixed_fee
     # Paying less than the fee reverts whether the queue is disabled or not.
     if paid == "fee":
         inhibited_value = fee
@@ -671,8 +681,8 @@ def test_registration_inhibited(
                 storage=inhibited.storage, balance=inhibited.kept
             ),
             cleared_relay: Account(storage=cleared.storage, balance=0),
-            # The excess is back to zero, and the dequeue leaves the record's
-            # slots behind.
+            # The inhibitor is back to zero, and the dequeue leaves the
+            # record's slots behind.
             predeploy: Account(balance=fee, storage=record_storage(record, 0)),
         },
     )
@@ -755,22 +765,14 @@ def test_backlog_drains_first(
     registrations added meanwhile in the next, and resets its head and tail
     once empty.
 
-    The first system call also replaces `excess_pre_fork` with zero and drops
-    the pre-fork count, so the next block's fee is the minimum. The backlog
-    is seeded in pre-state since that many registrations don't fit in a block.
+    The backlog is seeded in pre-state since that many registrations don't
+    fit in a block.
     """
     predeploy = request_class.system_contract_address
     max_per_block = request_class.max_per_block
     backlog = seeded_records(request_class, max_per_block + 1)
-    excess = request_class.excess_pre_fork
-    # Nothing has reset the count before the fork, so it holds the backlog.
-    storage = queue_storage(backlog) | {
-        request_class.excess_slot: excess,
-        request_class.count_slot: len(backlog),
-    }
-    pre.update_account(predeploy, storage=storage)
-    fee = request_class.get_fee(excess)
-    min_fee = request_class.get_fee(0)
+    pre.update_account(predeploy, storage=queue_storage(backlog))
+    fee = request_class.fixed_fee
 
     new_requests = [
         request_class.from_index(i).copy(fee=fee) for i in range(2)
@@ -784,7 +786,7 @@ def test_backlog_drains_first(
         request.with_source_address(relay) for request in new_requests
     ]
     late_sender = pre.fund_eoa()
-    late_request = request_class.from_index(2).copy(fee=min_fee)
+    late_request = request_class.from_index(2).copy(fee=fee)
     late_record = late_request.with_source_address(late_sender)
 
     blockchain_test(
@@ -795,17 +797,18 @@ def test_backlog_drains_first(
                 header_verify=Header(
                     requests_hash=Requests(*backlog[:max_per_block])
                 ),
-                # The first system call resets `excess_pre_fork` and the
-                # above-target pre-fork count to zero.
+                # Block 1 appends two records and advances head past the cap.
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations={
                         predeploy: BalAccountExpectation(
                             storage_changes=[
                                 BalStorageSlot.from_changes(
-                                    request_class.excess_slot, (2, 0)
+                                    request_class.queue_head_slot,
+                                    (2, max_per_block),
                                 ),
                                 BalStorageSlot.from_changes(
-                                    request_class.count_slot, (2, 0)
+                                    request_class.queue_tail_slot,
+                                    (1, len(backlog) + len(new_requests)),
                                 ),
                             ]
                         )
@@ -949,19 +952,19 @@ def test_registrations_exhaust_block_state_gas(
     doesn't admit another. One more registration makes the block invalid.
     """
     predeploy = request_class.system_contract_address
-    # Every word of a record is a slot first set from zero, as are the
-    # queue's count and tail slots on the block's first registration.
+    # Every word of a record is a slot first set from zero, as is the
+    # queue's tail slot on the block's first registration.
     slot_state_gas = Op.SSTORE(
         original_value=0, current_value=0, new_value=1
     ).state_cost(fork)
     record_state_gas = request_class.slots_per_request * slot_state_gas
-    first_state_gas = 2 * slot_state_gas
+    first_state_gas = slot_state_gas
     regular_gas = REGISTRATION_GAS_BOUND
     gas_limit = regular_gas + record_state_gas
-    # Size the block to admit three registrations exactly on state gas while
-    # keeping enough regular gas capacity for a fourth, so only state gas
+    # Size the block to admit four registrations exactly on state gas while
+    # keeping enough regular gas capacity for a fifth, so only state gas
     # rejects the extra transaction.
-    count = 3
+    count = 4
     block_gas_limit = (
         first_state_gas + (count - 1) * record_state_gas + gas_limit
     )

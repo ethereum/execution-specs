@@ -31,10 +31,7 @@ REFERENCE_SPEC_VERSION = ref_spec_8483.version
 def registration_block(
     pre: Alloc, request_class: type[FeeSystemContractRequest]
 ) -> Block:
-    """
-    Return a block with a registration that pays the minimum fee, which is
-    the fee once the first system call has run.
-    """
+    """Return a block with a registration that pays the fixed fee."""
     sender = pre.fund_eoa()
     request = (
         request_class.from_index(0)

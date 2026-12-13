@@ -60,8 +60,9 @@ def test_registrations_during_fork(
 ) -> None:
     """
     Deploy both predeploys through the EIP-7997 factory before the fork and
-    verify the pre-fork fixed fee, fork-block dequeue and BAL reset, and
-    post-fork dynamic fee transition.
+    verify that the constructors write no storage, pre-fork registrations
+    queue at the fixed fee, the fork block dequeues them, and post-fork
+    registrations continue at the same fixed fee.
     """
     genesis_predeploys = Alloc.model_validate(
         fork.transitions_to().pre_allocation_blockchain()
@@ -69,8 +70,7 @@ def test_registrations_during_fork(
     deployer = pre.fund_eoa()
     deployments: list[Transaction] = []
     senders: dict[type[FeeSystemContractRequest], EOA] = {}
-    # One registration per block for each class: three at the fixed fee,
-    # the last at the minimum dynamic fee.
+    # One registration per block for each class, all paying the fixed fee.
     registrations: dict[
         type[FeeSystemContractRequest], Sequence[FeeSystemContractRequest]
     ] = {}
@@ -89,13 +89,9 @@ def test_registrations_during_fork(
         senders[request_class] = pre.fund_eoa()
         registrations[request_class] = [
             request_class.from_index(i)
-            .copy(fee=request_class.pre_fork_fee)
+            .copy(fee=request_class.fixed_fee)
             .with_source_address(senders[request_class])
-            for i in range(3)
-        ] + [
-            request_class.from_index(3)
-            .copy(fee=request_class.get_fee(0))
-            .with_source_address(senders[request_class])
+            for i in range(4)
         ]
 
     def registration_transactions(index: int) -> list[Transaction]:
@@ -115,16 +111,11 @@ def test_registrations_during_fork(
         tuple[type[FeeSystemContractRequest], str], bytes
     ] = {}
     for request_class in REQUEST_CLASSES:
-        # The fork block's transactions run before its system call, so the
-        # fee is still the fixed one there.
-        for when, fee in (
-            ("pre_fork", request_class.pre_fork_fee),
-            ("fork_block", request_class.pre_fork_fee),
-            ("post_fork", request_class.get_fee(0)),
-        ):
+        # The fee is fixed before, on, and after activation.
+        for when in ("pre_fork", "fork_block", "post_fork"):
             slot = getter_storage.store_next(1)
             getter_storage.store_next(32)
-            getter_storage.store_next(fee)
+            getter_storage.store_next(request_class.fixed_fee)
             getter_calldata[request_class, when] = slot.to_bytes(
                 32, "big"
             ) + bytes(request_class.system_contract_address).rjust(32, b"\x00")
@@ -155,7 +146,7 @@ def test_registrations_during_fork(
         Transaction(
             sender=underpaid_sender,
             to=request_class.system_contract_address,
-            value=request_class.pre_fork_fee - 1,
+            value=request_class.fixed_fee - 1,
             data=request_class.from_index(4).calldata,
             expected_receipt=TransactionReceipt(status=0, logs=[]),
         )
@@ -167,16 +158,11 @@ def test_registrations_during_fork(
     fork_block_bal = BlockAccessListExpectation(
         account_expectations={
             request_class.system_contract_address: BalAccountExpectation(
-                storage_reads=[request_class.queue_head_slot],
+                storage_reads=[
+                    request_class.inhibitor_slot,
+                    request_class.queue_head_slot,
+                ],
                 storage_changes=[
-                    BalStorageSlot.from_changes(
-                        request_class.excess_slot, (fork_sys_idx, 0)
-                    ),
-                    BalStorageSlot.from_changes(
-                        request_class.count_slot,
-                        (len(REQUEST_CLASSES) + idx + 1, 3),
-                        (fork_sys_idx, 0),
-                    ),
                     BalStorageSlot.from_changes(
                         request_class.queue_tail_slot,
                         (len(REQUEST_CLASSES) + idx + 1, 3),
@@ -188,19 +174,14 @@ def test_registrations_during_fork(
         }
     )
 
-    # Each constructor stores `excess_pre_fork` in the excess slot, which
-    # selects the fixed fee until the first system call.
+    # Both constructors write no storage, leaving the queue enabled from
+    # deployment.
     deployment_bal = BlockAccessListExpectation(
         account_expectations={
             request_class.system_contract_address: BalAccountExpectation(
-                storage_changes=[
-                    BalStorageSlot.from_changes(
-                        request_class.excess_slot,
-                        (index + 1, request_class.excess_pre_fork),
-                    )
-                ],
+                storage_changes=[],
             )
-            for index, request_class in enumerate(REQUEST_CLASSES)
+            for request_class in REQUEST_CLASSES
         }
     )
 
@@ -266,7 +247,7 @@ def test_registrations_during_fork(
         assert genesis_predeploy is not None
         records = registrations[request_class]
         # The fork block emptied the queue, so the last registration took the
-        # first item's slots again, and the excess and count are zero.
+        # first item's slots again, and the inhibitor is zero.
         post[predeploy] = Account(
             nonce=1,
             code=genesis_predeploy.code,

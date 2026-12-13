@@ -3,20 +3,14 @@ EIP-8483: Post-Quantum Material Registration.
 
 Predeploy contracts with which the execution address of a validator or a
 builder registers post-quantum material for it, queuing the registrations as
-EIP-7685 requests. A registration carries a leanXMSS proof of possession,
-which the contracts verify before they queue it.
-
-The contracts are the ones of sys-asm, which are ahead of the EIP's text for
-validators: they follow leanVM `bindings-v0.23.0-beta.3`, where validator
-`pq_data` is 72 bytes (a 36-byte leanXMSS public key and 36 unsigned bytes,
-for a 2014-byte request and 140-byte record), where the EIP still has 68 bytes
-(2010-byte request and 136-byte record). The builder contract matches the EIP.
-See `contracts/README.md`.
+EIP-7685 requests. Every request pays the fixed registration fee and carries a
+leanXMSS proof of possession at any leaf index, which the contracts verify
+before they queue it. See `contracts/README.md`.
 
 https://eips.ethereum.org/EIPS/eip-8483
 """
 
-from typing import ClassVar, List, Literal, Mapping, Self, Type
+from typing import ClassVar, List, Mapping, Self, Type
 
 from execution_testing.base_types import (
     Address,
@@ -28,31 +22,32 @@ from execution_testing.base_types import (
 
 from ....base_fork import BaseFork, SystemCallPhase
 from ....bytecode import load_contract_bytecode, load_contract_resource
-from ....requests import FeeSystemContractRequest, SystemContractRequest
+from ....requests import (
+    FixedFeeSystemContractRequest,
+    SystemContractRequest,
+)
 
 # The EIP doesn't set the addresses yet. These are provisional: the addresses
 # at which the EIP-7997 factory deploys the init code of each contract with
 # the provisional salts in `*_factory_deploy.json`, so they change whenever
 # the init code does.
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x0000A087E18201ADFAB5F03B33CB571F7E158344
+    0x00009057C3716D5DE8F80C9222B4A07950008483
 )
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "validator_pq_registration_request.bin"
 )
 
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x00001D225E8C1148B8F9C412A514727F9808EE20
+    0x0000DC6522E0EE0A3DE46BCC39423FD2EB0B8483
 )
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "builder_pq_registration_request.bin"
 )
 
-# Both constructors store `EXCESS_PRE_FORK` in the excess slot. While it is
-# there a registration pays the fixed fee, whose value is provisional in the
-# EIP, and the first system call replaces it with a zero excess.
-EXCESS_PRE_FORK = 2**256 - 2
-PRE_FORK_PQ_REGISTRATION_REQUEST_FEE = 500_000_000_000_000
+# Fixed fee charged for every registration, before and after activation
+# (0.0005 ETH, provisional in the EIP).
+PQ_REGISTRATION_REQUEST_FEE = 500_000_000_000_000
 
 
 class LeanXmssPublicKey(FixedSizeBytes[36]):  # type: ignore
@@ -101,7 +96,7 @@ assert _VECTORS.chain_id == 1, "proofs must be for chain 1"
 _PROOFS = _VECTORS.proofs
 
 
-class ValidatorPQRegistrationRequest(FeeSystemContractRequest):
+class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
     """
     Post-quantum registration request of a validator (EIP-8483).
 
@@ -128,12 +123,7 @@ class ValidatorPQRegistrationRequest(FeeSystemContractRequest):
         label="VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
     )
     max_per_block: ClassVar[int] = 1024
-    target_per_block: ClassVar[int] = 512
-    min_fee: ClassVar[int] = 1
-    fee_update_fraction: ClassVar[int] = 17
-    excess_fee_processing: ClassVar[Literal["block", "call"]] = "call"
-    excess_pre_fork: ClassVar[int] = EXCESS_PRE_FORK
-    pre_fork_fee: ClassVar[int] = PRE_FORK_PQ_REGISTRATION_REQUEST_FEE
+    fixed_fee: ClassVar[int] = PQ_REGISTRATION_REQUEST_FEE
     # Source address, then the 48-byte validator pubkey and 72-byte pq_data.
     slots_per_request: ClassVar[int] = 5
     # Different proofs take different gas to verify.
@@ -179,7 +169,7 @@ class ValidatorPQRegistrationRequest(FeeSystemContractRequest):
         )
 
 
-class BuilderPQRegistrationRequest(FeeSystemContractRequest):
+class BuilderPQRegistrationRequest(FixedFeeSystemContractRequest):
     """
     Post-quantum registration request of a builder (EIP-8483).
 
@@ -205,12 +195,7 @@ class BuilderPQRegistrationRequest(FeeSystemContractRequest):
         label="BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
     )
     max_per_block: ClassVar[int] = 1024
-    target_per_block: ClassVar[int] = 2
-    min_fee: ClassVar[int] = 1
-    fee_update_fraction: ClassVar[int] = 17
-    excess_fee_processing: ClassVar[Literal["block", "call"]] = "call"
-    excess_pre_fork: ClassVar[int] = EXCESS_PRE_FORK
-    pre_fork_fee: ClassVar[int] = PRE_FORK_PQ_REGISTRATION_REQUEST_FEE
+    fixed_fee: ClassVar[int] = PQ_REGISTRATION_REQUEST_FEE
     # Source address, then the 48-byte builder pubkey and 36-byte pq_data.
     slots_per_request: ClassVar[int] = 4
     # Different proofs take different gas to verify.

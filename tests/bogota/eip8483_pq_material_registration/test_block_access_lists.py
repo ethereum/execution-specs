@@ -51,8 +51,8 @@ def test_bal_registration(
     request_class: type[FeeSystemContractRequest],
 ) -> None:
     """
-    A registration writes the count, the tail and the record, and the system
-    call resets the count and the tail.
+    A registration writes the tail and the record, and the system call resets
+    the tail; an empty block touches only the inhibitor, head and tail slots.
     """
     predeploy = request_class.system_contract_address
     # Index 1 gives a validator a nonzero last word, so every record slot
@@ -96,13 +96,10 @@ def test_bal_registration(
                                 )
                             ],
                             storage_reads=[
-                                request_class.excess_slot,
+                                request_class.inhibitor_slot,
                                 request_class.queue_head_slot,
                             ],
                             storage_changes=[
-                                BalStorageSlot.from_changes(
-                                    request_class.count_slot, (1, 1), (2, 0)
-                                ),
                                 BalStorageSlot.from_changes(
                                     request_class.queue_tail_slot,
                                     (1, 1),
@@ -119,12 +116,7 @@ def test_bal_registration(
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations={
                         predeploy: BalAccountExpectation(
-                            storage_reads=[
-                                request_class.excess_slot,
-                                request_class.count_slot,
-                                request_class.queue_head_slot,
-                                request_class.queue_tail_slot,
-                            ],
+                            storage_reads=request_class.header_slots(),
                             storage_changes=[],
                         ),
                     }

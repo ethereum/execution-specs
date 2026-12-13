@@ -18,6 +18,7 @@ from execution_testing import (
     BlockchainTestFiller,
     BlockException,
     BuilderPQRegistrationRequest,
+    DynamicFeeSystemContractRequest,
     Environment,
     FeeSystemContractRequest,
     Fork,
@@ -71,7 +72,9 @@ def _enqueue_requests(
 
 
 def _dequeue_reads(
-    request_class: Type[FeeSystemContractRequest], start_index: int, count: int
+    request_class: Type[DynamicFeeSystemContractRequest],
+    start_index: int,
+    count: int,
 ) -> list[int]:
     """Return the slots a dequeue of `count` requests reads, ascending."""
     return [request_class.count_slot] + request_class.record_slots(
@@ -83,14 +86,7 @@ def _idle_queue_reads(
     request_class: Type[FeeSystemContractRequest],
 ) -> list[int]:
     """Return the slots the system call of an empty queue reads, ascending."""
-    return sorted(
-        {
-            request_class.excess_slot,
-            request_class.count_slot,
-            request_class.queue_head_slot,
-            request_class.queue_tail_slot,
-        }
-    )
+    return request_class.header_slots()
 
 
 def _drained_queue_changes(
@@ -162,6 +158,7 @@ def test_bal_pending_system_call_reads_vs_leftover_gas(
                 _idle_queue_reads(request_class)
             )
             continue
+        assert issubclass(request_class, DynamicFeeSystemContractRequest)
         # Block 1 dequeues the first block's worth, block 2 the second.
         requests = _enqueue_requests(
             request_class, 2 * request_class.max_per_block
@@ -274,7 +271,7 @@ def test_bal_invalid_phantom_read_on_request_predeploy(
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations={
                         predeploy: BalAccountExpectation(
-                            storage_reads=[request_class.count_slot]
+                            storage_reads=[request_class.queue_head_slot]
                         ),
                     }
                 ).modify(insert_storage_read(predeploy, phantom_slot)),

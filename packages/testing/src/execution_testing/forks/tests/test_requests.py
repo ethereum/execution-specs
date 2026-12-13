@@ -3,7 +3,12 @@
 import pytest
 
 from ..helpers import ALL_FORKS, get_forks
-from ..requests import FeeSystemContractRequest, SystemContractRequest
+from ..requests import (
+    DynamicFeeSystemContractRequest,
+    FeeSystemContractRequest,
+    FixedFeeSystemContractRequest,
+    SystemContractRequest,
+)
 
 REQUEST_CLASSES: list[type[SystemContractRequest]] = sorted(
     {
@@ -15,6 +20,16 @@ REQUEST_CLASSES: list[type[SystemContractRequest]] = sorted(
 )
 QUEUED_REQUEST_CLASSES: list[type[FeeSystemContractRequest]] = [
     cls for cls in REQUEST_CLASSES if issubclass(cls, FeeSystemContractRequest)
+]
+DYNAMIC_FEE_REQUEST_CLASSES: list[type[DynamicFeeSystemContractRequest]] = [
+    cls
+    for cls in QUEUED_REQUEST_CLASSES
+    if issubclass(cls, DynamicFeeSystemContractRequest)
+]
+FIXED_FEE_REQUEST_CLASSES: list[type[FixedFeeSystemContractRequest]] = [
+    cls
+    for cls in QUEUED_REQUEST_CLASSES
+    if issubclass(cls, FixedFeeSystemContractRequest)
 ]
 
 
@@ -28,6 +43,16 @@ def test_latest_fork_lists_every_request_class() -> None:
     """The newest fork lists every request class any fork defines."""
     assert set(get_forks()[-1].system_contract_request_types()) == set(
         REQUEST_CLASSES
+    )
+
+
+def test_queued_request_classes_partition_into_dynamic_and_fixed() -> None:
+    """Every queued request class is either dynamic-fee or fixed-fee."""
+    assert set(DYNAMIC_FEE_REQUEST_CLASSES) | set(
+        FIXED_FEE_REQUEST_CLASSES
+    ) == set(QUEUED_REQUEST_CLASSES)
+    assert not (
+        set(DYNAMIC_FEE_REQUEST_CLASSES) & set(FIXED_FEE_REQUEST_CLASSES)
     )
 
 
@@ -52,14 +77,18 @@ def test_record_slots_follow_the_queue_layout(
     assert request_class.record_slots(2, 2) == list(
         range(4 + 2 * width, 4 + 4 * width)
     )
-    assert request_class.empty_block_bal_item_count() == 5
+    assert request_class.empty_block_bal_item_count() == (
+        1 + len(request_class.header_slots())
+    )
 
 
-@pytest.mark.parametrize("request_class", QUEUED_REQUEST_CLASSES)
+@pytest.mark.parametrize("request_class", DYNAMIC_FEE_REQUEST_CLASSES)
 def test_enqueue_fees_by_processing_mode(
-    request_class: type[FeeSystemContractRequest],
+    request_class: type[DynamicFeeSystemContractRequest],
 ) -> None:
     """Fees rise within a block only for call-processed queues."""
+    assert request_class.header_slots() == [0, 1, 2, 3]
+    assert request_class.empty_block_bal_item_count() == 5
     target = request_class.target_per_block
     fees = request_class.get_enqueue_fees(target + 3)
     if request_class.excess_fee_processing == "block":
@@ -74,35 +103,18 @@ def test_enqueue_fees_by_processing_mode(
         raise ValueError(request_class.excess_fee_processing)
 
 
-@pytest.mark.parametrize("request_class", QUEUED_REQUEST_CLASSES)
-def test_pre_fork_fee_comes_with_its_excess(
-    request_class: type[FeeSystemContractRequest],
+@pytest.mark.parametrize("request_class", FIXED_FEE_REQUEST_CLASSES)
+def test_fixed_fee_ignores_excess_and_count(
+    request_class: type[FixedFeeSystemContractRequest],
 ) -> None:
-    """A class sets the fixed fee together with the excess that selects it."""
-    assert (request_class.excess_pre_fork is None) == (
-        request_class.pre_fork_fee is None
-    )
-
-
-@pytest.mark.parametrize(
-    "request_class",
-    [cls for cls in QUEUED_REQUEST_CLASSES if cls.excess_pre_fork is not None],
-)
-def test_pre_fork_fee_ignores_count_and_resets_excess(
-    request_class: type[FeeSystemContractRequest],
-) -> None:
-    """
-    While `excess_pre_fork` is stored the fee is fixed, however many
-    requests the block has, and the first system call leaves a zero excess.
-    """
-    excess = request_class.excess_pre_fork
-    fee = request_class.pre_fork_fee
-    assert excess is not None and fee is not None
-    above_target = request_class.target_per_block + 5
-
-    assert request_class.get_fee(excess) == fee
-    assert request_class.get_enqueue_fee(excess, 0) == fee
-    assert request_class.get_enqueue_fee(excess, above_target) == fee
-    assert request_class.get_excess(excess, above_target) == 0
-    # Once that call has run, the fee is the dynamic one.
-    assert request_class.get_enqueue_fees(1) == [request_class.get_fee(0)]
+    """A fixed-fee queue charges one constant fee and leaves slot 1 unused."""
+    fee = request_class.fixed_fee
+    assert fee > 0
+    assert request_class.header_slots() == [0, 2, 3]
+    assert request_class.empty_block_bal_item_count() == 4
+    assert request_class.get_fee(0) == fee
+    assert request_class.get_fee(100) == fee
+    assert request_class.get_enqueue_fee(0, 0) == fee
+    assert request_class.get_enqueue_fee(100, 100) == fee
+    assert request_class.get_enqueue_fees(5) == [fee] * 5
+    assert request_class.get_excess(100, 100) == 0

@@ -95,16 +95,9 @@ def included_requests(
                 if request_type not in seen_types:
                     seen_types.append(request_type)
                 if isinstance(request, FeeSystemContractRequest):
-                    current_excess = excess[request_type]
-                    if request.excess_fee_processing == "call":
-                        # The contract adds the requests already queued this
-                        # block beyond the target onto the stored excess.
-                        current_excess += max(
-                            len(current[request_type])
-                            - request.target_per_block,
-                            0,
-                        )
-                    minimum_fee = request.get_fee(current_excess)
+                    minimum_fee = request.get_enqueue_fee(
+                        excess[request_type], len(current[request_type])
+                    )
                     # Write the correct fee if unset regardless of validity
                     if "fee" not in request.model_fields_set:
                         request.fee = minimum_fee
