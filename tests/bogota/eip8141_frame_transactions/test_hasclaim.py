@@ -31,16 +31,13 @@ from execution_testing import (
 from execution_testing import Macros as Om
 
 from .helpers import APPROVE_ALL
-from .proof_helpers import DIGEST
+from .proof_helpers import DIGEST, LEANSPHINCS_KEY
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8141.version
 
 pytestmark = pytest.mark.valid_from("Bogota")
-
-SENTINEL = 0xBA5E
-"""Value a result slot holds until the instruction's result is stored."""
 
 KEY = Hash(0xC1A1)
 """Key of the claims proven under a contract verifier."""
@@ -152,11 +149,15 @@ def test_hasclaim_operands(
         "digest_other_bit": digest ^ 1,
         "zero": 0,
     }
-    recorder = pre.deploy_contract(
-        code=Op.SSTORE(0, Op.HASCLAIM(words[verifier], words[key], words[msg]))
-        + Op.STOP,
-        storage={0: SENTINEL},
+    storage = Storage()
+    code = (
+        Op.SSTORE(
+            storage.store_next(int(proven), "proven"),
+            Op.HASCLAIM(words[verifier], words[key], words[msg]),
+        )
+        + Op.STOP
     )
+    recorder = pre.deploy_contract(code=code, storage=storage.canary())
     tx = Transaction(
         sender=sender,
         frames=[
@@ -174,8 +175,54 @@ def test_hasclaim_operands(
     state_test(
         pre=pre,
         tx=tx,
-        post={recorder: Account(storage={0: int(proven)})},
+        post={recorder: Account(storage=storage)},
     )
+
+
+def test_hasclaim_leansphincs_key(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Test for a leanSPHINCS claim under the words its key could be taken
+    for: the claim is under the hash of the public key, and under neither
+    the public key's first bytes nor the address the hash gives.
+    """
+    sender = pre.fund_eoa()
+    key = bytes(LEANSPHINCS_KEY)
+    storage = Storage()
+    code = (
+        Op.SSTORE(
+            storage.store_next(1, "hash"),
+            explicit_claim(Spec.LEANSPHINCS_VERIFIER, Hash(key)),
+        )
+        + Op.SSTORE(
+            storage.store_next(0, "public_key_start"),
+            explicit_claim(
+                Spec.LEANSPHINCS_VERIFIER,
+                Hash(LEANSPHINCS_KEY.public_key[:32]),
+            ),
+        )
+        + Op.SSTORE(
+            storage.store_next(0, "address"),
+            explicit_claim(
+                Spec.LEANSPHINCS_VERIFIER,
+                Hash(key[12:], left_padding=True),
+            ),
+        )
+        + Op.STOP
+    )
+    recorder = pre.deploy_contract(code=code, storage=storage.canary())
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            Frame.proof(LEANSPHINCS_KEY, msg=DIGEST),
+            Frame.verify(),
+            Frame.sender(target=recorder),
+        ],
+    )
+    state_test(pre=pre, tx=tx, post={recorder: Account(storage=storage)})
 
 
 def test_hasclaim_without_proof_frames(
@@ -328,9 +375,7 @@ def claim_context_test(
     proof = contract_claim(verifier)
     if mode in (Spec.MODE_DEFAULT, Spec.MODE_SENDER):
         sender = pre.fund_eoa()
-        recorder = pre.deploy_contract(
-            code=Op.SSTORE(0, result) + Op.STOP, storage={0: SENTINEL}
-        )
+        recorder = pre.deploy_contract(code=Op.SSTORE(0, result) + Op.STOP)
         tx = Transaction(
             sender=sender,
             frames=[
@@ -502,9 +547,7 @@ def test_hasclaim_claim_set(
         )
         + Op.STOP
     )
-    recorder = pre.deploy_contract(
-        code=code, storage=dict.fromkeys(storage, SENTINEL)
-    )
+    recorder = pre.deploy_contract(code=code, storage=storage.canary())
     tx = Transaction(
         sender=sender,
         frames=[
@@ -540,13 +583,14 @@ def test_hasclaim_after_reverted_execution(
     record = Op.SSTORE(0, explicit_claim(verifier))
     if failure == "reverted_inner_call":
         record = Op.POP(Op.CALL(gas=Op.GAS, address=reverter)) + record
-    recorder = pre.deploy_contract(
-        code=record + Op.STOP, storage={0: SENTINEL}
-    )
+    recorder_code = record + Op.STOP
+    recorder = pre.deploy_contract(code=recorder_code)
     reverting = Frame.sender(
         target=reverter, code=reverter_code, outcome=FrameOutcome.REVERT
     )
-    recording = Frame.sender(target=recorder, pin_gas=False)
+    recording = Frame.sender(
+        target=recorder, code=recorder_code, pin_gas=False
+    )
     frames: List[Frame]
     match failure:
         case "reverted_frame":
@@ -610,9 +654,7 @@ def test_hasclaim_verifier_of_null_target_proof(
         )
         + Op.STOP
     )
-    recorder = pre.deploy_contract(
-        code=code, storage=dict.fromkeys(storage, SENTINEL)
-    )
+    recorder = pre.deploy_contract(code=code, storage=storage.canary())
     tx = Transaction(
         sender=sender,
         nonce=1,

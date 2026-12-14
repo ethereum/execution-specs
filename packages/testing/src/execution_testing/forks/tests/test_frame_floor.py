@@ -28,7 +28,10 @@ from execution_testing.forks import Bogota
         pytest.param(Frame.default(data=bytes(56)), id="data_56_bytes"),
         pytest.param(Frame.default(data=bytes(1 << 16)), id="data_64_kib"),
         pytest.param(Frame.proof(EOA(key=1)), id="unsigned_secp256k1_proof"),
-        pytest.param(Frame.proof(P256Signer(1)), id="unsigned_p256_proof"),
+        pytest.param(
+            Frame.proof(P256Signer(1), target=Address(0xC0DE)),
+            id="unsigned_p256_proof",
+        ),
         pytest.param(
             Frame.proof(LeanSphincsKey(b"\x11" * 32)),
             id="unsigned_leansphincs_proof",

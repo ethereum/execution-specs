@@ -205,15 +205,8 @@ class GasCosts:
     [v]: ref:ethereum.forks.bogota.vm.protocol_verifiers.secp256k1.secp256k1_verifier
     """  # noqa: E501
 
-    PROTOCOL_VERIFIER_P256: Final[ExecutionGas] = ExecutionGas(Uint(6900))
-    """
-    Cost of the [`p256_verifier`][v] protocol verifier on every input.
-
-    [v]: ref:ethereum.forks.bogota.vm.protocol_verifiers.p256.p256_verifier
-    """
-
     PROTOCOL_VERIFIER_LEANSPHINCS: Final[ExecutionGas] = ExecutionGas(
-        Uint(13200)
+        Uint(21200)
     )
     """
     Cost of the [`leansphincs_verifier`][v] protocol verifier on every
