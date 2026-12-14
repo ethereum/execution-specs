@@ -309,7 +309,7 @@ def outcome_tail(outcome: FrameOutcome) -> Bytecode:
 
 
 class WarmingEnding(StrEnum):
-    """How the frames of an `WarmingFrames` end."""
+    """How the frames of a `WarmingFrames` end."""
 
     SUCCESS = auto()
     """The accessing frame succeeds alone."""
