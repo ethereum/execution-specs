@@ -1019,17 +1019,38 @@ def test_proof_frame_warms_nothing_for_later_proofs(
     expect_outcome(state_test, pre, fork, sender, target, tx, False)
 
 
+@pytest.mark.parametrize(
+    "calls_precompile",
+    [
+        pytest.param(False, id="verifier_stops"),
+        pytest.param(True, id="verifier_calls_precompile"),
+    ],
+)
 def test_proof_frame_warms_nothing_for_later_frames(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    calls_precompile: bool,
 ) -> None:
     """
     Measure a body frame's access to a contract verifier as cold after a
-    proof frame called it.
+    proof frame called it, also when the verifier made a call of its own
+    to a precompile.
     """
     sender = pre.fund_eoa()
-    verifier = accepting_verifier(pre)
+    if calls_precompile:
+        # The claim fails unless the call succeeds, so a valid
+        # transaction shows the verifier made it.
+        verifier = accepting_verifier(
+            pre,
+            Conditional(
+                condition=Op.STATICCALL(Op.GAS, 0x04, 0, 32, 0, 32),
+                if_true=Op.STOP,
+                if_false=Op.REVERT(0, 0),
+            ),
+        )
+    else:
+        verifier = accepting_verifier(pre)
     probe_code = (
         Op.GAS
         + Op.POP(Op.EXTCODESIZE(verifier))
