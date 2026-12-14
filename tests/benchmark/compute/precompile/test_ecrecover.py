@@ -17,9 +17,6 @@ from execution_testing import (
 )
 
 from tests.benchmark.helper.precompile import Precompile, SignerKind
-from tests.bogota.eip8151_account_code_restricted_ecrecover.helpers import (
-    SECP256K1N,
-)
 from tests.bogota.eip8151_account_code_restricted_ecrecover.spec import (
     Spec as AccountCodeSpec,
 )
@@ -37,7 +34,7 @@ DIGEST = Bytes(b"ecrecover benchmark").keccak256()
         pytest.param({}, id="ecrecover"),
         pytest.param({"v": 29}, id="failure_malformed_v"),
         pytest.param({"r": 0}, id="failure_invalid_r"),
-        pytest.param({"s": SECP256K1N}, id="failure_invalid_s"),
+        pytest.param({"s": EcrecoverSpec.SECP256K1N}, id="failure_invalid_s"),
     ],
 )
 def test_ecrecover(
@@ -94,14 +91,18 @@ def stepping_input(signer: EOA, *, at_infinity: bool = False) -> bytes:
     key = int.from_bytes(signer.key)
     s_step = (
         signature.s
-        * pow(signature.msg_hash + signature.r * key, -1, SECP256K1N)
-        % SECP256K1N
+        * pow(
+            signature.msg_hash + signature.r * key,
+            -1,
+            EcrecoverSpec.SECP256K1N,
+        )
+        % EcrecoverSpec.SECP256K1N
     )
     if at_infinity:
         # Recovery yields `(s * R - hash * G) / r` with `R = nonce * G`,
         # which is the point at infinity when `s = hash / nonce`.
         signature = replace(
-            signature, s=signature.msg_hash * s_step % SECP256K1N
+            signature, s=signature.msg_hash * s_step % EcrecoverSpec.SECP256K1N
         )
     return bytes(signature) + s_step.to_bytes(32, "big")
 
@@ -129,7 +130,9 @@ def stepping_recovery(input_offset: int) -> Bytecode:
         ),
     ) + Op.MSTORE(
         s_offset,
-        Op.ADDMOD(Op.MLOAD(s_offset), Op.MLOAD(step_offset), SECP256K1N),
+        Op.ADDMOD(
+            Op.MLOAD(s_offset), Op.MLOAD(step_offset), EcrecoverSpec.SECP256K1N
+        ),
     )
 
 

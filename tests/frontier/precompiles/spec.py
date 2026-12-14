@@ -46,5 +46,9 @@ class Spec:
     """Parameters for the frontier precompiles."""
 
     ECRECOVER = Address(0x01)
+    SECP256K1N = (
+        0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+    )
+    """Order of the secp256k1 group, the bound on a valid `r` and `s`."""
     SHA256 = Address(0x02)
     RIPEMD160 = Address(0x03)
