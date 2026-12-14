@@ -34,8 +34,8 @@ from execution_testing import (
 )
 
 from .helpers import APPROVE_ALL, BASE_FEE, PRIORITY_FEE
-from .proof_helpers import DIGEST, protocol_verifier_proof
-from .spec import ref_spec_8141
+from .proof_helpers import DIGEST, P256_SIGNER, protocol_verifier_proof
+from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8141.version
@@ -391,3 +391,107 @@ def test_verifier_address_as_sender(
     ).resolve_frames(fork)
 
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
+
+
+@pytest.mark.pre_alloc_mutable
+@pytest.mark.with_all_call_opcodes
+def test_call_runs_code_at_removed_p256_verifier(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    call_opcode: Op,
+) -> None:
+    """
+    Call the address of the removed P-256 protocol verifier, which holds
+    code: the address is an ordinary account, so the call runs its code
+    and succeeds instead of halting.
+    """
+    verifier_code = Op.MSTORE(0, 1) + Op.RETURN(0, 32)
+    pre.deploy_contract(address=Spec.REMOVED_P256_VERIFIER, code=verifier_code)
+
+    storage = Storage()
+    code = (
+        Op.SSTORE(
+            storage.store_next(1, "call result"),
+            call_opcode(gas=Op.GAS, address=Spec.REMOVED_P256_VERIFIER),
+        )
+        + Op.SSTORE(
+            storage.store_next(32, "return data size"), Op.RETURNDATASIZE
+        )
+        + Op.SSTORE(
+            storage.store_next(len(verifier_code), "code size"),
+            Op.EXTCODESIZE(Spec.REMOVED_P256_VERIFIER),
+        )
+    )
+    caller = pre.deploy_contract(code=code, storage=storage.canary())
+
+    state_test(
+        pre=pre,
+        tx=Transaction(sender=pre.fund_eoa(), to=caller),
+        post={caller: Account(storage=storage)},
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@pytest.mark.parametrize(
+    "valid",
+    [
+        pytest.param(True, id="code_accepts_invalid_proof"),
+        pytest.param(
+            False,
+            id="code_rejects_valid_proof",
+            marks=pytest.mark.exception_test,
+        ),
+    ],
+)
+def test_proof_frame_runs_code_at_removed_p256_verifier(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    valid: bool,
+) -> None:
+    """
+    Prove a P-256 claim with a proof frame targeting the address of the
+    removed P-256 protocol verifier: the address is a contract verifier,
+    so its code decides the claim, not the P-256 signature. An invalid
+    signature holds under code that accepts it, a valid one fails under
+    code that rejects it, and the call accesses the account.
+    """
+    pre.deploy_contract(
+        address=Spec.REMOVED_P256_VERIFIER,
+        code=Op.STOP if valid else Op.REVERT(0, 0),
+    )
+    sender = pre.fund_eoa()
+    proof = Frame.proof(
+        P256_SIGNER,
+        msg=DIGEST,
+        target=Spec.REMOVED_P256_VERIFIER,
+        gas_limit=50_000,
+    )
+    if valid:
+        # Off the curve: the removed verifier would have rejected it.
+        proof.data = Bytes(proof.data[:-1] + bytes([proof.data[-1] ^ 1]))
+
+    tx = Transaction(
+        sender=sender,
+        frames=[Frame.proof(sender), proof, Frame.verify()],
+        error=(
+            None
+            if valid
+            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
+        ),
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce=1 if valid else 0)},
+        expected_block_access_list=(
+            BlockAccessListExpectation(
+                account_expectations={
+                    Spec.REMOVED_P256_VERIFIER: BalAccountExpectation.empty()
+                }
+            )
+            if valid
+            else None
+        ),
+    )

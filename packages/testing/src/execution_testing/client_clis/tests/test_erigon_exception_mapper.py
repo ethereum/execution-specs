@@ -1,4 +1,4 @@
-"""Test Erigon fee error mappings across frame transaction encodings."""
+"""Test Erigon frame transaction error mappings."""
 
 import pytest
 
@@ -29,4 +29,15 @@ def test_frame_fee_overflow(field: str) -> None:
     )
     assert ErigonExceptionMapper().message_to_exception(message) == [
         TransactionException.GASPRICE_OVERFLOW
+    ]
+
+
+def test_non_empty_frame_nonce_keys() -> None:
+    """Map a non-empty reserved nonce key list to invalid frame format."""
+    message = (
+        "rlp: input list has too many elements for types.FrameNonceKeys, "
+        "decoding into (types.frameTransactionRLP).NonceKeys"
+    )
+    assert ErigonExceptionMapper().message_to_exception(message) == [
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT
     ]

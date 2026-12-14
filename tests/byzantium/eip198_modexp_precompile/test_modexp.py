@@ -20,7 +20,7 @@ from execution_testing.base_types.base_types import (
     FixedSizeBytes,
 )
 
-from .helpers import ModExpInput, ModExpOutput
+from .helpers import ModExpInput, ModExpOutput, saturated_word_case
 
 REFERENCE_SPEC_GIT_PATH = "EIPS/eip-198.md"
 REFERENCE_SPEC_VERSION = "5c8f066acb210c704ef80c1033a941aa5374aac5"
@@ -456,6 +456,20 @@ REFERENCE_SPEC_VERSION = "5c8f066acb210c704ef80c1033a941aa5374aac5"
             ModExpOutput(returned_data="0x" + "00" * 127 + "09"),
             id="modexp_9_37111_37111_1000000",
         ),
+        # Odd moduli of mostly all-ones 64-bit words, for the rare carries of
+        # multi-word multiplication: 1 to 3 words, then at least two word
+        # counts for each nonzero remainder mod 4.
+        *[
+            pytest.param(
+                *saturated_word_case(shape, words),
+                id=f"{shape}-{words}-words",
+            )
+            for shape, word_counts in (
+                ("base-mod-minus-one", (1, 2, 3, 5, 6, 11, 13, 34, 63)),
+                ("mod-all-ones", (1, 10, 65)),
+            )
+            for words in word_counts
+        ],
     ],
     ids=lambda param: param.__repr__(),  # only required to remove parameter
     # names (input/output)

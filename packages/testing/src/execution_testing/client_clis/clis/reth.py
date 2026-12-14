@@ -207,6 +207,9 @@ class RethExceptionMapper(ExceptionMapper):
         ),
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             r"invalid EIP-8141 frame format:|"
+            r"invalid EIP-8141 proof frame|"
+            r"nonce keys must be empty|"
+            r"too many EIP-8141 frames|"
             r"invalid EIP-8141 address length|"
             r"invalid EIP-8141 frame mode|"
             r"invalid EIP-8141 signature scheme|"
@@ -227,6 +230,7 @@ class RethExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"EIP-8141 SENDER frame executed before execution approval|"
             r"EIP-8141 VERIFY frame failed|"
+            r"EIP-8141 proof frame failed|"
             r"EIP-8141 transaction did not approve a payer"
         ),
     }

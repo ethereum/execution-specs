@@ -10,8 +10,6 @@ receives the tip per gas on the gas used, capped by what the escrow still
 holds.
 """
 
-from typing import List
-
 import pytest
 from execution_testing import (
     Account,
@@ -19,12 +17,10 @@ from execution_testing import (
     Environment,
     Fork,
     Frame,
-    Hash,
     Op,
     StateTestFiller,
     Transaction,
     TransactionException,
-    add_kzg_version,
 )
 
 from ...cancun.eip4844_blobs.spec import SpecHelpers as BlobSpecHelpers
@@ -32,6 +28,7 @@ from .helpers import (
     BASE_FEE,
     PRIORITY_FEE,
     as_sent,
+    blob_versioned_hashes,
     fee_budget,
 )
 from .spec import Spec, ref_spec_8141
@@ -51,9 +48,8 @@ PROBE_STATE_GAS = 1_000_000
 """State budget of a probe frame, covering the slot it creates."""
 
 
-def blob_versioned_hashes(count: int) -> List[Hash]:
-    """Return `count` versioned hashes for the transaction to carry."""
-    return add_kzg_version(list(range(1, count + 1)), 1)
+FLOOR_ANCHOR_DATA_LENGTH = 4096
+"""Frame data whose calldata floor outweighs the frames' default budgets."""
 
 
 @pytest.mark.parametrize(
@@ -74,26 +70,41 @@ def blob_versioned_hashes(count: int) -> List[Hash]:
         pytest.param(1, id="one_blob"),
     ],
 )
+@pytest.mark.parametrize("anchor", ["standard", "floor"])
 def test_max_fee_boundary(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     blob_count: int,
+    anchor: str,
     budget_delta: int,
 ) -> None:
     """
     Admit a transaction whose `max_fee` covers exactly its worst case,
-    blob gas included, and reject one a wei short of it.
+    blob gas included, and reject one a wei short of it. The worst case
+    is `max_gas`, set by the frames' budgets or by the calldata floor
+    plus the state budgets.
     """
     sender = pre.fund_eoa(amount=FUNDS)
     target = pre.deploy_contract(code=Op.STOP)
+    if anchor == "standard":
+        data = b""
+    elif anchor == "floor":
+        data = bytes(FLOOR_ANCHOR_DATA_LENGTH)
+    else:
+        raise ValueError(f"unknown anchor: {anchor}")
     frames = [
         Frame.verify(state_gas_limit=0),
-        Frame.default(target=target),
+        Frame.default(target=target, data=data),
     ]
-    required_max_fee = fee_budget(
-        fork, sender, frames, blob_count=blob_count
-    ).required_max_fee
+    budget = fee_budget(fork, sender, frames, blob_count=blob_count)
+    required_max_fee = budget.required_max_fee
+    sent = as_sent(sender, frames)
+    floor_anchor = fork.frame_transaction_data_floor_cost_calculator()(
+        frames=sent
+    ) + sum(int(frame.state_gas_limit) for frame in sent)
+    # The premise of each case: which anchor sets `max_gas`.
+    assert (budget.max_gas == floor_anchor) == (anchor == "floor")
 
     tx = Transaction(
         sender=sender,

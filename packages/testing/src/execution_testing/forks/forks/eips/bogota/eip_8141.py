@@ -10,13 +10,15 @@ https://eips.ethereum.org/EIPS/eip-8141
 from dataclasses import replace
 from typing import Callable, Dict, List, Mapping, Sequence
 
+from ethereum_types.numeric import Uint
+
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     PROOF_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     Address,
     Bytes,
+    encoded_size,
 )
 from execution_testing.base_types.conversions import BytesConvertible
 from execution_testing.vm import OpcodeBase, Opcodes
@@ -47,6 +49,7 @@ class _DatalessFrame:
     value = 0
     target = None
     mode = 0
+    flags = 0
 
 
 _DATALESS_FRAME = _DatalessFrame()
@@ -78,14 +81,13 @@ class EIP8141(BaseFork):
     @classmethod
     def protocol_verifiers(cls) -> List[Address]:
         """
-        Add the secp256k1, P-256 and leanSPHINCS protocol verifiers.
+        Add the secp256k1 and leanSPHINCS protocol verifiers.
 
         They are not precompiles: each is valid only as the verifier of
         a proof frame, and any other message call to one halts.
         """
         return [
             SECP256K1_VERIFIER,
-            P256_VERIFIER,
             LEANSPHINCS_VERIFIER,
         ] + super(EIP8141, cls).protocol_verifiers()
 
@@ -100,8 +102,7 @@ class EIP8141(BaseFork):
             TX_FRAME_INTRINSIC=12_000,
             TX_PER_FRAME=475,
             PROTOCOL_VERIFIER_SECP256K1=3_000,
-            PROTOCOL_VERIFIER_P256=6_900,
-            PROTOCOL_VERIFIER_LEANSPHINCS=13_200,
+            PROTOCOL_VERIFIER_LEANSPHINCS=21_200,
         )
 
     @classmethod
@@ -199,32 +200,43 @@ class EIP8141(BaseFork):
         )
 
     @classmethod
+    def _frame_encoded_size(cls, frame: FrameGasInfo) -> int:
+        """
+        Return the length of the frame's RLP encoding in the transaction
+        payload, `[mode, flags, target, [execution, state], value, data]`.
+        """
+        target = b"" if frame.target is None else bytes(Bytes(frame.target))
+        return encoded_size(
+            [
+                Uint(int(frame.mode)),
+                Uint(int(frame.flags)),
+                target,
+                [Uint(int(frame.gas_limit)), Uint(int(frame.state_gas_limit))],
+                Uint(int(frame.value)),
+                bytes(Bytes(frame.data)),
+            ]
+        )
+
+    @classmethod
     def frame_transaction_data_floor_cost_calculator(
         cls,
     ) -> FrameTransactionDataFloorCostCalculator:
         """
         Frame transaction data floor cost is introduced.
 
-        Every charged byte counts uniformly at the floor price on top
-        of the costs the transaction always pays regardless of
-        execution.
+        Every byte of every encoded frame counts at the floor price of
+        a non-zero byte, on top of the base cost. The per-frame and
+        value transfer costs stay out of the floor.
         """
         gas_costs = cls.gas_costs()
+        floor_per_byte = 4 * gas_costs.TX_DATA_TOKEN_FLOOR
 
-        def fn(
-            *,
-            frames: Sequence[FrameGasInfo] | int,
-            sender: BytesConvertible | None = None,
-        ) -> int:
-            frame_list = cls._frame_list(frames)
-            data_length = sum(
-                len(data)
-                for data in cls._frame_transaction_charged_bytes(frame_list)
+        def fn(*, frames: Sequence[FrameGasInfo]) -> int:
+            content_bytes = sum(
+                cls._frame_encoded_size(frame) for frame in frames
             )
-            return cls._frame_transaction_base_cost(frame_list, sender) + (
-                data_length
-                * gas_costs.TX_DATA_TOKEN_STANDARD
-                * gas_costs.TX_DATA_TOKEN_FLOOR
+            return (
+                gas_costs.TX_FRAME_INTRINSIC + content_bytes * floor_per_byte
             )
 
         return fn
@@ -312,8 +324,7 @@ class EIP8141(BaseFork):
             )
             return max(
                 standard_gas_limit,
-                floor_cost_calculator(frames=frame_list, sender=sender)
-                + total_state_gas,
+                floor_cost_calculator(frames=frame_list) + total_state_gas,
             )
 
         return fn

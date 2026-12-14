@@ -726,20 +726,22 @@ def calculate_frame_transaction_intrinsic_cost(
     execution gas budget, and verifying a proof is paid from its proof
     frame's.
 
-    The calldata floor of [EIP-7976] counts every charged byte uniformly
-    and is anchored on the costs the transaction always pays regardless
-    of execution — the base cost, the per-frame cost, and the value
-    transfer cost — so it never undercuts the transaction's own
-    intrinsic base.
+    The calldata floor prices every byte of every frame, as encoded in
+    the transaction payload, at [`TX_FRAME_FLOOR_PER_BYTE`][fpb] on top
+    of the base cost. The per-frame and value transfer costs price work,
+    not bytes, and stay out of it. A proof frame's `data` is at least
+    [`PROOF_CLAIM_LENGTH`][pcl] bytes, so its encoded length depends only
+    on the committed length of its proof.
 
-    [EIP-7976]: https://eips.ethereum.org/EIPS/eip-7976
+    [fpb]: ref:ethereum.forks.bogota.vm.gas.GasCosts.TX_FRAME_FLOOR_PER_BYTE
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [pcl]: ref:ethereum.forks.bogota.transactions.frame_transaction.PROOF_CLAIM_LENGTH
     """  # noqa: E501
     from ..vm.gas import GasCosts
     from . import IntrinsicGasCost, count_tokens_in_data
 
     tokens = Uint(0)
-    data_length = Uint(0)
+    content_bytes = Uint(0)
     value_transfer_gas = Uint(0)
     for frame in tx.frames:
         if frame.mode == FrameMode.PROOF:
@@ -748,7 +750,7 @@ def calculate_frame_transaction_intrinsic_cost(
             tokens += proof_length * Uint(4)
         else:
             tokens += count_tokens_in_data(frame.data)
-        data_length += ulen(frame.data)
+        content_bytes += ulen(rlp.encode(frame))
         if (
             frame.value > U256(0)
             and isinstance(frame.to, Address)
@@ -756,20 +758,18 @@ def calculate_frame_transaction_intrinsic_cost(
         ):
             value_transfer_gas += GasCosts.TX_VALUE_COST
 
-    # EIP-7976 floor tokens: all charged bytes count uniformly.
-    floor_tokens = data_length * Uint(4)
-
-    base_execution_gas = (
+    execution_gas = (
         GasCosts.TX_FRAME_INTRINSIC
         + ulen(tx.frames) * GasCosts.TX_PER_FRAME
         + value_transfer_gas
+        + tokens * GasCosts.TX_DATA_TOKEN_STANDARD
+    )
+    calldata_floor = (
+        GasCosts.TX_FRAME_INTRINSIC
+        + content_bytes * GasCosts.TX_FRAME_FLOOR_PER_BYTE
     )
 
     return IntrinsicGasCost(
-        execution=ExecutionGas(
-            base_execution_gas + tokens * GasCosts.TX_DATA_TOKEN_STANDARD
-        ),
-        calldata_floor=ExecutionGas(
-            base_execution_gas + floor_tokens * GasCosts.TX_DATA_TOKEN_FLOOR
-        ),
+        execution=ExecutionGas(execution_gas),
+        calldata_floor=ExecutionGas(calldata_floor),
     )

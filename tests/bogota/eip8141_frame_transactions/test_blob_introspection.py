@@ -25,11 +25,11 @@ from execution_testing import (
     StateTestFiller,
     Transaction,
     TransactionException,
-    add_kzg_version,
 )
 
 from .helpers import (
     BASE_FEE,
+    blob_versioned_hashes,
     fee_budget,
 )
 from .spec import Spec, ref_spec_8141
@@ -42,7 +42,6 @@ pytestmark = pytest.mark.valid_from("Bogota")
 BLOB_COUNT = 2
 """Blobs the probed transaction carries, so an index past the first."""
 
-BLOB_COMMITMENT_VERSION_KZG = 1
 
 MAX_PRIORITY_FEE = 3
 """A tip, so the escrow includes the largest tip the budget allows."""
@@ -65,13 +64,6 @@ SLOT_SIG_HASH = 0x04
 SLOT_FIRST_BLOBHASH = 0x10
 """`BLOBHASH(i)` is stored at `SLOT_FIRST_BLOBHASH + i`, one index past
 the last blob included."""
-
-
-def blob_versioned_hashes(count: int) -> List[Hash]:
-    """Return `count` versioned hashes for the probed transaction."""
-    return add_kzg_version(
-        list(range(1, count + 1)), BLOB_COMMITMENT_VERSION_KZG
-    )
 
 
 @pytest.mark.parametrize(

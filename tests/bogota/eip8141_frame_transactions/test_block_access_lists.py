@@ -13,7 +13,6 @@ recorded.
 import pytest
 from execution_testing import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     SECP256K1_VERIFIER,
     Account,
     Address,
@@ -33,13 +32,11 @@ from execution_testing import (
     Hash,
     LeanSphincsKey,
     Op,
-    P256Signer,
     StateTestFiller,
     Transaction,
 )
 
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
-from tests.osaka.eip7951_p256verify_precompiles.spec import Spec as Spec7951
 
 from .proof_helpers import DIGEST, protocol_verifier_proof
 from .spec import Spec, ref_spec_8141
@@ -51,9 +48,6 @@ pytestmark = pytest.mark.valid_from("Bogota")
 
 ECRECOVER_ADDRESS = EcrecoverSpec.ECRECOVER
 """The `ecrecover` precompile, which no secp256k1 proof calls."""
-
-P256VERIFY_ADDRESS = Address(Spec7951.P256VERIFY)
-"""The `P256VERIFY` precompile (EIP-7951), which no P-256 proof calls."""
 
 IDENTITY_ADDRESS = Address(0x04)
 """The identity precompile, which a contract verifier may `STATICCALL`."""
@@ -435,13 +429,13 @@ def test_bal_proof_frame_accounts(
     """
     Record in the block access list the contract verifier a proof frame
     calls, and a precompile that verifier `STATICCALL`s, but neither the
-    protocol verifiers nor the `ecrecover` and `P256VERIFY` precompiles.
+    protocol verifiers nor the `ecrecover` precompile.
 
     A contract verifier is accessed by the proof frame's call (EIP-7928).
     Evaluating a protocol verifier reads no state, so it adds nothing to
-    the block access list. The secp256k1 and P-256 protocol verifiers
-    check their signatures themselves: they do not call `ecrecover` or
-    `P256VERIFY`, so neither is accessed by the transaction. The
+    the block access list. The secp256k1 protocol verifier checks its
+    signatures itself: it does not call `ecrecover`, so that precompile
+    is not accessed by the transaction. The
     distinction is invisible in state -- none of these addresses has
     storage, balance or nonce to change -- but the BAL is committed to
     in the block header, so it alone shows the difference.
@@ -459,7 +453,6 @@ def test_bal_proof_frame_accounts(
             # Proof 0 authorizes the default code; no frame references
             # the others.
             Frame.proof(sender),
-            Frame.proof(P256Signer(1)),
             Frame.proof(LeanSphincsKey(b"\x01" * 32), msg=Hash(1)),
             Frame.proof(
                 key=Hash(1),
@@ -481,10 +474,8 @@ def test_bal_proof_frame_accounts(
                 IDENTITY_ADDRESS: BalAccountExpectation.empty(),
                 # `None` asserts absence.
                 SECP256K1_VERIFIER: None,
-                P256_VERIFIER: None,
                 LEANSPHINCS_VERIFIER: None,
                 ECRECOVER_ADDRESS: None,
-                P256VERIFY_ADDRESS: None,
             },
         ),
     )

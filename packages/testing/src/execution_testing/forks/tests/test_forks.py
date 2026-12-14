@@ -11,7 +11,6 @@ from pydantic import BaseModel
 
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     SECP256K1_VERIFIER,
     BlobSchedule,
 )
@@ -429,7 +428,6 @@ def test_protocol_verifiers() -> None:
     assert Amsterdam.protocol_verifiers() == []
     assert Bogota.protocol_verifiers() == [
         SECP256K1_VERIFIER,
-        P256_VERIFIER,
         LEANSPHINCS_VERIFIER,
     ]
     assert not set(Bogota.protocol_verifiers()) & set(Bogota.precompiles())
