@@ -315,6 +315,50 @@ def test_bal_unaffordable_designation_absent(
     )
 
 
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(Spec.MODE_DEFAULT, id="default_frame"),
+        pytest.param(Spec.MODE_SENDER, id="sender_frame"),
+    ],
+)
+@pytest.mark.with_all_delegation_designations
+def test_bal_designation_without_account(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    mode: int,
+) -> None:
+    """
+    File a frame target's designated address in the BAL as a bare
+    access when no account exists there: resolution reads the address,
+    paying its cold access, and runs empty code without creating it.
+    """
+    sender = pre.fund_eoa()
+    delegate = pre.nonexistent_account()
+    authority = pre.fund_eoa(delegation=delegate)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame(mode=mode, target=authority, delegated=True),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce=1), delegate: Account.NONEXISTENT},
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                authority: BalAccountExpectation.empty(),
+                delegate: BalAccountExpectation.empty(),
+            },
+        ),
+    )
+
+
 def test_bal_sponsored_payer_and_sender(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
