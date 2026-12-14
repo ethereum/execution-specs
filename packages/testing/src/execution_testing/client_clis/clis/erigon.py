@@ -148,6 +148,7 @@ class ErigonExceptionMapper(ExceptionMapper):
         ),
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             r"invalid frame count"
+            r"|frame nonce keys must be empty"
             r"|invalid frame \d+ mode or flags"
             r"|frame \d+ value requires sender mode"
             r"|frame \d+ execution approval requires sender target"
