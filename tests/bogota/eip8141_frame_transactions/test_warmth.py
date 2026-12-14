@@ -460,8 +460,22 @@ def account_read(opcode: Op, subject: Address, *, warm: bool) -> Bytecode:
         pytest.param("after_unrolled_batch", id="after_unrolled_batch"),
     ],
 )
-@pytest.mark.parametrize("access", ["read", "target", "delegate"])
-@pytest.mark.parametrize("seeded", ["sender", "coinbase", "precompile"])
+@pytest.mark.parametrize(
+    "access",
+    [
+        pytest.param("read", id="access_read"),
+        pytest.param("target", id="access_target"),
+        pytest.param("delegate", id="access_delegate"),
+    ],
+)
+@pytest.mark.parametrize(
+    "seeded",
+    [
+        pytest.param("sender", id="seeded_sender"),
+        pytest.param("coinbase", id="seeded_coinbase"),
+        pytest.param("precompile", id="seeded_precompile"),
+    ],
+)
 def test_seeded_address_is_warm(
     state_test: StateTestFiller,
     env: Environment,
@@ -1689,7 +1703,13 @@ def test_protocol_verifier_in_access_list_is_warm(
         pytest.param(False, True, id="legacy_then_frame"),
     ],
 )
-@pytest.mark.parametrize("subject", ["address", "storage_key"])
+@pytest.mark.parametrize(
+    "subject",
+    [
+        pytest.param("address", id="subject_address"),
+        pytest.param("storage_key", id="subject_storage_key"),
+    ],
+)
 def test_warmth_stays_in_its_transaction(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
