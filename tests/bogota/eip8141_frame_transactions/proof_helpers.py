@@ -8,13 +8,17 @@ from execution_testing import (
     EOA,
     Address,
     Bytes,
+    Conditional,
     Frame,
     Hash,
     LeanSphincsKey,
+    Op,
     P256Signer,
     keccak256,
 )
 from spec256k1 import PrivateKey
+
+from tests.osaka.eip7951_p256verify_precompiles.spec import Spec as Spec7951
 
 from .spec import Spec
 
@@ -57,6 +61,27 @@ P256_R, P256_S, P256_QX, P256_QY = (
     for start in range(0, 128, 32)
 )
 """The words of `P256_SIGNATURE`."""
+
+P256_CONTRACT_VERIFIER_CODE = (
+    Op.CALLDATACOPY(0, 32, 160)
+    + Op.POP(Op.STATICCALL(Op.GAS, Spec7951.P256VERIFY, 0, 160, 160, 32))
+    + Conditional(
+        condition=Op.AND(
+            Op.AND(Op.EQ(Op.CALLDATASIZE, 192), Op.EQ(Op.MLOAD(160), 1)),
+            Op.EQ(Op.AND(Op.SHA3(96, 64), 2**160 - 1), Op.CALLDATALOAD(0)),
+        ),
+        if_true=Op.STOP,
+        if_false=Op.REVERT(0, 0),
+    )
+)
+"""
+A contract verifier of P-256 signatures: it accepts the proof
+`r || s || qx || qy` when the `P256VERIFY` precompile confirms it over
+`msg` and the public key hashes to `key`, within the pure context. It
+cannot check a secp256k1 signature the same way: `ecrecover` reads the
+recovered account's code under EIP-8151, so the pure context halts a
+call to it.
+"""
 
 LEANSPHINCS_KEY = LeanSphincsKey(b"\x11" * 32)
 """The leanSPHINCS key grown from the seed `0x11` repeated 32 times."""
