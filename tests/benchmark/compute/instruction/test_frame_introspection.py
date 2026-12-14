@@ -7,10 +7,10 @@ Supported Opcodes:
 - FRAMEPARAM
 - FRAMEDATALOAD
 - FRAMEDATACOPY
+- HASCLAIM
 """
 
-import math
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 from execution_testing import (
@@ -21,12 +21,15 @@ from execution_testing import (
     Fork,
     Frame,
     FrameOutcome,
+    Hash,
     JumpLoopGenerator,
     Op,
     Transaction,
 )
 
 from tests.benchmark.helper.loops import looped_opcode_count
+from tests.benchmark.helper.transactions import even_transaction_gas
+from tests.bogota.eip8141_frame_transactions.proof_helpers import DIGEST
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -52,6 +55,26 @@ def sweep(instruction: Any, indices: range, param: int) -> Bytecode:
         (Op.POP(instruction(index, param)) for index in indices),
         Bytecode(),
     )
+
+
+def loop_frame_gas(
+    transaction: Callable[..., Transaction], fork: Fork, payload_gas: int
+) -> int:
+    """
+    Return the gas of the loop frame that `transaction` takes as its first
+    argument, for the transaction to use `payload_gas`.
+    """
+    # Only the frame budget grows, so one probe large enough for the
+    # execution dimension to bind measures the fixed overhead.
+    probe_gas = payload_gas // 2
+    overhead = (
+        transaction(probe_gas, nonce=0)
+        .resolve_frames(fork, pin_total_gas=False)
+        .frame_settlement(fork)
+        .block_gas_used()
+        - probe_gas
+    )
+    return payload_gas - overhead
 
 
 @pytest.mark.repricing
@@ -309,20 +332,8 @@ def test_frame_introspection(
             **overrides,
         )
 
-    payload_gas = gas_benchmark_value // math.ceil(
-        gas_benchmark_value / min(tx_gas_limit, gas_benchmark_value)
-    )
-    # Only the frame budget grows, so one probe large enough for the
-    # execution dimension to bind measures the fixed overhead.
-    probe_gas = payload_gas // 2
-    overhead = (
-        transaction(probe_gas, nonce=0)
-        .resolve_frames(fork, pin_total_gas=False)
-        .frame_settlement(fork)
-        .block_gas_used()
-        - probe_gas
-    )
-    frame_gas = payload_gas - overhead
+    payload_gas = even_transaction_gas(gas_benchmark_value, tx_gas_limit)
+    frame_gas = loop_frame_gas(transaction, fork, payload_gas)
     copies = gas_benchmark_value // payload_gas
 
     benchmark_test(
@@ -331,4 +342,70 @@ def test_frame_introspection(
         tx=transaction(frame_gas),
         expected_opcode_count=copies
         * looped_opcode_count(opcode, attack_block, frame_gas, fork),
+    )
+
+
+@pytest.mark.repricing
+def test_hasclaim(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    tx_gas_limit: int,
+) -> None:
+    """
+    Benchmark `HASCLAIM` testing for a claim that no proof frame proves,
+    so it compares the claim of every proof frame of the transaction.
+    """
+    sender = pre.fund_eoa()
+    verifier = pre.deploy_contract(code=Op.STOP)
+    key = Hash(1)
+    # Every proof frame claims the same verifier and key, so each one
+    # differs from the claim tested only in its message.
+    attack_block = Op.POP(Op.HASCLAIM(verifier, key, 0))
+    loop = JumpLoopGenerator(attack_block=attack_block).deploy_contracts(
+        pre=pre, fork=fork
+    )
+
+    def transaction(frame_gas: int, **overrides: Any) -> Transaction:
+        return Transaction(
+            sender=sender,
+            frames=[
+                Frame.proof(sender),
+                *(
+                    Frame.proof(
+                        target=verifier,
+                        key=key,
+                        msg=DIGEST,
+                        proof=b"",
+                        code=Op.STOP,
+                        gas_limit_delta=0,
+                    )
+                    for _ in range(Spec.MAX_FRAMES - 3)
+                ),
+                Frame.verify(
+                    code=Bytecode(),
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                ),
+                Frame.default(
+                    target=loop,
+                    gas_limit=frame_gas,
+                    state_gas_limit=0,
+                    outcome=FrameOutcome.HALT,
+                ),
+            ],
+            **overrides,
+        )
+
+    payload_gas = even_transaction_gas(gas_benchmark_value, tx_gas_limit)
+    frame_gas = loop_frame_gas(transaction, fork, payload_gas)
+    copies = gas_benchmark_value // payload_gas
+
+    benchmark_test(
+        pre=pre,
+        target_opcode=Op.HASCLAIM,
+        tx=transaction(frame_gas),
+        expected_opcode_count=copies
+        * looped_opcode_count(Op.HASCLAIM, attack_block, frame_gas, fork),
     )
