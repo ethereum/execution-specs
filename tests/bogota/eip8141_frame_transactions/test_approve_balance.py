@@ -59,8 +59,7 @@ pytestmark = pytest.mark.valid_from("Bogota")
         # Half the full tip fits in the budget, so `max_cost` is the base
         # fee cost plus that half, all of `max_fee`.
         pytest.param("partial_tip", id="partial_tip"),
-        # The tip per gas times `max_gas` exceeds 256 bits, so `max_cost`
-        # is all of `max_fee`, while the product's low 256 bits are zero.
+        # A tip product past 256 bits escrows all of `max_fee`.
         pytest.param("tip_beyond_256_bits", id="tip_beyond_256_bits"),
     ],
 )
@@ -85,8 +84,7 @@ def test_sender_balance_covers_max_cost(
         "surplus_without_tip": 0,
         "surplus_with_tip": PRIORITY_FEE,
         "partial_tip": PRIORITY_FEE,
-        # Twice 2**255 is 2**256, so its product with an even `max_gas`
-        # has zero low 256 bits.
+        # 2**255 times an even `max_gas` wraps to zero.
         "tip_beyond_256_bits": 2**255,
     }[budget]
     full_tip = PRIORITY_FEE * max_gas
@@ -108,8 +106,7 @@ def test_sender_balance_covers_max_cost(
         budget in ("exact_budget", "partial_tip", "tip_beyond_256_bits")
     )
     if budget == "tip_beyond_256_bits":
-        # The premise: the escrow the product's low 256 bits would give is
-        # within the balance one wei short of `max_cost`.
+        # Premise: the wrapped escrow fits in a balance one wei short.
         wrapped_max_cost = required_max_fee + (priority_fee * max_gas) % 2**256
         assert wrapped_max_cost < max_cost - 1
     pre.fund_address(sender, max_cost + balance_delta)
@@ -129,16 +126,13 @@ def test_sender_balance_covers_max_cost(
     if balance_delta:
         post = Account(nonce_change=0, balance_change=0)
     else:
-        # The payer pays the base fee and the tip on every unit of gas
-        # used, unless that exceeds `max_cost`, in which case the payer
-        # pays all of `max_cost`.
+        # The payer pays base fee plus tip per gas used, capped at `max_cost`.
         gas_used = tx.frame_settlement(fork).payer_gas_used()
         assert (gas_used * (BASE_FEE + priority_fee) > max_cost) == (
             budget == "tip_beyond_256_bits"
         )
         if budget == "tip_beyond_256_bits":
-            # The premise: the tip the product's low 256 bits would give
-            # leaves part of `max_cost` to refund.
+            # Premise: the wrapped tip leaves part of `max_cost` to refund.
             wrapped_tip = (priority_fee * gas_used) % 2**256
             assert wrapped_tip < max_cost - gas_used * BASE_FEE
         post = Account(
