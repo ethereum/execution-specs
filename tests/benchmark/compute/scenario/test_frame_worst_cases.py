@@ -27,6 +27,7 @@ from execution_testing import (
     Transaction,
 )
 
+from tests.benchmark.helper.loops import looped_opcode_count
 from tests.benchmark.helper.transactions import (
     even_transaction_gas,
 )
@@ -712,9 +713,10 @@ def test_signature_hash_reads(
     per read pays its length per read; the empty envelope is the control.
     """
     sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
-    reader = ExtCallGenerator(
-        attack_block=Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
-    ).deploy_contracts(pre=pre, fork=fork)
+    read = Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
+    reader = ExtCallGenerator(attack_block=read).deploy_contracts(
+        pre=pre, fork=fork
+    )
 
     def frames(frame_gas: int) -> List[Frame]:
         return [
@@ -746,12 +748,16 @@ def test_signature_hash_reads(
     frame_gas = payload_gas - overhead
     if frame_gas <= 0:
         pytest.skip("the envelope alone exceeds the benchmark gas value")
+    copies = gas_benchmark_value // payload_gas
 
     benchmark_test(
         pre=pre,
+        target_opcode=Op.TXPARAM,
         tx=Transaction(
             sender=sender,
             nonce=1,
             frames=frames(frame_gas),
         ),
+        expected_opcode_count=copies
+        * looped_opcode_count(Op.TXPARAM, read, frame_gas, fork),
     )

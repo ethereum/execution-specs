@@ -26,6 +26,7 @@ from execution_testing import (
     Transaction,
 )
 
+from tests.benchmark.helper.loops import looped_opcode_count
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -247,7 +248,10 @@ def sweep(instruction: Any, indices: range, param: int) -> Bytecode:
         pytest.param(
             Op.FRAMEDATACOPY,
             sum(
-                (Op.FRAMEDATACOPY(0, 0, 32, frame) for frame in DATA_FRAMES),
+                (
+                    Op.FRAMEDATACOPY(0, 0, 32, frame, data_size=32)
+                    for frame in DATA_FRAMES
+                ),
                 Bytecode(),
             ),
             id="framedatacopy_size_32",
@@ -319,9 +323,12 @@ def test_frame_introspection(
         - probe_gas
     )
     frame_gas = payload_gas - overhead
+    copies = gas_benchmark_value // payload_gas
 
     benchmark_test(
         pre=pre,
         target_opcode=opcode,
         tx=transaction(frame_gas),
+        expected_opcode_count=copies
+        * looped_opcode_count(opcode, attack_block, frame_gas, fork),
     )
