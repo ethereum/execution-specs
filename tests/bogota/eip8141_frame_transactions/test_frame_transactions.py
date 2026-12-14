@@ -252,7 +252,6 @@ def test_skipped_sender_frame_before_approval(
                 flags=Spec.ATOMIC_BATCH_FLAG,
                 target=failing,
                 code=failing_code,
-                gas_limit=200_000,
                 state_gas_limit=failing_code.state_cost(fork),
                 outcome=failure,
             ),
