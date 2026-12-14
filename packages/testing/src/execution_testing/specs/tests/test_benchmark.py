@@ -275,6 +275,39 @@ def test_repeat_frame_transaction_nonces(callable_tx: bool) -> None:
     assert [tx.nonce for tx in txs] == list(range(len(txs)))
 
 
+def test_repeat_frame_transaction_nonces_per_sender() -> None:
+    """
+    Number each sender's copies on their own when a callable alternates
+    between senders that start at different nonces.
+    """
+    first_nonces = {
+        EOA(key=FRAME_SENDER_KEY): 0,
+        EOA(key=FRAME_SENDER_KEY + 1): 5,
+    }
+    senders = itertools.cycle(first_nonces)
+
+    def transaction() -> Transaction:
+        sender = next(senders)
+        return Transaction(
+            sender=sender,
+            nonce=first_nonces[sender],
+            frames=[Frame.verify(), Frame.sender(target=Address(0x1234))],
+        )
+
+    benchmark_test = BenchmarkTest(
+        fork=Bogota,
+        pre=Alloc(),
+        tx=transaction,
+        gas_benchmark_value=1_000_000,
+    )
+    assert benchmark_test.blocks is not None
+    txs = benchmark_test.blocks[-1].txs
+    assert len(txs) > 4
+    for sender, first in first_nonces.items():
+        nonces = [tx.nonce for tx in txs if tx.sender == sender]
+        assert nonces == list(range(first, first + len(nonces)))
+
+
 @pytest.mark.parametrize(
     "outcome", [FrameOutcome.SUCCESS, FrameOutcome.REVERT], ids=str
 )
