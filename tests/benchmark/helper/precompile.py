@@ -39,6 +39,10 @@ class SignerKind(Enum):
     MAX_SIZE_CODE = auto()
     ECDSA_DISABLED_DELEGATION = auto()
 
+    def __str__(self) -> str:
+        """Return the name a test id shows."""
+        return self.name.lower()
+
     @property
     def is_rejected(self) -> bool:
         """Whether the account code check withholds its address."""
@@ -60,10 +64,10 @@ class SignerKind(Enum):
                 return bytes(
                     Op.STOP + Op.JUMPDEST * (fork.max_code_size() - 1)
                 )
-            # TODO: Code starting with 0xEF cannot be deployed (EIP-3541),
-            # so only a snapshot that writes state directly can hold it.
             case SignerKind.ECDSA_DISABLED_DELEGATION:
-                # The EIP-7851 marker followed by a delegate address.
+                # The EIP-7851 marker followed by a delegate address. Code
+                # starting with 0xEF cannot be deployed (EIP-3541), so only
+                # a snapshot that writes state directly can hold it.
                 return bytes.fromhex("ef0101") + bytes(delegate)
             case _:
                 raise ValueError(f"{self} passes the account code check")
