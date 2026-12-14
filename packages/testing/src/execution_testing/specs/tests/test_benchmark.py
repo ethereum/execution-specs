@@ -5,14 +5,22 @@ transaction splitting functionality.
 
 import itertools
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
-from execution_testing.base_types import HexNumber
+from execution_testing.base_types import Address, HexNumber
 from execution_testing.benchmark import JumpLoopGenerator
-from execution_testing.forks import Amsterdam, Osaka
+from execution_testing.forks import Amsterdam, Bogota, Osaka
 from execution_testing.specs.benchmark import BenchmarkTest
-from execution_testing.test_types import Alloc, Environment, Transaction
+from execution_testing.test_types import (
+    EOA,
+    Alloc,
+    Environment,
+    Frame,
+    FrameOutcome,
+    Transaction,
+)
 from execution_testing.vm import Bytecode, Op
 
 
@@ -205,3 +213,58 @@ def test_attack_block_iterable_empty_block() -> None:
         generator.generate_repeated_code(
             repeated_code=generator.attack_block, fork=Amsterdam
         )
+
+
+FRAME_SENDER_KEY = 0x8141
+"""Key of the `EOA` sending the frame transactions."""
+
+
+def frame_transaction(
+    sender: EOA,
+    target: Address,
+    code: Bytecode,
+    outcome: FrameOutcome,
+    **frame_fields: Any,
+) -> Transaction:
+    """Return a frame transaction running `code` at `target`."""
+    return Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame.sender(
+                target=target,
+                code=code,
+                outcome=outcome,
+                # An SSTORE needs more than the call stipend left.
+                gas_limit_delta=Bogota.call_value_stipend(),
+                state_gas_limit_delta=0,
+                **frame_fields,
+            ),
+        ],
+    )
+
+
+@pytest.mark.parametrize("callable_tx", [False, True], ids=["tx", "callable"])
+def test_repeat_frame_transaction_nonces(callable_tx: bool) -> None:
+    """
+    Number the copies of a frame transaction from its sender's first nonce,
+    also when a callable builds each copy and draws a nonce from the sender.
+    """
+    sender = EOA(key=FRAME_SENDER_KEY)
+    target = Address(0x1234)
+
+    def transaction() -> Transaction:
+        return frame_transaction(
+            sender, target, Bytecode(), FrameOutcome.SUCCESS
+        )
+
+    benchmark_test = BenchmarkTest(
+        fork=Bogota,
+        pre=Alloc(),
+        tx=transaction if callable_tx else transaction(),
+        gas_benchmark_value=1_000_000,
+    )
+    assert benchmark_test.blocks is not None
+    txs = benchmark_test.blocks[-1].txs
+    assert len(txs) > 2
+    assert [tx.nonce for tx in txs] == list(range(len(txs)))

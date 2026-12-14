@@ -379,6 +379,7 @@ class BenchmarkTest(BaseTest):
         fork = self.fork.fork_at(block_number=0, timestamp=0)
         frame_tx = self.tx
         assert frame_tx is not None
+        first_nonce: Dict[Address, int] = {}
         sent: Counter[Address] = Counter()
 
         def copy() -> Transaction:
@@ -386,7 +387,10 @@ class BenchmarkTest(BaseTest):
             assert template.frames is not None, "not a frame transaction"
             assert template.sender is not None
             sender = Address(template.sender)
-            nonce = template.nonce + sent[sender]
+            # A callable building each copy from an `EOA` sender takes a
+            # new nonce from it every call, so only the first one counts.
+            nonce = first_nonce.setdefault(sender, template.nonce)
+            nonce += sent[sender]
             sent[sender] += 1
             # Resolving and signing set fields on each frame, so every
             # copy needs its own.
