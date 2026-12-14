@@ -220,6 +220,58 @@ def test_sender_frame_before_approval(
     )
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(FrameOutcome.REVERT, id="batch_reverts"),
+        pytest.param(FrameOutcome.HALT, id="batch_halts"),
+    ],
+)
+def test_skipped_sender_frame_before_approval(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    failure: FrameOutcome,
+) -> None:
+    """
+    Accept a frame transaction whose `SENDER` frame before any approval
+    is skipped, because the atomic batch it ends fails first: only a
+    `SENDER` frame that executes needs execution approval.
+    """
+    sender = pre.fund_eoa()
+    failing_code = Op.SSTORE(SLOT_EXECUTED, 1) + (
+        Op.REVERT(0, 0) if failure is FrameOutcome.REVERT else Op.INVALID
+    )
+    failing = pre.deploy_contract(code=failing_code)
+    skipped = pre.deploy_contract(code=Op.SSTORE(SLOT_EXECUTED, 1) + Op.STOP)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.default(
+                flags=Spec.ATOMIC_BATCH_FLAG,
+                target=failing,
+                code=failing_code,
+                gas_limit=200_000,
+                state_gas_limit=failing_code.state_cost(fork),
+                outcome=failure,
+            ),
+            Frame.sender(target=skipped, outcome=FrameOutcome.SKIPPED),
+            Frame.verify(),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            failing: Account(storage={SLOT_EXECUTED: 0}),
+            skipped: Account(storage={SLOT_EXECUTED: 0}),
+        },
+    )
+
+
 @pytest.mark.exception_test
 def test_verify_frame_reverts(
     state_test: StateTestFiller,
