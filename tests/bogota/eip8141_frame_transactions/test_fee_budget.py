@@ -421,3 +421,126 @@ def test_gasprice(
         tx=tx,
         post={probe: Account(storage={0: gas_price})},
     )
+
+
+@pytest.mark.parametrize(
+    "wrapping_product",
+    [
+        # Twice 2**255 is 2**256, so with an even `max_gas` and an even
+        # gas used both products have zero low bits at any power-of-two
+        # width up to 256, which catches truncation to a narrower word.
+        pytest.param("both_products", id="both_products"),
+        pytest.param("max_gas_product", id="max_gas_product"),
+        pytest.param("gas_used_product", id="gas_used_product"),
+    ],
+)
+def test_tip_products_beyond_256_bits(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    wrapping_product: str,
+) -> None:
+    """
+    Compute the tip on `max_gas` and on the gas used without a bound,
+    so a tip product that exceeds 256 bits is capped by the budget or
+    the escrow, not reduced modulo `2**256`.
+    """
+    sender = pre.fund_eoa(amount=FUNDS)
+    # Store what the sender escrowed and what `GASPRICE` reports.
+    # The sender seeds the warm set, so its balance read is warm.
+    probe_code = (
+        Op.SSTORE(
+            0,
+            Op.SUB(
+                FUNDS,
+                Op.BALANCE(Op.TXPARAM(Spec.TXPARAM_SENDER), address_warm=True),
+            ),
+        )
+        + Op.SSTORE(1, Op.GASPRICE)
+        + Op.STOP
+    )
+    probe = pre.deploy_contract(code=probe_code)
+
+    def build(max_fee: int, priority_fee: int) -> Transaction:
+        return Transaction(
+            sender=sender,
+            # Pinned: each build would otherwise take the sender's next
+            # nonce.
+            nonce=0,
+            max_fee=max_fee,
+            max_priority_fee_per_gas=priority_fee,
+            frames=[
+                # The default budget, which the sender's default code mostly
+                # leaves unused, keeps the gas used below `max_gas`, so one
+                # product can have low 256 bits below its cap and the other
+                # not.
+                Frame.verify(state_gas_limit=0),
+                Frame.default(
+                    target=probe,
+                    code=probe_code,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                ),
+            ],
+        ).resolve_frames(fork)
+
+    # The fees change neither the frames' budgets nor the gas they use.
+    resolved = build(max_fee=0, priority_fee=0)
+    assert resolved.frames is not None
+    fees = fee_budget(fork, sender, resolved.frames)
+    max_gas, required_max_fee = fees.max_gas, fees.required_max_fee
+    gas_used = resolved.frame_settlement(fork).payer_gas_used()
+    # A single product wraps at the smallest tip per gas whose product
+    # with that gas reaches 2**256: its low 256 bits are below that gas.
+    if wrapping_product == "both_products":
+        priority_fee = 2**255
+    elif wrapping_product == "max_gas_product":
+        priority_fee = -(-(2**256) // max_gas)
+    elif wrapping_product == "gas_used_product":
+        priority_fee = -(-(2**256) // gas_used)
+    else:
+        raise ValueError(f"unknown wrapping_product: {wrapping_product}")
+    max_fee = required_max_fee + PRIORITY_FEE * max_gas
+    max_cost = fee_budget(
+        fork,
+        sender,
+        resolved.frames,
+        max_priority_fee_per_gas=priority_fee,
+        max_fee=max_fee,
+    ).max_cost
+    base_fee_paid = gas_used * BASE_FEE
+    # Both products exceed their caps, so the escrow is the whole budget
+    # and the tip is all that the escrow holds after the base fee is
+    # burned.
+    tip = max_fee - base_fee_paid
+    assert max_cost == max_fee
+    assert priority_fee * gas_used >= tip
+    # The premise of each case: which products have low 256 bits below
+    # their caps, so that reducing them modulo 2**256 changes the result.
+    assert (
+        (priority_fee * max_gas) % 2**256 < max_fee - required_max_fee
+    ) == (wrapping_product in ("both_products", "max_gas_product"))
+    assert ((priority_fee * gas_used) % 2**256 < tip) == (
+        wrapping_product in ("both_products", "gas_used_product")
+    )
+
+    tx = build(max_fee=max_fee, priority_fee=priority_fee)
+
+    env = Environment(base_fee_per_gas=BASE_FEE)
+    state_test(
+        env=env,
+        pre=pre,
+        tx=tx,
+        post={
+            probe: Account(
+                storage={
+                    0: max_cost,
+                    # The budget beyond the worst case pays `PRIORITY_FEE`
+                    # on every unit of `max_gas`.
+                    1: BASE_FEE + PRIORITY_FEE,
+                }
+            ),
+            sender: Account(nonce=1, balance=FUNDS - base_fee_paid - tip),
+            env.fee_recipient: Account(balance=tip),
+        },
+    )
