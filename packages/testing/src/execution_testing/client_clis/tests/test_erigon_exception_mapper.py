@@ -32,12 +32,16 @@ def test_frame_fee_overflow(field: str) -> None:
     ]
 
 
-def test_non_empty_frame_nonce_keys() -> None:
-    """Map a non-empty reserved nonce key list to invalid frame format."""
-    message = (
+@pytest.mark.parametrize(
+    "message",
+    [
         "rlp: input list has too many elements for types.FrameNonceKeys, "
-        "decoding into (types.frameTransactionRLP).NonceKeys"
-    )
+        "decoding into (types.frameTransactionRLP).NonceKeys",
+        "frame nonce keys must be empty",
+    ],
+)
+def test_non_empty_frame_nonce_keys(message: str) -> None:
+    """Map both decoding and validation errors to invalid frame format."""
     assert ErigonExceptionMapper().message_to_exception(message) == [
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT
     ]
