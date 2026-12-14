@@ -4,8 +4,7 @@ Benchmark the worst cases of an
 
 Each test fills a block with work a client repeats per frame or per
 call that the frame itself does not pay for. Senders are contracts
-approving from their own code, so no transaction carries a proof frame
-of its own.
+approving from their own code, so no proof frame proves the sender.
 """
 
 from typing import Any, List

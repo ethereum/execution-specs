@@ -3,9 +3,9 @@ Benchmark [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) frame
 transactions.
 
 A transaction occupies the larger of its two EIP-8037 gas dimensions,
-`block_gas_used`, while its payer is charged their sum,
-`payer_gas_used`. Senders are contracts approving from their own code,
-so no transaction carries a proof frame of its own.
+`block_header_gas_used`, while its payer is charged their sum after
+refunds, `payer_gas_used`. Senders are contracts approving from their
+own code, so no proof frame proves the sender.
 """
 
 from typing import List
