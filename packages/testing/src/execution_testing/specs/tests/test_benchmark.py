@@ -11,16 +11,21 @@ import pytest
 
 from execution_testing.base_types import Address, HexNumber
 from execution_testing.benchmark import JumpLoopGenerator
+from execution_testing.client_clis import TransitionTool
+from execution_testing.fixtures import BlockchainFixture
 from execution_testing.forks import Amsterdam, Bogota, Osaka
+from execution_testing.specs.base import OpMode
 from execution_testing.specs.benchmark import BenchmarkTest
 from execution_testing.test_types import (
     EOA,
+    Account,
     Alloc,
     Environment,
     Frame,
     FrameOutcome,
     Transaction,
 )
+from execution_testing.tools import GasConsumer
 from execution_testing.vm import Bytecode, Op
 
 
@@ -268,3 +273,65 @@ def test_repeat_frame_transaction_nonces(callable_tx: bool) -> None:
     txs = benchmark_test.blocks[-1].txs
     assert len(txs) > 2
     assert [tx.nonce for tx in txs] == list(range(len(txs)))
+
+
+@pytest.mark.parametrize(
+    "outcome", [FrameOutcome.SUCCESS, FrameOutcome.REVERT], ids=str
+)
+def test_repeat_frame_transaction_refund(
+    default_t8n: TransitionTool, outcome: FrameOutcome
+) -> None:
+    """
+    Expect the gas the copies of a frame transaction are charged, after the
+    execution refund a frame setting a slot and clearing it again earns.
+    """
+    fork = Bogota
+    sender = EOA(key=FRAME_SENDER_KEY)
+    target = Address(0x1234)
+    # Burn enough gas first that the refund stays under its cap.
+    code: Bytecode = GasConsumer(gas=100_000, fork=fork)
+    code += Op.SSTORE(0, 1, key_warm=False, original_value=0, new_value=1)
+    code += Op.SSTORE(
+        0, 0, key_warm=True, original_value=0, current_value=1, new_value=0
+    )
+    if outcome == FrameOutcome.SUCCESS:
+        code += Op.STOP
+    elif outcome == FrameOutcome.REVERT:
+        code += Op.REVERT(0, 0)
+    else:
+        raise ValueError(outcome)
+    # Clearing the slot again refills the state gas setting it drew.
+    tx = frame_transaction(sender, target, code, outcome, state_gas_used=0)
+
+    settlement = (
+        frame_transaction(
+            sender, target, code, FrameOutcome.SUCCESS, state_gas_used=0
+        )
+        .resolve_frames(fork)
+        .frame_settlement(fork)
+    )
+    cap = settlement.gas_before_refund // fork.max_refund_quotient()
+    assert 0 < settlement.effective_refund < cap
+
+    benchmark_test = BenchmarkTest(
+        fork=fork,
+        pre=Alloc(
+            {
+                sender: Account(balance=10**21),
+                target: Account(code=code),
+            }
+        ).with_genesis_accounts(),
+        tx=tx,
+        gas_benchmark_value=1_000_000,
+        operation_mode=OpMode.BENCHMARKING,
+    )
+    assert benchmark_test.blocks is not None
+    assert len(benchmark_test.blocks[-1].txs) > 1
+    fill_result = benchmark_test.generate(
+        t8n=default_t8n, fixture_format=BlockchainFixture
+    )
+    benchmark_test.validate_benchmark_gas(
+        benchmark_gas_used=fill_result.benchmark_gas_used,
+        benchmark_block_gas_used=fill_result.benchmark_block_gas_used,
+        gas_benchmark_value=benchmark_test.gas_benchmark_value,
+    )
