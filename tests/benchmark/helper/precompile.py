@@ -5,8 +5,6 @@ from enum import Enum, auto
 
 from execution_testing import Address, Fork, Op, OpcodeTarget
 
-from tests.prague.eip7702_set_code_tx.spec import Spec
-
 
 class Precompile:
     """Target opcode labels for precompile benchmarks."""
@@ -39,7 +37,6 @@ class SignerKind(Enum):
     EIP7702_DELEGATION = auto()
     SMALL_CODE = auto()
     MAX_SIZE_CODE = auto()
-    MALFORMED_DELEGATION = auto()
     ECDSA_DISABLED_DELEGATION = auto()
 
     @property
@@ -64,11 +61,7 @@ class SignerKind(Enum):
                     Op.STOP + Op.JUMPDEST * (fork.max_code_size() - 1)
                 )
             # TODO: Code starting with 0xEF cannot be deployed (EIP-3541),
-            # so only a snapshot that writes state directly can hold these.
-            case SignerKind.MALFORMED_DELEGATION:
-                # A delegation designation with one extra byte.
-                designation = Spec.delegation_designation(delegate)
-                return bytes(designation) + bytes(Op.JUMPDEST)
+            # so only a snapshot that writes state directly can hold it.
             case SignerKind.ECDSA_DISABLED_DELEGATION:
                 # The EIP-7851 marker followed by a delegate address.
                 return bytes.fromhex("ef0101") + bytes(delegate)
