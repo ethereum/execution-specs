@@ -97,7 +97,7 @@ def test_keccak_max_permutations(
 
 
 @pytest.mark.repricing
-@pytest.mark.parametrize("msg_size", [0, 32, 136, 1088])
+@pytest.mark.parametrize("msg_size", [0, 32, KECCAK_RATE, 8 * KECCAK_RATE])
 def test_keccak(
     benchmark_test: BenchmarkTestFiller,
     msg_size: int,
