@@ -563,11 +563,13 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"calculated hash 0x[0-9a-f]+"
         ),
         BlockException.SYSTEM_CONTRACT_EMPTY: (
-            r"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits)"
+            r"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits"
+            r"|PqValidatorRegistrations|PqBuilderRegistrations)"
             r"Empty: Contract is not deployed\."
         ),
         BlockException.SYSTEM_CONTRACT_CALL_FAILED: (
-            r"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits)"
+            r"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits"
+            r"|PqValidatorRegistrations|PqBuilderRegistrations)"
             r"Failed: Contract execution failed\."
         ),
         # BAL Exceptions — specific exceptions have unique patterns, but
