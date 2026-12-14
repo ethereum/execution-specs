@@ -52,6 +52,16 @@ def floor_binding_padding(
     return high
 
 
+def identity_gas(fork: Fork, data: bytes) -> int:
+    """Return the gas `IDENTITY` charges for `data`."""
+    gas_costs = fork.gas_costs()
+    words = (len(data) + 31) // 32
+    return (
+        gas_costs.PRECOMPILE_IDENTITY_BASE
+        + gas_costs.PRECOMPILE_IDENTITY_PER_WORD * words
+    )
+
+
 def floor_boundary_tx(
     fork: Fork, floor_bound: bool, build: Callable[[int], Transaction]
 ) -> Transaction:

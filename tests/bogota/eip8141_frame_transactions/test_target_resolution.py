@@ -32,7 +32,7 @@ from execution_testing import (
     TransactionException,
 )
 
-from .helpers import BASE_FEE
+from .helpers import BASE_FEE, identity_gas
 from .proof_helpers import DIGEST, protocol_verifier_proof
 from .spec import Spec, ref_spec_8141
 
@@ -58,16 +58,6 @@ OFF_THE_CURVE = b"\xff" * 128
 
 SLOT_CREATED = 0x01
 """Storage slot a worker contract creates."""
-
-
-def identity_gas(fork: Fork, data: bytes) -> int:
-    """Return the gas `IDENTITY` charges for `data`."""
-    gas_costs = fork.gas_costs()
-    words = (len(data) + 31) // 32
-    return (
-        gas_costs.PRECOMPILE_IDENTITY_BASE
-        + gas_costs.PRECOMPILE_IDENTITY_PER_WORD * words
-    )
 
 
 @pytest.mark.parametrize(
