@@ -1284,6 +1284,70 @@ def test_origin_warmth_by_frame_mode(
 
 
 @pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(Spec.MODE_DEFAULT, id="default_frame"),
+        pytest.param(Spec.MODE_VERIFY, id="verify_frame"),
+    ],
+)
+@pytest.mark.parametrize("where", ["same_frame", "later_frame"])
+@pytest.mark.with_all_call_opcodes
+def test_entry_point_cold_after_call_at_depth_zero(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    mode: int,
+    where: str,
+    call_opcode: Op,
+) -> None:
+    """
+    Access the balance of the frame entry point after the frame's target
+    made a call at depth 0, in the same frame and in a later one: the
+    entry point stays cold whichever opcode made the call.
+
+    A `DELEGATECALL` runs its callee with the entry point as `CALLER`,
+    but no address becomes warm by being a caller.
+    """
+    sender = pre.fund_eoa()
+    library = pre.deploy_contract(code=Op.STOP)
+    call = Op.POP(call_opcode(gas=Op.GAS, address=library))
+    if where == "same_frame":
+        code = (
+            call
+            + Op.POP(Op.BALANCE(Spec.ENTRY_POINT, address_warm=False))
+            + Op.STOP
+        )
+        later_frames = []
+        post = {}
+    elif where == "later_frame":
+        code = call + Op.STOP
+        probe = BalanceProbe(pre, Spec.ENTRY_POINT, fork, warm=False)
+        later_frames = [probe.measure_frame()]
+        post = probe.post
+    else:
+        raise ValueError(where)
+    caller = pre.deploy_contract(code=code)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            # The receipt pins the gas, so the frame stays free of state
+            # writes and runs unchanged in a `VERIFY` frame.
+            Frame(
+                target=caller,
+                mode=mode,
+                code=code,
+                gas_limit=TOUCH_FRAME_GAS,
+            ),
+            *later_frames,
+        ],
+    ).resolve_frames(fork)
+
+    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1), **post})
+
+
+@pytest.mark.parametrize(
     "child_outcome,frame_outcome,carries",
     [
         pytest.param(
