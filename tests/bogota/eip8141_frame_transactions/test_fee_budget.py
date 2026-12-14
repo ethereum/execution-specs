@@ -462,7 +462,7 @@ def test_tip_products_beyond_256_bits(
             max_fee=max_fee,
             max_priority_fee_per_gas=priority_fee,
             frames=[
-                # Its unused budget lets one product wrap and the other not.
+                # Its unused budget lets each product wrap below its cap alone.
                 Frame.verify(state_gas_limit=0),
                 Frame.default(
                     target=probe,
@@ -479,7 +479,7 @@ def test_tip_products_beyond_256_bits(
     fees = fee_budget(fork, sender, resolved.frames)
     max_gas, required_max_fee = fees.max_gas, fees.required_max_fee
     gas_used = resolved.frame_settlement(fork).payer_gas_used()
-    # A single product wraps at the smallest tip per gas reaching 2**256.
+    # A single case takes the least tip per gas lifting its product to 2**256.
     if wrapping_product == "both_products":
         priority_fee = 2**255
     elif wrapping_product == "max_gas_product":
