@@ -22,16 +22,18 @@ from execution_testing import (
     Header,
     Requests,
     Transaction,
+    TransactionReceipt,
     ValidatorPQRegistrationRequest,
 )
 
 from .helpers import (
+    PQRequestClass,
     queue_storage,
     record_storage,
     seeded_records,
     with_both_registrations,
 )
-from .spec import ref_spec_8483
+from .spec import Spec, ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
@@ -108,6 +110,7 @@ def test_bal_registration(
                                 *record_changes,
                             ],
                         ),
+                        Spec.LEANXMSS_VERIFIER: BalAccountExpectation.empty(),
                     }
                 ),
             ),
@@ -119,6 +122,7 @@ def test_bal_registration(
                             storage_reads=request_class.header_slots(),
                             storage_changes=[],
                         ),
+                        Spec.LEANXMSS_VERIFIER: None,
                     }
                 ),
             ),
@@ -207,4 +211,68 @@ def test_bal_dequeues_at_item_cap(
         # the same access list cap, so no child block can run above the
         # rejected one.
         sync_block=gas_limit_offset == 0,
+    )
+
+
+@with_both_registrations
+@pytest.mark.parametrize(
+    "case",
+    ["insufficient_fee", "wrong_size", "invalid_proof"],
+)
+def test_bal_rejected_registration_verifier_access(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: PQRequestClass,
+    case: str,
+) -> None:
+    """
+    A registration rejected before proof verification does not touch the
+    standalone verifier in the block access list; an invalid proof reaches
+    the verifier and records an empty access entry for it.
+    """
+    predeploy = request_class.system_contract_address
+    fee = request_class.fixed_fee
+    valid_data = request_class.from_index(1).calldata
+
+    if case == "insufficient_fee":
+        calldata = valid_data
+        value = fee - 1
+        verifier_bal: BalAccountExpectation | None = None
+    elif case == "wrong_size":
+        calldata = valid_data[:-1]
+        value = fee
+        verifier_bal = None
+    elif case == "invalid_proof":
+        calldata = valid_data[:-1] + bytes([valid_data[-1] ^ 1])
+        value = fee
+        verifier_bal = BalAccountExpectation.empty()
+    else:
+        raise ValueError(f"unknown case {case}")
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=pre.fund_eoa(),
+                        to=predeploy,
+                        value=value,
+                        data=calldata,
+                        expected_receipt=TransactionReceipt(status=0, logs=[]),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests()),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            balance_changes=[],
+                            storage_changes=[],
+                        ),
+                        Spec.LEANXMSS_VERIFIER: verifier_bal,
+                    }
+                ),
+            )
+        ],
+        post={predeploy: Account(balance=0, storage={})},
     )

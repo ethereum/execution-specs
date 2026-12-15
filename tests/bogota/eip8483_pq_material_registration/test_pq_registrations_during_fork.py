@@ -35,9 +35,10 @@ from execution_testing import (
 from .helpers import (
     PQRequestClass,
     factory_deployment_path,
+    leanxmss_verifier_factory_deployment_path,
     record_storage,
 )
-from .spec import ref_spec_8483
+from .spec import Spec, ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
@@ -59,16 +60,28 @@ def test_registrations_during_fork(
     fork: TransitionFork,
 ) -> None:
     """
-    Deploy both predeploys through the EIP-7997 factory before the fork and
-    verify that the constructors write no storage, pre-fork registrations
-    queue at the fixed fee, the fork block dequeues them, and post-fork
-    registrations continue at the same fixed fee.
+    Deploy the standalone leanXMSS verifier and both registration predeploys
+    through the EIP-7997 factory before the fork and verify that all three
+    constructors write no storage, pre-fork registrations queue at the fixed
+    fee, the fork block dequeues them, and post-fork registrations continue
+    at the same fixed fee.
     """
     genesis_predeploys = Alloc.model_validate(
         fork.transitions_to().pre_allocation_blockchain()
     )
     deployer = pre.fund_eoa()
-    deployments: list[Transaction] = []
+    del pre[Spec.LEANXMSS_VERIFIER]
+    verifier_deployment = FactoryDeployment.model_validate_json(
+        leanxmss_verifier_factory_deployment_path().read_text()
+    )
+    assert Spec.LEANXMSS_VERIFIER == compute_create2_address(
+        verifier_deployment.factory,
+        verifier_deployment.salt,
+        verifier_deployment.initcode,
+    ), "the fork's verifier address is not the one of this init code"
+    deployments: list[Transaction] = [
+        verifier_deployment.deploy_transaction(deployer)
+    ]
     senders: dict[type[FeeSystemContractRequest], EOA] = {}
     # One registration per block for each class, all paying the fixed fee.
     registrations: dict[
@@ -157,31 +170,37 @@ def test_registrations_during_fork(
     fork_sys_idx = 2 * len(REQUEST_CLASSES) + 1
     fork_block_bal = BlockAccessListExpectation(
         account_expectations={
-            request_class.system_contract_address: BalAccountExpectation(
-                storage_reads=[
-                    request_class.inhibitor_slot,
-                    request_class.queue_head_slot,
-                ],
-                storage_changes=[
-                    BalStorageSlot.from_changes(
-                        request_class.queue_tail_slot,
-                        (len(REQUEST_CLASSES) + idx + 1, 3),
-                        (fork_sys_idx, 0),
-                    ),
-                ],
-            )
-            for idx, request_class in enumerate(REQUEST_CLASSES)
+            Spec.LEANXMSS_VERIFIER: BalAccountExpectation.empty(),
+            **{
+                request_class.system_contract_address: BalAccountExpectation(
+                    storage_reads=[
+                        request_class.inhibitor_slot,
+                        request_class.queue_head_slot,
+                    ],
+                    storage_changes=[
+                        BalStorageSlot.from_changes(
+                            request_class.queue_tail_slot,
+                            (len(REQUEST_CLASSES) + idx + 1, 3),
+                            (fork_sys_idx, 0),
+                        ),
+                    ],
+                )
+                for idx, request_class in enumerate(REQUEST_CLASSES)
+            },
         }
     )
 
-    # Both constructors write no storage, leaving the queue enabled from
-    # deployment.
+    # All three constructors write no storage, leaving the verifier stateless
+    # and both queues enabled from deployment.
     deployment_bal = BlockAccessListExpectation(
         account_expectations={
-            request_class.system_contract_address: BalAccountExpectation(
-                storage_changes=[],
-            )
-            for request_class in REQUEST_CLASSES
+            Spec.LEANXMSS_VERIFIER: BalAccountExpectation(storage_changes=[]),
+            **{
+                request_class.system_contract_address: BalAccountExpectation(
+                    storage_changes=[],
+                )
+                for request_class in REQUEST_CLASSES
+            },
         }
     )
 
@@ -238,8 +257,11 @@ def test_registrations_during_fork(
         ),
     ]
 
+    genesis_verifier = genesis_predeploys[Spec.LEANXMSS_VERIFIER]
+    assert genesis_verifier is not None
     post: dict[Address, Account] = {
-        fee_getter: Account(storage=getter_storage)
+        fee_getter: Account(storage=getter_storage),
+        Spec.LEANXMSS_VERIFIER: Account(nonce=1, code=genesis_verifier.code),
     }
     for request_class in REQUEST_CLASSES:
         predeploy = request_class.system_contract_address

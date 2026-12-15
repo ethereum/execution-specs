@@ -15,14 +15,29 @@ from execution_testing import (
     Storage,
     TransactionLog,
     ValidatorPQRegistrationRequest,
+    keccak256,
 )
 
 from ...amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
+
+PQRequest = ValidatorPQRegistrationRequest | BuilderPQRegistrationRequest
+"""Either PQ registration request instance."""
 
 PQRequestClass = (
     type[ValidatorPQRegistrationRequest] | type[BuilderPQRegistrationRequest]
 )
 """Either request class, both of which build requests from a proof."""
+
+POP_DOMAIN = bytes(keccak256(b"leanXMSS registration proof of possession v1"))
+"""Domain separator hashed into the proof-of-possession message."""
+
+VERIFY_SELECTOR = bytes(
+    keccak256(b"verify(bytes20,bytes20,uint32,bytes32,bytes8,bytes)")
+)[:4]
+"""Solidity ABI selector for the standalone leanXMSS verifier."""
+
+VERIFIER_CALLDATA_SIZE = 2500
+"""Canonical ABI-padded calldata size sent to the standalone verifier."""
 
 PQ_REQUEST_CLASSES: tuple[PQRequestClass, ...] = (
     ValidatorPQRegistrationRequest,
@@ -57,6 +72,45 @@ def leanxmss_verifier_factory_deployment_path() -> Path:
     leanXMSS verifier.
     """
     return Path(__file__).parent / "leanxmss_verifier_factory_deploy.json"
+
+
+def verifier_calldata(request: PQRequest, *, chain_id: int = 1) -> bytes:
+    """
+    Return the canonical 2,500-byte ABI payload the registration predeploys
+    send to the standalone leanXMSS verifier for `request`.
+    """
+    raw = request.calldata
+    bls_pubkey = raw[:48]
+    xmss_pubkey = raw[48:88]
+    root, parameter = xmss_pubkey[:20], xmss_pubkey[20:40]
+    proof = bytes(request.signature)
+    leaf, raw_sig = proof[:4], proof[4:]
+    assert len(raw_sig) == 2260
+    m0 = bytes(
+        keccak256(
+            POP_DOMAIN
+            + chain_id.to_bytes(32, "big")
+            + bls_pubkey
+            + xmss_pubkey
+        )
+    )
+    payload = (
+        VERIFY_SELECTOR
+        + root
+        + bytes(12)
+        + parameter
+        + bytes(12)
+        + bytes(28)
+        + leaf
+        + m0
+        + bytes(32)
+        + (0xC0).to_bytes(32, "big")
+        + len(raw_sig).to_bytes(32, "big")
+        + raw_sig
+        + bytes(12)
+    )
+    assert len(payload) == VERIFIER_CALLDATA_SIZE
+    return payload
 
 
 def record_storage(
