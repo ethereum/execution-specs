@@ -974,8 +974,8 @@ def test_gas_charged_to_caller(
 @pytest.mark.parametrize(
     "gas_limit_delta,status",
     [
-        # Surplus gas tells the amount billed from a burnt gas limit.
-        pytest.param(1000, 1, id="surplus"),
+        # A spare gas tells the amount billed from a burnt gas limit.
+        pytest.param(1, 1, id="one-spare"),
         pytest.param(0, 1, id="exact"),
         pytest.param(-1, 0, id="minus-one"),
     ],

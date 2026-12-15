@@ -27,6 +27,7 @@ from execution_testing import (
 
 from .helpers import (
     INPUT_SIZE,
+    LEGACY_FIXED_GAS,
     OUTPUT_OFFSET,
     SENTINEL,
     VOUCH_CODE,
@@ -197,6 +198,9 @@ def test_ecrecover_base_fee_at_transition(
         recovered=False, address_warm=False
     )
     assert new_base_fee < old_base_fee
+    assert old_base_fee == LEGACY_FIXED_GAS, (
+        "the fixed gas is the fee charged before the fork"
+    )
 
     blocks: list[Block] = []
     post: dict[Address, Account] = {}
