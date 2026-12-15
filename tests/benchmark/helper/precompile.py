@@ -1,8 +1,9 @@
 """Precompile benchmark targets and input-size tuning."""
 
 import math
+from enum import Enum, auto
 
-from execution_testing import Fork, Op, OpcodeTarget
+from execution_testing import Address, Fork, Op, OpcodeTarget
 
 
 class Precompile:
@@ -26,6 +27,50 @@ class Precompile:
     BLS12_PAIRING = OpcodeTarget("BLS12_PAIRING", Op.STATICCALL)
     BLS12_MAP_FP_TO_G1 = OpcodeTarget("BLS12_MAP_FP_TO_G1", Op.STATICCALL)
     BLS12_MAP_FP2_TO_G2 = OpcodeTarget("BLS12_MAP_FP2_TO_G2", Op.STATICCALL)
+
+
+class SignerKind(Enum):
+    """Account an ecrecover signature recovers, as EIP-8151 checks it."""
+
+    EMPTY_CODE_ABSENT = auto()
+    EMPTY_CODE_EXISTING = auto()
+    EIP7702_DELEGATION = auto()
+    SMALL_CODE = auto()
+    MAX_SIZE_CODE = auto()
+    ECDSA_DISABLED_DELEGATION = auto()
+
+    def __str__(self) -> str:
+        """Return the name a test id shows."""
+        return self.name.lower()
+
+    @property
+    def is_rejected(self) -> bool:
+        """Whether the account code check withholds its address."""
+        return self not in (
+            SignerKind.EMPTY_CODE_ABSENT,
+            SignerKind.EMPTY_CODE_EXISTING,
+            SignerKind.EIP7702_DELEGATION,
+        )
+
+    def rejected_code(self, fork: Fork) -> bytes:
+        """Return the code of a kind that the account code check rejects."""
+        delegate = Address(bytes(Op.JUMPDEST * Address.byte_length))
+        match self:
+            case SignerKind.SMALL_CODE:
+                return bytes(Op.JUMPDEST)
+            case SignerKind.MAX_SIZE_CODE:
+                # The `max_same` code pattern of state-actor, for a single
+                # warm signer; cold signers hold `max_diff` instead.
+                return bytes(
+                    Op.STOP + Op.JUMPDEST * (fork.max_code_size() - 1)
+                )
+            case SignerKind.ECDSA_DISABLED_DELEGATION:
+                # The EIP-7851 marker followed by a delegate address. Code
+                # starting with 0xEF cannot be deployed (EIP-3541), so only
+                # a snapshot that writes state directly can hold it.
+                return bytes.fromhex("ef0101") + bytes(delegate)
+            case _:
+                raise ValueError(f"{self} passes the account code check")
 
 
 def calculate_optimal_input_length(
