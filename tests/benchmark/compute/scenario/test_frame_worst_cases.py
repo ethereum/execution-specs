@@ -7,6 +7,7 @@ call that the frame itself does not pay for. Senders are contracts
 approving from their own code, so no proof frame proves the sender.
 """
 
+import itertools
 from typing import Any, List
 
 import pytest
@@ -16,6 +17,7 @@ from execution_testing import (
     Address,
     Alloc,
     BenchmarkTestFiller,
+    Block,
     Bytecode,
     Environment,
     ExtCallGenerator,
@@ -23,11 +25,15 @@ from execution_testing import (
     Frame,
     FrameOutcome,
     Hash,
+    IteratingBytecode,
     LeanSphincsKey,
     Op,
     P256Signer,
     Signer,
     Transaction,
+    TransactionReceipt,
+    TransactionWithCost,
+    While,
 )
 
 from tests.benchmark.helper.loops import looped_opcode_count
@@ -782,4 +788,415 @@ def test_signature_hash_reads(
         ),
         expected_opcode_count=copies
         * looped_opcode_count(Op.TXPARAM, read, frame_gas, fork),
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "shape",
+    ["ordinary_only", "with_frame_transaction", "all_frame_transactions"],
+)
+def test_frame_transaction_beside_ordinary_work(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    shape: str,
+) -> None:
+    """
+    Fill a block with transactions that share no state: ordinary ones,
+    the same behind one cheap frame transaction, or the same work sent as
+    frame transactions, so a client that runs a block differently for a
+    frame transaction shows it.
+    """
+    frame_tx = Transaction(
+        sender=pre.deploy_contract(code=APPROVE_ALL, balance=10**24),
+        nonce=1,
+        frames=[
+            Frame.verify(
+                code=APPROVE_ALL, gas_limit_delta=0, state_gas_limit_delta=0
+            ),
+            Frame.sender(
+                target=pre.deploy_contract(code=Op.STOP),
+                code=Op.STOP,
+                gas_limit_delta=0,
+                state_gas_limit_delta=0,
+            ),
+        ],
+    ).resolve_frames(fork, pin_total_gas=False)
+    settlement = frame_tx.frame_settlement(fork)
+
+    # Hash a word over and over, the number of times the call data says.
+    counter = 32
+    hasher = IteratingBytecode(
+        setup=Op.MSTORE(
+            counter,
+            Op.CALLDATALOAD(0),
+            old_memory_size=0,
+            new_memory_size=counter + 32,
+        ),
+        iterating=While(
+            body=Op.MSTORE(0, Op.SHA3(0, 32, data_size=32))
+            + Op.MSTORE(counter, Op.SUB(Op.MLOAD(counter), 1)),
+            condition=Op.MLOAD(counter),
+        ),
+    )
+    # The ordinary work is the same in every shape: the frame
+    # transaction's share of the block stays empty without it.
+    ordinary_gas = gas_benchmark_value - settlement.block_header_gas_used()
+    # At least four, so there is work to run side by side at any gas value.
+    transaction_gas = min(
+        ordinary_gas // 4,
+        even_transaction_gas(
+            ordinary_gas, fork.transaction_gas_limit_cap() or ordinary_gas
+        ),
+    )
+
+    def calldata(iteration_count: int, start_iteration: int) -> bytes:
+        del start_iteration
+        return Hash(iteration_count)
+
+    ordinary_txs: List[TransactionWithCost] = []
+    for _ in range(ordinary_gas // transaction_gas):
+        # Each has its own sender and contract, so none waits on another.
+        (ordinary_tx,) = hasher.transactions_by_gas_limit(
+            fork=fork,
+            gas_limit=transaction_gas,
+            sender=pre.fund_eoa(),
+            to=pre.deploy_contract(code=hasher),
+            calldata=calldata,
+        )
+        # The block's gas alone would pass a transaction that ran out
+        # of gas, or two wrong counts that cancel out.
+        ordinary_tx.expected_receipt = TransactionReceipt(
+            status=1, gas_used=ordinary_tx.gas_cost
+        )
+        ordinary_txs.append(ordinary_tx)
+    assert len(ordinary_txs) >= 4, "too little gas for the ordinary work"
+
+    def as_frame_transaction(ordinary_tx: TransactionWithCost) -> Transaction:
+        """Return the same call and iterations, made from a frame."""
+        # The contract's code prices one pass, so the count prices the frame.
+        work_gas = hasher.execution_gas_cost_by_iteration_count(
+            fork=fork,
+            iteration_count=int.from_bytes(ordinary_tx.data, "big"),
+        )
+        return Transaction(
+            sender=pre.deploy_contract(code=APPROVE_ALL, balance=10**24),
+            nonce=1,
+            frames=[
+                Frame.verify(
+                    code=APPROVE_ALL,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                ),
+                Frame.sender(
+                    target=ordinary_tx.to,
+                    data=ordinary_tx.data,
+                    execution_gas=work_gas,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                ),
+            ],
+        ).resolve_frames(fork, pin_total_gas=False)
+
+    assert len({tx.to for tx in ordinary_txs}) == len(ordinary_txs)
+    ordinary_spent = sum(tx.gas_cost for tx in ordinary_txs)
+    if shape == "ordinary_only":
+        txs: List[Transaction] = [*ordinary_txs]
+        expected_gas = ordinary_spent
+    elif shape == "with_frame_transaction":
+        txs = [frame_tx, *ordinary_txs]
+        expected_gas = ordinary_spent + settlement.payer_gas_used()
+    elif shape == "all_frame_transactions":
+        txs = [as_frame_transaction(tx) for tx in ordinary_txs]
+        expected_gas = sum(
+            tx.frame_settlement(fork).payer_gas_used() for tx in txs
+        )
+    else:
+        raise ValueError(shape)
+    benchmark_test(
+        pre=pre,
+        blocks=[Block(txs=txs)],
+        expected_benchmark_gas_used=expected_gas,
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize("logs", [0, 2048])
+def test_frames_behind_a_log_heavy_frame(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    logs: int,
+) -> None:
+    """
+    Fill a block with cheap frames behind a frame that emits `logs`
+    small logs, so a client that walks or copies the transaction's logs
+    at every frame boundary does it once per cheap frame.
+    """
+    sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
+    # One topic and no data: the smallest log that is not empty.
+    emitter_code = Op.LOG1(0, 0, 0) * logs + Op.STOP
+    emitter = pre.deploy_contract(code=emitter_code)
+    stopper_code = Bytecode() + Op.STOP
+    stopper = pre.deploy_contract(code=stopper_code)
+
+    frames: List[Frame] = [
+        Frame.verify(
+            code=APPROVE_ALL, gas_limit_delta=0, state_gas_limit_delta=0
+        ),
+        Frame.sender(
+            target=emitter,
+            code=emitter_code,
+            gas_limit_delta=0,
+            state_gas_limit_delta=0,
+        ),
+    ]
+    for index in range(len(frames), Spec.MAX_FRAMES):
+        frames.append(
+            Frame.sender(
+                target=stopper,
+                code=stopper_code,
+                warm=index > 2,
+                gas_limit_delta=0,
+                state_gas_limit_delta=0,
+            )
+        )
+
+    copies = gas_benchmark_value // (
+        Transaction(
+            sender=sender,
+            nonce=1,
+            frames=[frame.model_copy() for frame in frames],
+        )
+        .resolve_frames(fork, pin_total_gas=False)
+        .frame_settlement(fork)
+        .block_header_gas_used()
+    )
+    # Every frame but the approval ends on a stop, and one of them logs.
+    if logs:
+        target, per_transaction = Op.LOG1, logs
+    else:
+        target, per_transaction = Op.STOP, Spec.MAX_FRAMES - 1
+    benchmark_test(
+        pre=pre,
+        target_opcode=target,
+        tx=Transaction(sender=sender, nonce=1, frames=frames),
+        expected_opcode_count=copies * per_transaction,
+    )
+
+
+def iterations_within(loop: IteratingBytecode, fork: Fork, gas: int) -> int:
+    """Return the most iterations of `loop` that `gas` pays for."""
+
+    def cost(iteration_count: int) -> int:
+        return loop.execution_gas_cost_by_iteration_count(
+            fork=fork, iteration_count=iteration_count
+        )
+
+    per_iteration = cost(2) - cost(1)
+    iteration_count = (gas - cost(1)) // per_iteration + 1
+    assert cost(iteration_count) <= gas < cost(iteration_count + 1)
+    return iteration_count
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "context,unadmitted_tail",
+    [
+        pytest.param("sender_frame", False, id="sender_frame"),
+        pytest.param("proof_frame", False, id="proof_frame"),
+        pytest.param(
+            "proof_frame", True, id="proof_frame_with_unadmitted_tail"
+        ),
+    ],
+)
+@pytest.mark.parametrize("work", ["hash_chain", "jumpdests"])
+def test_contract_verifier_compute(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    tx_gas_limit: int,
+    context: str,
+    unadmitted_tail: bool,
+    work: str,
+) -> None:
+    """
+    Fill a block with one loop run as the contract verifier of a proof
+    frame, in the pure context, or by a sender frame as the control. The
+    tail is an instruction the pure context does not admit, placed where
+    the loop never reaches it.
+    """
+    sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
+    # The first word of the input is the iteration count and the second
+    # seeds the work, so no two transactions repeat it.
+    counter = 32
+    setup = Op.MSTORE(
+        counter,
+        Op.CALLDATALOAD(0),
+        old_memory_size=0,
+        new_memory_size=counter + 32,
+    ) + Op.MSTORE(0, Op.CALLDATALOAD(32))
+    if work == "hash_chain":
+        target = Op.SHA3
+        body = Op.MSTORE(0, Op.SHA3(0, 32, data_size=32))
+    elif work == "jumpdests":
+        target = Op.JUMPDEST
+        body = Op.JUMPDEST * 512
+    else:
+        raise ValueError(work)
+    loop = IteratingBytecode(
+        setup=setup,
+        iterating=While(
+            body=body + Op.MSTORE(counter, Op.SUB(Op.MLOAD(counter), 1)),
+            condition=Op.MLOAD(counter),
+        ),
+        cleanup=Op.STOP,
+    )
+    verifier = pre.deploy_contract(
+        code=loop + Op.SLOAD if unadmitted_tail else loop
+    )
+
+    def transaction(iteration_count: int, seed: int) -> Transaction:
+        approval = Frame.verify(
+            code=APPROVE_ALL, gas_limit_delta=0, state_gas_limit_delta=0
+        )
+        # The loop's code prices one pass, so the count prices the frame.
+        work_gas = loop.execution_gas_cost_by_iteration_count(
+            fork=fork, iteration_count=iteration_count
+        )
+        if context == "proof_frame":
+            # Proof frames lead a transaction.
+            frames = [
+                Frame.proof(
+                    target=verifier,
+                    key=Hash(iteration_count),
+                    msg=Hash(seed),
+                    proof=b"",
+                    execution_gas=work_gas,
+                    gas_limit_delta=0,
+                ),
+                approval,
+            ]
+        elif context == "sender_frame":
+            frames = [
+                approval,
+                Frame.sender(
+                    target=verifier,
+                    data=Hash(iteration_count) + Hash(seed),
+                    execution_gas=work_gas,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                ),
+            ]
+        else:
+            raise ValueError(context)
+        return Transaction(sender=sender, nonce=1, frames=frames)
+
+    def block_gas(iteration_count: int) -> int:
+        return (
+            transaction(iteration_count, 1)
+            .resolve_frames(fork, pin_total_gas=False)
+            .frame_settlement(fork)
+            .block_gas_used()
+        )
+
+    # Only the loop grows, so one probe large enough for the execution
+    # dimension to bind measures the fixed overhead.
+    payload_gas = even_transaction_gas(gas_benchmark_value, tx_gas_limit)
+    probe = iterations_within(loop, fork, payload_gas // 2)
+    overhead = block_gas(probe) - loop.execution_gas_cost_by_iteration_count(
+        fork=fork, iteration_count=probe
+    )
+    iteration_count = iterations_within(loop, fork, payload_gas - overhead)
+    # The count is part of the input, whose bytes are priced by value.
+    while block_gas(iteration_count) > payload_gas:
+        iteration_count -= 1
+
+    seeds = itertools.count(1)
+    benchmark_test(
+        pre=pre,
+        target_opcode=target,
+        tx=lambda: transaction(iteration_count, next(seeds)),
+        expected_opcode_count=(gas_benchmark_value // payload_gas)
+        * iteration_count
+        * sum(op == target for op in body.opcode_list),
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "verifier_code",
+    ["one_instruction", "max_size", "max_size_jumping_to_its_end"],
+)
+def test_proof_frames_to_a_large_verifier(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    verifier_code: str,
+) -> None:
+    """
+    Fill a block with proof frames whose contract verifier stops within
+    a few instructions, where the verifier's code is one instruction or
+    the largest a contract can hold, so a client that loads, scans or
+    analyzes the verifier's code for every proof frame does it once per
+    cheap frame.
+    """
+    sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
+    size = fork.max_code_size()
+    if verifier_code == "one_instruction":
+        ran = Bytecode() + Op.STOP
+        deployed = ran
+    elif verifier_code == "max_size":
+        ran = Bytecode() + Op.STOP
+        deployed = ran + Op.JUMPDEST * (size - len(ran))
+    elif verifier_code == "max_size_jumping_to_its_end":
+        # The jump lands on the last jump destination of the code, so
+        # checking it takes the analysis of the whole code.
+        jump = Op.JUMP(size - 2)
+        ran = jump + Op.JUMPDEST + Op.STOP
+        deployed = jump + Op.JUMPDEST * (size - len(jump) - 1) + Op.STOP
+    else:
+        raise ValueError(verifier_code)
+    assert len(deployed) == (1 if verifier_code == "one_instruction" else size)
+    verifier = pre.deploy_contract(code=deployed)
+
+    # Proof frames lead the frame list; the one frame left approves.
+    frames: List[Frame] = [
+        Frame.proof(
+            target=verifier,
+            key=Hash(index + 1),
+            msg=DIGEST,
+            proof=b"",
+            code=ran,
+            gas_limit_delta=0,
+        )
+        for index in range(Spec.MAX_FRAMES - 1)
+    ]
+    frames.append(
+        Frame.verify(
+            code=APPROVE_ALL, gas_limit_delta=0, state_gas_limit_delta=0
+        )
+    )
+
+    copies = gas_benchmark_value // (
+        Transaction(
+            sender=sender,
+            nonce=1,
+            frames=[frame.model_copy() for frame in frames],
+        )
+        .resolve_frames(fork, pin_total_gas=False)
+        .frame_settlement(fork)
+        .block_header_gas_used()
+    )
+    # Every verifier ends on its stop.
+    benchmark_test(
+        pre=pre,
+        target_opcode=Op.STOP,
+        tx=Transaction(sender=sender, nonce=1, frames=frames),
+        expected_opcode_count=copies * (Spec.MAX_FRAMES - 1),
     )
