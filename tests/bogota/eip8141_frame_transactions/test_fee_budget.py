@@ -481,6 +481,8 @@ def test_tip_products_beyond_256_bits(
     gas_used = resolved.frame_settlement(fork).payer_gas_used()
     # A single case takes the least tip per gas lifting its product to 2**256.
     if wrapping_product == "both_products":
+        # `2**255` times an even gas amount is 0 mod `2**256`.
+        assert max_gas % 2 == 0 and gas_used % 2 == 0
         priority_fee = 2**255
     elif wrapping_product == "max_gas_product":
         priority_fee = -(-(2**256) // max_gas)

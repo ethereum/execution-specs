@@ -106,9 +106,11 @@ def test_sender_balance_covers_max_cost(
         budget in ("exact_budget", "partial_tip", "tip_beyond_256_bits")
     )
     if budget == "tip_beyond_256_bits":
-        # Premise: the wrapped escrow fits in a balance one wei short.
+        # Premise: `2**255` times an even `max_gas` wraps to zero, so the
+        # wrapped escrow fits in a balance one wei short.
+        assert max_gas % 2 == 0
         wrapped_max_cost = required_max_fee + (priority_fee * max_gas) % 2**256
-        assert wrapped_max_cost < max_cost - 1
+        assert wrapped_max_cost <= max_cost - 1
     pre.fund_address(sender, max_cost + balance_delta)
 
     tx = Transaction(
@@ -132,7 +134,9 @@ def test_sender_balance_covers_max_cost(
             budget == "tip_beyond_256_bits"
         )
         if budget == "tip_beyond_256_bits":
-            # Premise: the wrapped tip leaves part of `max_cost` to refund.
+            # Premise: `2**255` times an even `gas_used` wraps to zero, so
+            # the wrapped tip leaves part of `max_cost` to refund.
+            assert gas_used % 2 == 0
             wrapped_tip = (priority_fee * gas_used) % 2**256
             assert wrapped_tip < max_cost - gas_used * BASE_FEE
         post = Account(
