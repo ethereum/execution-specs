@@ -48,6 +48,11 @@ transient storage key in the first, with no authorization of its own.
 SECP256K1N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 """Order of the secp256k1 group."""
 
+SECP256K1_GX = (
+    0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798
+)
+"""x-coordinate of the secp256k1 generator."""
+
 # Memory layout of the callers: the 128-byte input, the output word, the
 # two words handed to a signer running `VOUCH_CODE`, then the success flag
 # of a metered recovery.

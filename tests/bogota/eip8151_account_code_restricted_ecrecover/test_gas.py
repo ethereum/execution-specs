@@ -42,6 +42,7 @@ from .helpers import (
     INPUT_SIZE,
     LEGACY_FIXED_GAS,
     OUTPUT_OFFSET,
+    SECP256K1_GX,
     SECP256K1N,
     SENTINEL,
     fund_signer,
@@ -142,8 +143,8 @@ def test_exact_gas_boundary(
     """
     Test that a recovery succeeds with exactly the base fee plus the access
     to the recovered address and the code read, and runs out of gas with one
-    less or with the base fee alone, spending all it was given,
-    however the signer was warmed.
+    less or with the base fee alone, spending all it was given, however
+    the signer was warmed.
     """
     signer = fund_signer_as(pre, signer_code)
     address_warm = warmed_by is not None
@@ -346,6 +347,15 @@ def test_input_length_gas_boundary(
         # In-range parameters that recover no key: 5 is not the x-coordinate
         # of any curve point, as 5**3 + 7 is a quadratic non-residue.
         pytest.param(27, 5, 1, id="r-not-on-curve"),
+        # A recovery that passes every check and yields the point at
+        # infinity: `R` is the negated generator and `s` the negated hash,
+        # so the two terms cancel.
+        pytest.param(
+            28,
+            SECP256K1_GX,
+            -int.from_bytes(DIGEST) % SECP256K1N,
+            id="point-at-infinity",
+        ),
     ],
 )
 @pytest.mark.with_all_call_opcodes
