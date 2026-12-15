@@ -250,6 +250,7 @@ def test_substituted_leanxmss_verifier(
     fee = request_class.fixed_fee
     request = request_class.from_index(1).copy(fee=fee)
 
+    call_gas: int | None = None
     if case == "canonical_abi_control":
         # Mutate the proof so the real verifier would reject it, proving the
         # queue delegates to Spec.LEANXMSS_VERIFIER with the exact ABI payload.
@@ -284,14 +285,19 @@ def test_substituted_leanxmss_verifier(
         accepted = False
     elif case == "state_write_under_staticcall":
         # Isolates STATICCALL: SSTORE traps before the verifier can return 1.
+        # Bound the subcall gas above a successful enqueue so the trap leaves
+        # predictable headroom for the relay's witness writes.
         verifier_code = Op.SSTORE(0, 1) + Op.MSTORE(0, 1) + Op.RETURN(0, 32)
         accepted = False
+        call_gas = 1_000_000
     else:
         raise ValueError(f"unknown case {case}")
 
     pre[Spec.LEANXMSS_VERIFIER] = Account(code=verifier_code, nonce=1)
     relay_addr, made = deploy_relay(
-        pre, predeploy, RelayCall(request.calldata, fee, success=accepted)
+        pre,
+        predeploy,
+        RelayCall(request.calldata, fee, success=accepted, gas=call_gas),
     )
     if accepted:
         record = request.with_source_address(relay_addr)

@@ -40,11 +40,13 @@ deployed through the EIP-7997 factory
   `0xEF9df76BFB80819dB58B480FD4bfE3B623E79ABF` (hardcoded in sys-asm
   `src/common/pq_pop.eas`).
 - Validator registrations: provisional salt `0x...3652` ->
-  `0x00008C3762c281B0Aee4831230D8C5ED5d65c964` (smallest salt with a `0x0000`
-  prefix whose keccak256 first nibble is not `7` or `8`).
+  `0x00008c3762c281b0aeE4831230d8C5ED5D65c964` (smallest salt whose deployed
+  address starts with `0x0000` and whose 20-byte address hash does not start
+  with nibble `7` or `8`).
 - Builder registrations: provisional salt `0x...03c9ac` ->
-  `0x00001F97d1872DF5CD974f1F686566C54a45dFAA` (same rule; earlier `0x0000`
-  salt `0xfb26` hashes to nibble `7`, which collides with `tests/mpt/`).
+  `0x00001F97d1872Df5cd974f1f686566c54A45DfaA` (same rule; earlier salt
+  `0xfb26` deploys a `0x0000`-prefixed address whose hash starts with nibble
+  `7`, which collides with `tests/mpt/`).
 
 All three addresses are provisional. Changing the verifier salt or init code
 changes its address, which changes both queue runtimes, their init code, and
