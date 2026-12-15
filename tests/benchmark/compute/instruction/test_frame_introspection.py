@@ -17,6 +17,7 @@ from execution_testing import (
     Alloc,
     BenchmarkTestFiller,
     Bytecode,
+    Environment,
     ExtCallGenerator,
     Fork,
     Frame,
@@ -29,6 +30,7 @@ from execution_testing import (
 
 from tests.benchmark.helper.loops import looped_opcode_count
 from tests.benchmark.helper.transactions import even_transaction_gas
+from tests.bogota.eip8141_frame_transactions.helpers import APPROVE_ALL
 from tests.bogota.eip8141_frame_transactions.proof_helpers import DIGEST
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
 
@@ -346,26 +348,46 @@ def test_frame_introspection(
 
 
 @pytest.mark.repricing
+@pytest.mark.parametrize(
+    "claims", ["the_senders_only", "one_repeated", "distinct"]
+)
 def test_hasclaim(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     fork: Fork,
     gas_benchmark_value: int,
     tx_gas_limit: int,
+    claims: str,
 ) -> None:
     """
     Benchmark `HASCLAIM` testing for a claim that no proof frame proves,
-    so it compares the claim of every proof frame of the transaction.
+    so it compares the claim of every proof frame: the sender's alone, or
+    with it as many more as fit, all proving one claim or each its own.
     """
     sender = pre.fund_eoa()
     verifier = pre.deploy_contract(code=Op.STOP)
     key = Hash(1)
-    # Every proof frame claims the same verifier and key, so each one
-    # differs from the claim tested only in its message.
-    attack_block = Op.POP(Op.HASCLAIM(verifier, key, 0))
-    loop = JumpLoopGenerator(attack_block=attack_block).deploy_contracts(
-        pre=pre, fork=fork
+    proof_frames = Spec.MAX_FRAMES - 3
+    if claims == "the_senders_only":
+        msgs = []
+    elif claims == "one_repeated":
+        msgs = [DIGEST] * proof_frames
+    elif claims == "distinct":
+        msgs = [Hash(index) for index in range(1, proof_frames + 1)]
+    else:
+        raise ValueError(claims)
+    assert Hash(0) not in msgs
+    assert len(set(msgs)) == {"the_senders_only": 0, "one_repeated": 1}.get(
+        claims, proof_frames
     )
+    # Each result is the next message: zero, which no proof frame claims
+    # since a zero message there stands for the signature hash. Every
+    # proof frame shares the verifier and key tested, so none can be
+    # told apart before its message.
+    attack_block = Op.PUSH32(key) + Op.PUSH20(verifier) + Op.HASCLAIM
+    loop = JumpLoopGenerator(
+        setup=Op.PUSH0, attack_block=attack_block
+    ).deploy_contracts(pre=pre, fork=fork)
 
     def transaction(frame_gas: int, **overrides: Any) -> Transaction:
         return Transaction(
@@ -376,12 +398,12 @@ def test_hasclaim(
                     Frame.proof(
                         target=verifier,
                         key=key,
-                        msg=DIGEST,
+                        msg=msg,
                         proof=b"",
                         code=Op.STOP,
                         gas_limit_delta=0,
                     )
-                    for _ in range(Spec.MAX_FRAMES - 3)
+                    for msg in msgs
                 ),
                 Frame.verify(
                     code=Bytecode(),
@@ -408,4 +430,165 @@ def test_hasclaim(
         tx=transaction(frame_gas),
         expected_opcode_count=copies
         * looped_opcode_count(Op.HASCLAIM, attack_block, frame_gas, fork),
+    )
+
+
+@pytest.mark.repricing
+def test_txparam_chained(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    tx_gas_limit: int,
+) -> None:
+    """
+    Benchmark `TXPARAM` alone in the loop, with no push or pop around it:
+    the transaction has as many frames as the value that selects the frame
+    count, so each result is the selector of the next read.
+    """
+    sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
+    selector = Spec.TXPARAM_FRAME_COUNT
+    attack_block = Bytecode() + Op.TXPARAM
+    loop = JumpLoopGenerator(
+        setup=Op.PUSH1(selector), attack_block=attack_block
+    ).deploy_contracts(pre=pre, fork=fork)
+
+    def transaction(frame_gas: int, **overrides: Any) -> Transaction:
+        frames = [
+            Frame.verify(
+                code=APPROVE_ALL, gas_limit_delta=0, state_gas_limit_delta=0
+            ),
+            # The coinbase is warm and has no code.
+            *(
+                Frame.sender(
+                    target=Environment().fee_recipient,
+                    code=Bytecode(),
+                    warm=True,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                )
+                for _ in range(selector - 2)
+            ),
+            Frame.default(
+                target=loop,
+                gas_limit=frame_gas,
+                state_gas_limit=0,
+                outcome=FrameOutcome.HALT,
+            ),
+        ]
+        assert len(frames) == selector
+        return Transaction(sender=sender, frames=frames, **overrides)
+
+    payload_gas = even_transaction_gas(gas_benchmark_value, tx_gas_limit)
+    frame_gas = loop_frame_gas(transaction, fork, payload_gas)
+    copies = gas_benchmark_value // payload_gas
+
+    benchmark_test(
+        pre=pre,
+        target_opcode=Op.TXPARAM,
+        tx=transaction(frame_gas, nonce=1),
+        expected_opcode_count=copies
+        * looped_opcode_count(Op.TXPARAM, attack_block, frame_gas, fork),
+    )
+
+
+LARGE_FRAME_BYTES = 64 * 1024
+"""Bytes of data in the one large frame that the reads below target."""
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "data_bytes",
+    [
+        pytest.param(READABLE_LENGTH, id="one_word_frame"),
+        pytest.param(LARGE_FRAME_BYTES, id="64KiB_frame"),
+    ],
+)
+@pytest.mark.parametrize(
+    "read", ["load_last_word", "load_across_the_end", "copy_64KiB"]
+)
+def test_frame_data_reads(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    tx_gas_limit: int,
+    data_bytes: int,
+    read: str,
+) -> None:
+    """
+    Benchmark reads of one frame's data, small or large, inside it and
+    past its end, where a read is zero-filled.
+    """
+    sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
+    data_frame = 1
+    if read == "load_last_word":
+        opcode = Op.FRAMEDATALOAD
+        attack_block = Op.POP(Op.FRAMEDATALOAD(data_bytes - 32, data_frame))
+    elif read == "load_across_the_end":
+        opcode = Op.FRAMEDATALOAD
+        attack_block = Op.POP(Op.FRAMEDATALOAD(data_bytes - 1, data_frame))
+    elif read == "copy_64KiB":
+        # The whole of the large frame, and mostly zero fill of the small.
+        opcode = Op.FRAMEDATACOPY
+        attack_block = Op.FRAMEDATACOPY(
+            0, 0, LARGE_FRAME_BYTES, data_frame, data_size=LARGE_FRAME_BYTES
+        )
+    else:
+        raise ValueError(read)
+    loop = JumpLoopGenerator(attack_block=attack_block).deploy_contracts(
+        pre=pre, fork=fork
+    )
+
+    def transaction(frame_gas: int, **overrides: Any) -> Transaction:
+        return Transaction(
+            sender=sender,
+            frames=[
+                Frame.verify(
+                    code=APPROVE_ALL,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                ),
+                # The coinbase is warm and has no code.
+                Frame.sender(
+                    target=Environment().fee_recipient,
+                    code=Bytecode(),
+                    warm=True,
+                    data=b"\xff" * data_bytes,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                ),
+                Frame.default(
+                    target=loop,
+                    gas_limit=frame_gas,
+                    state_gas_limit=0,
+                    outcome=FrameOutcome.HALT,
+                ),
+            ],
+            **overrides,
+        )
+
+    built = transaction(0).frames
+    assert built is not None and len(built[data_frame].data) == data_bytes
+    payload_gas = even_transaction_gas(gas_benchmark_value, tx_gas_limit)
+    # `loop_frame_gas` probes with half the payload, which the data
+    # frame's floor must leave room for.
+    if (
+        payload_gas
+        < 2
+        * transaction(0)
+        .resolve_frames(fork, pin_total_gas=False)
+        .frame_settlement(fork)
+        .block_gas_used()
+    ):
+        pytest.skip("the data frame takes most of the benchmark gas value")
+    frame_gas = loop_frame_gas(transaction, fork, payload_gas)
+    copies = gas_benchmark_value // payload_gas
+
+    benchmark_test(
+        pre=pre,
+        target_opcode=opcode,
+        tx=transaction(frame_gas, nonce=1),
+        expected_opcode_count=copies
+        * looped_opcode_count(opcode, attack_block, frame_gas, fork),
     )
