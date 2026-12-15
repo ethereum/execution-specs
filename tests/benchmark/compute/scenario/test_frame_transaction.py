@@ -3,9 +3,9 @@ Benchmark [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) frame
 transactions.
 
 A transaction occupies the larger of its two EIP-8037 gas dimensions,
-`block_gas_used`, while its payer is charged their sum,
-`payer_gas_used`. Senders are contracts approving from their own code,
-so no transaction carries a proof frame of its own.
+`block_header_gas_used`, while its payer is charged their sum after
+refunds, `payer_gas_used`. Senders are contracts approving from their
+own code, so no proof frame proves the sender.
 """
 
 from typing import List
@@ -86,42 +86,29 @@ def test_frame_count(
 
 
 @pytest.mark.repricing
-@pytest.mark.parametrize(
-    "scheme",
-    [
-        pytest.param("secp256k1", id="secp256k1"),
-        pytest.param("p256", id="p256"),
-        pytest.param("arbitrary", id="arbitrary"),
-    ],
-)
 def test_signature_entries(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
-    scheme: str,
 ) -> None:
-    """Fill a block with `scheme` proof frames over a fixed digest."""
+    """
+    Fill a block with proof frames that a contract verifier accepts
+    unchecked, the control for the protocol verifiers of
+    `test_signature_batch_size`.
+    """
     sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
     target = pre.deploy_contract(code=Op.STOP)
     accepting_verifier = pre.deploy_contract(code=Op.STOP)
 
     def proof(index: int) -> Frame:
-        match scheme:
-            case "secp256k1":
-                return Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
-            case "p256":
-                return Frame.proof(P256Signer(index + 1), msg=DIGEST)
-            case "arbitrary":
-                # The unverified control, sized like a P256 signature.
-                return Frame.proof(
-                    target=accepting_verifier,
-                    key=Hash(index + 1),
-                    msg=DIGEST,
-                    proof=b"\xff" * P256Signer.signature_length,
-                    code=Op.STOP,
-                    gas_limit_delta=0,
-                )
-            case _:
-                raise ValueError(f"unknown signature scheme: {scheme}")
+        # Sized like a P256 signature.
+        return Frame.proof(
+            target=accepting_verifier,
+            key=Hash(index + 1),
+            msg=DIGEST,
+            proof=b"\xff" * P256Signer.signature_length,
+            code=Op.STOP,
+            gas_limit_delta=0,
+        )
 
     benchmark_test(
         pre=pre,

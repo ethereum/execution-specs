@@ -4,15 +4,16 @@ Benchmark the worst cases of an
 
 Each test fills a block with work a client repeats per frame or per
 call that the frame itself does not pay for. Senders are contracts
-approving from their own code, so no transaction carries a proof frame
-of its own.
+approving from their own code, so no proof frame proves the sender.
 """
 
 from typing import Any, List
 
 import pytest
 from execution_testing import (
+    EOA,
     Account,
+    Address,
     Alloc,
     BenchmarkTestFiller,
     Bytecode,
@@ -22,11 +23,14 @@ from execution_testing import (
     Frame,
     FrameOutcome,
     Hash,
+    LeanSphincsKey,
     Op,
     P256Signer,
+    Signer,
     Transaction,
 )
 
+from tests.benchmark.helper.loops import looped_opcode_count
 from tests.benchmark.helper.transactions import (
     even_transaction_gas,
 )
@@ -41,13 +45,7 @@ pytestmark = pytest.mark.valid_from("Bogota")
 
 
 @pytest.mark.repricing
-@pytest.mark.parametrize(
-    "scheme",
-    [
-        pytest.param("secp256k1", id="secp256k1"),
-        pytest.param("p256", id="p256"),
-    ],
-)
+@pytest.mark.with_all_protocol_verifiers
 @pytest.mark.parametrize(
     "batch_size",
     [1, 16, pytest.param(Spec.MAX_FRAMES - 2, id="batch_size_max")],
@@ -55,11 +53,13 @@ pytestmark = pytest.mark.valid_from("Bogota")
 def test_signature_batch_size(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
-    scheme: str,
+    fork: Fork,
+    protocol_verifier: Address,
     batch_size: int,
 ) -> None:
     """
-    Fill a block with proof frames batched `batch_size` per transaction.
+    Fill a block with proof frames batched `batch_size` per transaction,
+    or the most the transaction gas limit cap allows if that is fewer.
 
     Every proof frame runs before any other frame.
     """
@@ -67,21 +67,25 @@ def test_signature_batch_size(
     target = pre.deploy_contract(code=Op.STOP)
 
     def proof(index: int) -> Frame:
-        match scheme:
-            case "secp256k1":
-                return Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
-            case "p256":
-                return Frame.proof(P256Signer(index + 1), msg=DIGEST)
-            case _:
-                raise ValueError(f"unknown signature scheme: {scheme}")
+        signer: Signer
+        if protocol_verifier == EOA.proof_verifier:
+            signer = pre.fund_eoa(amount=0)
+        elif protocol_verifier == P256Signer.proof_verifier:
+            signer = P256Signer(index + 1)
+        elif protocol_verifier == LeanSphincsKey.proof_verifier:
+            signer = LeanSphincsKey(Hash(index + 1))
+        else:
+            raise ValueError(f"no signer for {protocol_verifier}")
+        return Frame.proof(signer, msg=DIGEST)
 
-    benchmark_test(
-        pre=pre,
-        tx=Transaction(
+    proofs = [proof(index) for index in range(batch_size)]
+
+    def transaction(proof_count: int) -> Transaction:
+        return Transaction(
             sender=sender,
             nonce=1,
             frames=[
-                *(proof(index) for index in range(batch_size)),
+                *(frame.model_copy() for frame in proofs[:proof_count]),
                 Frame.verify(
                     code=APPROVE_ALL,
                     gas_limit_delta=0,
@@ -94,8 +98,27 @@ def test_signature_batch_size(
                     state_gas_limit_delta=0,
                 ),
             ],
-        ),
-    )
+        )
+
+    def fits_the_cap(proof_count: int) -> bool:
+        settlement = (
+            transaction(proof_count)
+            .resolve_frames(fork, pin_total_gas=False)
+            .frame_settlement(fork)
+        )
+        cap = fork.transaction_gas_limit_cap()
+        return cap is None or (
+            max(settlement.execution_gas, settlement.calldata_floor) <= cap
+        )
+
+    # The data floor of a full batch of leanSPHINCS proofs is above the
+    # cap, so no block could include it. Only the largest batch shrinks.
+    if batch_size == Spec.MAX_FRAMES - 2:
+        while not fits_the_cap(batch_size):
+            batch_size -= 1
+        assert batch_size > 16, "the largest batch is no larger than 16"
+
+    benchmark_test(pre=pre, tx=transaction(batch_size))
 
 
 @pytest.mark.repricing
@@ -712,9 +735,10 @@ def test_signature_hash_reads(
     per read pays its length per read; the empty envelope is the control.
     """
     sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
-    reader = ExtCallGenerator(
-        attack_block=Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
-    ).deploy_contracts(pre=pre, fork=fork)
+    read = Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
+    reader = ExtCallGenerator(attack_block=read).deploy_contracts(
+        pre=pre, fork=fork
+    )
 
     def frames(frame_gas: int) -> List[Frame]:
         return [
@@ -746,12 +770,16 @@ def test_signature_hash_reads(
     frame_gas = payload_gas - overhead
     if frame_gas <= 0:
         pytest.skip("the envelope alone exceeds the benchmark gas value")
+    copies = gas_benchmark_value // payload_gas
 
     benchmark_test(
         pre=pre,
+        target_opcode=Op.TXPARAM,
         tx=Transaction(
             sender=sender,
             nonce=1,
             frames=frames(frame_gas),
         ),
+        expected_opcode_count=copies
+        * looped_opcode_count(Op.TXPARAM, read, frame_gas, fork),
     )
