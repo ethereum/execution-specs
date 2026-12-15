@@ -8,10 +8,11 @@ refunds, `payer_gas_used`. Senders are contracts approving from their
 own code, so no proof frame proves the sender.
 """
 
-from typing import List
+from typing import Dict, List
 
 import pytest
 from execution_testing import (
+    Address,
     Alloc,
     BenchmarkTestFiller,
     Bytecode,
@@ -222,46 +223,91 @@ def test_value_transfer_frames(
     )
 
 
-def test_sponsored_frame_transactions(
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "sender_exists",
+    [
+        pytest.param(True, id="sender_existing"),
+        pytest.param(False, id="sender_nonexistent"),
+    ],
+)
+@pytest.mark.parametrize(
+    "split",
+    [
+        pytest.param(False, id="execution_and_payment"),
+        pytest.param(True, id="execution_then_payment"),
+    ],
+)
+def test_approve(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
+    fork: Fork,
+    env: Environment,
+    split: bool,
+    sender_exists: bool,
 ) -> None:
-    """Fill a block with sponsored frame transactions."""
-    sender = pre.deploy_contract(
-        code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION), balance=10**24
-    )
-    payer = pre.deploy_contract(
-        code=Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT), balance=10**24
-    )
-    target = pre.deploy_contract(code=Op.STOP)
+    """
+    Fill a block with frame transactions whose approvals are granted by
+    the sender's one `APPROVE` of both scopes, or by the sender's
+    execution approval and a payer's payment approval.
 
+    Approving payment for an absent sender creates its account. An absent
+    sender holds nothing, so it can only pay for itself at no cost: the
+    transactions approving both scopes at once pay no fee, and the block
+    has no base fee.
+    """
+    # No opcode makes this charge: approving payment creates the sender,
+    # priced as `NEW_ACCOUNT`.
+    sender_creation = 0 if sender_exists else fork.gas_costs().NEW_ACCOUNT
+    payer: Address | None = None
+    fees: Dict[str, int] = {}
+    # The default code approves each frame's scope once the sender's
+    # signature is proven.
+    if split:
+        approve_payment = Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT)
+        payer = pre.deploy_contract(code=approve_payment, balance=10**24)
+        approvals = [
+            Frame.verify(
+                flags=Spec.APPROVE_EXECUTION,
+                code=Bytecode(),
+                gas_limit_delta=0,
+                state_gas_limit_delta=0,
+            ),
+            Frame.verify(
+                flags=Spec.APPROVE_PAYMENT,
+                target=payer,
+                code=approve_payment,
+                gas_limit_delta=0,
+                state_gas_limit=sender_creation,
+                state_gas_used=sender_creation,
+            ),
+        ]
+    else:
+        # An absent sender holds nothing, so it pays for itself only at
+        # no cost.
+        env = env.copy(base_fee_per_gas=0)
+        fees = {"max_fee": 0, "max_priority_fee_per_gas": 0}
+        approvals = [
+            Frame.verify(
+                flags=Spec.APPROVE_EXECUTION_AND_PAYMENT,
+                code=Bytecode(),
+                gas_limit_delta=0,
+                state_gas_limit=sender_creation,
+                state_gas_used=sender_creation,
+            )
+        ]
+
+    # Each transaction has a sender of its own: one approval creates an
+    # absent sender, which exists for the next transaction. `Transaction`
+    # adds the proof frame of the sender's signature.
     benchmark_test(
         pre=pre,
+        env=env,
         payer=payer,
-        tx=Transaction(
-            sender=sender,
-            nonce=1,
-            frames=[
-                Frame.verify(
-                    flags=Spec.APPROVE_EXECUTION,
-                    code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION),
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                ),
-                Frame.verify(
-                    flags=Spec.APPROVE_PAYMENT,
-                    target=payer,
-                    code=Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT),
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                ),
-                Frame.sender(
-                    target=target,
-                    code=Op.STOP,
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                ),
-            ],
+        tx=lambda: Transaction(
+            sender=pre.fund_eoa(amount=1 if sender_exists else 0),
+            frames=approvals,
+            **fees,
         ),
     )
 

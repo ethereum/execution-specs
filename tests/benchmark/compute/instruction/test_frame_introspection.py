@@ -10,13 +10,15 @@ Supported Opcodes:
 - HASCLAIM
 """
 
-from typing import Any, Callable
+from typing import Protocol, Sequence
 
 import pytest
 from execution_testing import (
     Alloc,
     BenchmarkTestFiller,
     Bytecode,
+    Bytes,
+    Environment,
     ExtCallGenerator,
     Fork,
     Frame,
@@ -29,7 +31,7 @@ from execution_testing import (
 
 from tests.benchmark.helper.loops import looped_opcode_count
 from tests.benchmark.helper.transactions import even_transaction_gas
-from tests.bogota.eip8141_frame_transactions.proof_helpers import DIGEST
+from tests.bogota.eip8141_frame_transactions.helpers import APPROVE_ALL
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -37,375 +39,345 @@ REFERENCE_SPEC_VERSION = ref_spec_8141.version
 
 pytestmark = pytest.mark.valid_from("Bogota")
 
-READABLE_LENGTH = 32
-"""Bytes of data per readable frame."""
 
-LOOP_FRAME = Spec.MAX_FRAMES - 1
+class LoopFramesBenchmark(Protocol):
+    """The function the `benchmark_loop_frames` fixture returns."""
 
-READABLE_FRAMES = range(LOOP_FRAME)
-"""Frames completed before the loop runs, so every parameter is readable."""
-
-DATA_FRAMES = range(2, LOOP_FRAME)
-"""Frames after the sender's proof frame and its `VERIFY` frame."""
-
-
-def sweep(instruction: Any, indices: range, param: int) -> Bytecode:
-    """Return `instruction` reading `param` at every one of `indices`."""
-    return sum(
-        (Op.POP(instruction(index, param)) for index in indices),
-        Bytecode(),
-    )
+    def __call__(
+        self,
+        *,
+        opcode: Op,
+        code_generator: ExtCallGenerator | JumpLoopGenerator,
+        proof_frames: Sequence[Frame] = (),
+        verify_data: bytes = b"",
+        fill_sender_frames: bool = False,
+    ) -> None:
+        """Fill the benchmark gas with loop frame transactions."""
+        ...
 
 
-def loop_frame_gas(
-    transaction: Callable[..., Transaction], fork: Fork, payload_gas: int
-) -> int:
+@pytest.fixture
+def benchmark_loop_frames(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    tx_gas_limit: int,
+) -> LoopFramesBenchmark:
     """
-    Return the gas of the loop frame that `transaction` takes as its first
-    argument, for the transaction to use `payload_gas`.
+    Return a function filling the benchmark gas with copies of one frame
+    transaction from a contract sender.
+
+    With `P = len(proof_frames)`, the transaction's frames are:
+
+        Index       Mode     Frame
+        0 .. P-1    PROOF    `proof_frames`
+        P           VERIFY   the sender approving execution and payment,
+                             carrying `verify_data`
+        P+1 .. 62   SENDER   only with `fill_sender_frames`: frames
+                             entering the warm, codeless coinbase
+        last        DEFAULT  the loop: running `code_generator`'s setup
+                             once, then its attack block until its gas
+                             runs out
+
+    The loop frame takes the gas the other frames leave, and the block
+    holds as many copies as the benchmark gas allows.
     """
-    # Only the frame budget grows, so one probe large enough for the
-    # execution dimension to bind measures the fixed overhead.
-    probe_gas = payload_gas // 2
-    overhead = (
-        transaction(probe_gas, nonce=0)
-        .resolve_frames(fork, pin_total_gas=False)
-        .frame_settlement(fork)
-        .block_gas_used()
-        - probe_gas
-    )
-    return payload_gas - overhead
+
+    def benchmark(
+        *,
+        opcode: Op,
+        code_generator: ExtCallGenerator | JumpLoopGenerator,
+        proof_frames: Sequence[Frame] = (),
+        verify_data: bytes = b"",
+        fill_sender_frames: bool = False,
+    ) -> None:
+        sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
+        loop = code_generator.deploy_contracts(pre=pre, fork=fork)
+        # The frames left beside the proof, VERIFY and loop frames.
+        sender_frames = (
+            Spec.MAX_FRAMES - len(proof_frames) - 2
+            if fill_sender_frames
+            else 0
+        )
+
+        def transaction(frame_gas: int) -> Transaction:
+            return Transaction(
+                sender=sender,
+                nonce=1,
+                frames=[
+                    *proof_frames,
+                    Frame.verify(
+                        code=APPROVE_ALL,
+                        data=verify_data,
+                        gas_limit_delta=0,
+                        state_gas_limit_delta=0,
+                    ),
+                    # An empty target would resolve to the sender and rerun
+                    # its approval.
+                    *(
+                        Frame.sender(
+                            target=Environment().fee_recipient,
+                            code=Bytecode(),
+                            warm=True,
+                            gas_limit_delta=0,
+                            state_gas_limit_delta=0,
+                        )
+                        for _ in range(sender_frames)
+                    ),
+                    Frame.default(
+                        target=loop,
+                        gas_limit=frame_gas,
+                        state_gas_limit=0,
+                        outcome=FrameOutcome.HALT,
+                    ),
+                ],
+            )
+
+        payload_gas = even_transaction_gas(gas_benchmark_value, tx_gas_limit)
+        # Only the loop frame's budget grows, so a probe measures the fixed
+        # execution overhead, even where the data floor binds the probe.
+        probe_gas = payload_gas // 2
+        overhead = (
+            transaction(probe_gas)
+            .resolve_frames(fork, pin_total_gas=False)
+            .frame_settlement(fork)
+            .execution_gas
+            - probe_gas
+        )
+        frame_gas = payload_gas - overhead
+        if frame_gas <= 0:
+            pytest.skip(
+                "the other frames alone exceed the benchmark gas value"
+            )
+        copies = gas_benchmark_value // payload_gas
+        attack_block = code_generator.attack_block
+        assert isinstance(attack_block, Bytecode), "one attack block"
+
+        benchmark_test(
+            pre=pre,
+            target_opcode=opcode,
+            tx=transaction(frame_gas),
+            expected_opcode_count=copies
+            * looped_opcode_count(opcode, attack_block, frame_gas, fork),
+        )
+
+    return benchmark
 
 
 @pytest.mark.repricing
 @pytest.mark.parametrize(
-    "opcode,attack_block",
+    "selector",
     [
         # Every selector is priced alike, but the work behind each is not.
+        pytest.param(Spec.TXPARAM_TYPE, id="type"),
+        pytest.param(Spec.TXPARAM_NONCE, id="nonce"),
+        pytest.param(Spec.TXPARAM_SENDER, id="sender"),
         pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_TYPE),
-            id="txparam_type",
+            Spec.TXPARAM_MAX_PRIORITY_FEE_PER_GAS,
+            id="max_priority_fee_per_gas",
         ),
+        pytest.param(Spec.TXPARAM_MAX_FEE, id="max_fee"),
+        pytest.param(Spec.TXPARAM_BLOB_COUNT, id="blob_count"),
+        pytest.param(Spec.TXPARAM_SIG_HASH, id="sig_hash"),
+        pytest.param(Spec.TXPARAM_FRAME_COUNT, id="frame_count"),
         pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_NONCE),
-            id="txparam_nonce",
+            Spec.TXPARAM_CURRENT_FRAME_INDEX, id="current_frame_index"
         ),
-        pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_SENDER),
-            id="txparam_sender",
-        ),
-        pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_MAX_PRIORITY_FEE_PER_GAS),
-            id="txparam_max_priority_fee_per_gas",
-        ),
-        pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_MAX_FEE),
-            id="txparam_max_fee",
-        ),
-        pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_BLOB_COUNT),
-            id="txparam_blob_count",
-        ),
-        pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_SIG_HASH),
-            id="txparam_sig_hash",
-        ),
-        pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_FRAME_COUNT),
-            id="txparam_frame_count",
-        ),
-        pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_CURRENT_FRAME_INDEX),
-            id="txparam_current_frame_index",
-        ),
-        pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_STATE_GAS_LEFT),
-            id="txparam_state_gas_left",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_RESOLVED_TARGET,
-            ),
-            id="frameparam_resolved_target",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_EXECUTION_GAS_LIMIT,
-            ),
-            id="frameparam_execution_gas_limit",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_MODE,
-            ),
-            id="frameparam_mode",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_FLAGS,
-            ),
-            id="frameparam_flags",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_DATA_LENGTH,
-            ),
-            id="frameparam_data_length",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_STATUS,
-            ),
-            id="frameparam_status",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_ALLOWED_SCOPE,
-            ),
-            id="frameparam_allowed_scope",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_ATOMIC_BATCH,
-            ),
-            id="frameparam_atomic_batch",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_VALUE,
-            ),
-            id="frameparam_value",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_STATE_GAS_LIMIT,
-            ),
-            id="frameparam_state_gas_limit",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_EXECUTION_GAS_USED,
-            ),
-            id="frameparam_execution_gas_used",
-        ),
-        pytest.param(
-            Op.FRAMEPARAM,
-            sweep(
-                Op.FRAMEPARAM,
-                READABLE_FRAMES,
-                Spec.FRAMEPARAM_STATE_GAS_USED,
-            ),
-            id="frameparam_state_gas_used",
-        ),
-        pytest.param(
-            Op.FRAMEDATALOAD,
-            sum(
-                (Op.POP(Op.FRAMEDATALOAD(0, frame)) for frame in DATA_FRAMES),
-                Bytecode(),
-            ),
-            id="framedataload_in_range",
-        ),
-        pytest.param(
-            Op.FRAMEDATALOAD,
-            sum(
-                (
-                    Op.POP(Op.FRAMEDATALOAD(READABLE_LENGTH, frame))
-                    for frame in DATA_FRAMES
-                ),
-                Bytecode(),
-            ),
-            id="framedataload_past_end",
-        ),
-        # Priced as CALLDATACOPY, so the copy size moves their cost.
-        pytest.param(
-            Op.FRAMEDATACOPY,
-            sum(
-                (Op.FRAMEDATACOPY(0, 0, 0, frame) for frame in DATA_FRAMES),
-                Bytecode(),
-            ),
-            id="framedatacopy_size_0",
-        ),
-        pytest.param(
-            Op.FRAMEDATACOPY,
-            sum(
-                (
-                    Op.FRAMEDATACOPY(0, 0, 32, frame, data_size=32)
-                    for frame in DATA_FRAMES
-                ),
-                Bytecode(),
-            ),
-            id="framedatacopy_size_32",
-        ),
+        pytest.param(Spec.TXPARAM_STATE_GAS_LEFT, id="state_gas_left"),
     ],
 )
-def test_frame_introspection(
-    benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    gas_benchmark_value: int,
-    tx_gas_limit: int,
-    opcode: Op,
-    attack_block: Bytecode,
+def test_txparam(
+    benchmark_loop_frames: LoopFramesBenchmark,
+    selector: int,
 ) -> None:
-    """Benchmark a frame transaction introspection instruction."""
-    sender = pre.fund_eoa()
-    # ExtCallGenerator's stack bound does not allow for a two-input
-    # instruction's extra peak, so those POP and loop in place.
-    generator = (
-        ExtCallGenerator
-        if attack_block.pushed_stack_items > attack_block.popped_stack_items
-        else JumpLoopGenerator
-    )
-    loop = generator(attack_block=attack_block).deploy_contracts(
-        pre=pre, fork=fork
-    )
-
-    def transaction(frame_gas: int, **overrides: Any) -> Transaction:
-        return Transaction(
-            sender=sender,
-            frames=[
-                Frame.verify(
-                    code=Bytecode(),
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                ),
-                *(
-                    Frame.sender(
-                        code=Bytecode(),
-                        data=frame.to_bytes(READABLE_LENGTH, "big"),
-                        gas_limit_delta=0,
-                        state_gas_limit_delta=0,
-                    )
-                    for frame in DATA_FRAMES
-                ),
-                Frame.default(
-                    target=loop,
-                    data=LOOP_FRAME.to_bytes(READABLE_LENGTH, "big"),
-                    gas_limit=frame_gas,
-                    state_gas_limit=0,
-                    outcome=FrameOutcome.HALT,
-                ),
-            ],
-            **overrides,
-        )
-
-    payload_gas = even_transaction_gas(gas_benchmark_value, tx_gas_limit)
-    frame_gas = loop_frame_gas(transaction, fork, payload_gas)
-    copies = gas_benchmark_value // payload_gas
-
-    benchmark_test(
-        pre=pre,
-        target_opcode=opcode,
-        tx=transaction(frame_gas),
-        expected_opcode_count=copies
-        * looped_opcode_count(opcode, attack_block, frame_gas, fork),
+    """Benchmark `TXPARAM` reading `selector`."""
+    benchmark_loop_frames(
+        opcode=Op.TXPARAM,
+        code_generator=ExtCallGenerator(attack_block=Op.TXPARAM(selector)),
     )
 
 
 @pytest.mark.repricing
-def test_hasclaim(
-    benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    gas_benchmark_value: int,
-    tx_gas_limit: int,
+@pytest.mark.parametrize(
+    "selector",
+    [
+        # Every selector is priced alike, but the work behind each is not.
+        pytest.param(Spec.FRAMEPARAM_RESOLVED_TARGET, id="resolved_target"),
+        pytest.param(
+            Spec.FRAMEPARAM_EXECUTION_GAS_LIMIT, id="execution_gas_limit"
+        ),
+        pytest.param(Spec.FRAMEPARAM_MODE, id="mode"),
+        pytest.param(Spec.FRAMEPARAM_FLAGS, id="flags"),
+        pytest.param(Spec.FRAMEPARAM_DATA_LENGTH, id="data_length"),
+        pytest.param(Spec.FRAMEPARAM_STATUS, id="status"),
+        pytest.param(Spec.FRAMEPARAM_ALLOWED_SCOPE, id="allowed_scope"),
+        pytest.param(Spec.FRAMEPARAM_ATOMIC_BATCH, id="atomic_batch"),
+        pytest.param(Spec.FRAMEPARAM_VALUE, id="value"),
+        pytest.param(Spec.FRAMEPARAM_STATE_GAS_LIMIT, id="state_gas_limit"),
+        pytest.param(
+            Spec.FRAMEPARAM_EXECUTION_GAS_USED, id="execution_gas_used"
+        ),
+        pytest.param(Spec.FRAMEPARAM_STATE_GAS_USED, id="state_gas_used"),
+    ],
+)
+def test_frameparam(
+    benchmark_loop_frames: LoopFramesBenchmark,
+    selector: int,
 ) -> None:
     """
-    Benchmark `HASCLAIM` testing for a claim that no proof frame proves,
-    so it compares the claim of every proof frame of the transaction.
+    Benchmark `FRAMEPARAM` reading `selector` of the executing frame.
+
+    A receipt exists only once its frame has completed, so the receipt
+    selectors sweep every frame before the loop frame instead, 62 of them
+    `SENDER` frames.
     """
-    sender = pre.fund_eoa()
+    reads_receipt = selector in (
+        Spec.FRAMEPARAM_STATUS,
+        Spec.FRAMEPARAM_EXECUTION_GAS_USED,
+        Spec.FRAMEPARAM_STATE_GAS_USED,
+    )
+    setup = Bytecode()
+    if reads_receipt:
+        attack_block = sum(
+            (
+                Op.POP(Op.FRAMEPARAM(index, selector))
+                for index in range(Spec.MAX_FRAMES - 1)
+            ),
+            Bytecode(),
+        )
+    else:
+        # The executing frame's index, computed once and kept on the stack.
+        setup = Op.TXPARAM(Spec.TXPARAM_CURRENT_FRAME_INDEX)
+        attack_block = Op.PUSH1[selector] + Op.DUP2 + Op.FRAMEPARAM + Op.POP
+
+    benchmark_loop_frames(
+        opcode=Op.FRAMEPARAM,
+        code_generator=JumpLoopGenerator(
+            setup=setup, attack_block=attack_block
+        ),
+        fill_sender_frames=reads_receipt,
+    )
+
+
+@pytest.mark.repricing
+def test_signature_hash_reads(
+    benchmark_loop_frames: LoopFramesBenchmark,
+) -> None:
+    """
+    Benchmark `TXPARAM` reading the signature hash of a transaction whose
+    `VERIFY` frame holds 128 KiB of frame data.
+
+    The read price ignores the data, so a client deriving the hash per
+    read pays its length per read. The `sig_hash` case of `test_txparam`
+    is the control without the data.
+    """
+    benchmark_loop_frames(
+        opcode=Op.TXPARAM,
+        code_generator=ExtCallGenerator(
+            attack_block=Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
+        ),
+        verify_data=b"\xff" * (128 * 1024),
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize("frame_data_size", [0, 31, 32])
+def test_framedataload(
+    benchmark_loop_frames: LoopFramesBenchmark,
+    frame_data_size: int,
+) -> None:
+    """
+    Benchmark `FRAMEDATALOAD` reading the first word of the sender's
+    `VERIFY` frame, which holds `frame_data_size` bytes.
+
+    An empty frame reads past its end, and 31 bytes make every load a
+    partial, zero-padded word.
+    """
+    # The pattern of the calldata benchmarks: no byte is zero but one.
+    data = Bytes([index % 256 for index in range(frame_data_size)])
+    benchmark_loop_frames(
+        opcode=Op.FRAMEDATALOAD,
+        code_generator=JumpLoopGenerator(
+            attack_block=Op.POP(Op.FRAMEDATALOAD(0, 0)),
+        ),
+        verify_data=data,
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize("frame_data_size", [0, 32, 256, 1024])
+def test_framedatacopy(
+    benchmark_loop_frames: LoopFramesBenchmark,
+    frame_data_size: int,
+) -> None:
+    """
+    Benchmark `FRAMEDATACOPY` copying the whole data of the sender's
+    `VERIFY` frame, `frame_data_size` bytes, to memory.
+    """
+    # The pattern of the calldata benchmarks: no byte is zero but one.
+    data = Bytes([index % 256 for index in range(frame_data_size)])
+    benchmark_loop_frames(
+        opcode=Op.FRAMEDATACOPY,
+        code_generator=JumpLoopGenerator(
+            attack_block=Op.FRAMEDATACOPY(
+                0, 0, frame_data_size, 0, data_size=frame_data_size
+            ),
+        ),
+        verify_data=data,
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "claim",
+    [
+        pytest.param("first", id="hit_first_claim"),
+        pytest.param("last", id="hit_last_claim"),
+        pytest.param("missing", id="miss"),
+    ],
+)
+def test_hasclaim(
+    benchmark_loop_frames: LoopFramesBenchmark,
+    pre: Alloc,
+    claim: str,
+) -> None:
+    """
+    Benchmark `HASCLAIM` testing one claim against the largest claim set:
+    a proof frame in every frame but the `VERIFY` and loop frames.
+
+    A client scanning the claims in frame order finds the first one at
+    once, the last one after every other, and a missing one never.
+    """
     verifier = pre.deploy_contract(code=Op.STOP)
     key = Hash(1)
     # Every proof frame claims the same verifier and key, so each one
     # differs from the claim tested only in its message.
-    attack_block = Op.POP(Op.HASCLAIM(verifier, key, 0))
-    loop = JumpLoopGenerator(attack_block=attack_block).deploy_contracts(
-        pre=pre, fork=fork
-    )
+    messages = [Hash(index + 1) for index in range(Spec.MAX_FRAMES - 2)]
+    match claim:
+        case "first":
+            tested = messages[0]
+        case "last":
+            tested = messages[-1]
+        case "missing":
+            tested = Hash(len(messages) + 1)
+        case _:
+            raise ValueError(f"unknown claim: {claim}")
 
-    def transaction(frame_gas: int, **overrides: Any) -> Transaction:
-        return Transaction(
-            sender=sender,
-            frames=[
-                Frame.proof(sender),
-                *(
-                    Frame.proof(
-                        target=verifier,
-                        key=key,
-                        msg=DIGEST,
-                        proof=b"",
-                        code=Op.STOP,
-                        gas_limit_delta=0,
-                    )
-                    for _ in range(Spec.MAX_FRAMES - 3)
-                ),
-                Frame.verify(
-                    code=Bytecode(),
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                ),
-                Frame.default(
-                    target=loop,
-                    gas_limit=frame_gas,
-                    state_gas_limit=0,
-                    outcome=FrameOutcome.HALT,
-                ),
-            ],
-            **overrides,
-        )
-
-    payload_gas = even_transaction_gas(gas_benchmark_value, tx_gas_limit)
-    frame_gas = loop_frame_gas(transaction, fork, payload_gas)
-    copies = gas_benchmark_value // payload_gas
-
-    benchmark_test(
-        pre=pre,
-        target_opcode=Op.HASCLAIM,
-        tx=transaction(frame_gas),
-        expected_opcode_count=copies
-        * looped_opcode_count(Op.HASCLAIM, attack_block, frame_gas, fork),
+    benchmark_loop_frames(
+        opcode=Op.HASCLAIM,
+        proof_frames=[
+            Frame.proof(
+                target=verifier,
+                key=key,
+                msg=message,
+                proof=b"",
+                code=Op.STOP,
+                gas_limit_delta=0,
+            )
+            for message in messages
+        ],
+        code_generator=JumpLoopGenerator(
+            attack_block=Op.POP(Op.HASCLAIM(verifier, key, tested)),
+        ),
     )
