@@ -6,7 +6,7 @@ The system address is the caller of the block's system calls. A frame
 transaction can name it as its sender, its payer or a frame's target.
 """
 
-from typing import Dict, List, Type
+from typing import Dict, Type
 
 import pytest
 from execution_testing import (
@@ -58,6 +58,9 @@ SYSTEM_CONTRACT_FRAME_GAS = 500_000
 """Execution gas budget of a frame calling a system contract."""
 
 
+@pytest.mark.execute(
+    pytest.mark.skip(reason="asserts the exact balance of the system address")
+)
 @pytest.mark.exception_test
 @pytest.mark.parametrize(
     "route",
@@ -66,6 +69,10 @@ SYSTEM_CONTRACT_FRAME_GAS = 500_000
         "sender_frame_first",
         "proof_of_another_key",
         "sponsor_approves_payment",
+        pytest.param(
+            "sender_frame_before_payment_approval",
+            marks=pytest.mark.pre_alloc_mutable,
+        ),
     ],
 )
 def test_codeless_system_address_sender(
@@ -75,31 +82,58 @@ def test_codeless_system_address_sender(
 ) -> None:
     """
     Reject a frame transaction sent from the system address while it
-    holds no code, whichever frames try to approve it.
+    holds no code, whichever frames try to approve it, and one whose
+    `SENDER` frame runs before the system address's code approves only
+    payment, since nothing approves its execution.
     """
     slot_executed = 0x01
-    pre.fund_address(SYSTEM_ADDRESS, amount=FUNDS)
+    payer_code = Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT)
+    if route == "sender_frame_before_payment_approval":
+        sender = pre.deploy_contract(
+            address=SYSTEM_ADDRESS, code=payer_code, balance=FUNDS
+        )
+        sender_nonce = 1
+    else:
+        pre.fund_address(SYSTEM_ADDRESS, amount=FUNDS)
+        sender = SYSTEM_ADDRESS
+        sender_nonce = 0
     other = pre.fund_eoa()
-    target = pre.deploy_contract(code=Op.SSTORE(slot_executed, 1) + Op.STOP)
-    body = Frame.sender(target=target)
+    sender_target = pre.deploy_contract(
+        code=Op.SSTORE(slot_executed, 1) + Op.STOP
+    )
 
     if route == "default_code":
-        frames = [Frame.verify(), body]
+        frames = [
+            Frame.verify(),
+            Frame.sender(target=sender_target),
+        ]
     elif route == "sender_frame_first":
-        frames = [body]
+        frames = [
+            Frame.sender(target=sender_target),
+        ]
     elif route == "proof_of_another_key":
-        frames = [Frame.proof(other), Frame.verify(), body]
+        frames = [
+            Frame.proof(other),
+            Frame.verify(),
+            Frame.sender(target=sender_target),
+        ]
     elif route == "sponsor_approves_payment":
         frames = [
             Frame.proof(other),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=other),
-            body,
+            Frame.sender(target=sender_target),
+        ]
+    elif route == "sender_frame_before_payment_approval":
+        frames = [
+            Frame.sender(target=sender_target),
+            Frame.verify(flags=Spec.APPROVE_PAYMENT),
         ]
     else:
         raise ValueError(f"unknown route: {route}")
 
     tx = Transaction(
-        sender=SYSTEM_ADDRESS,
+        sender=sender,
+        nonce=sender_nonce,
         frames=frames,
         error=TransactionException.TYPE_6_INVALID_FRAME_EXECUTION,
     )
@@ -108,8 +142,8 @@ def test_codeless_system_address_sender(
         pre=pre,
         tx=tx,
         post={
-            SYSTEM_ADDRESS: Account(nonce=0, balance=FUNDS),
-            target: Account(storage={slot_executed: 0}),
+            sender: Account(nonce=sender_nonce, balance=FUNDS),
+            sender_target: Account(storage={slot_executed: 0}),
         },
     )
 
@@ -117,13 +151,20 @@ def test_codeless_system_address_sender(
 @pytest.mark.pre_alloc_mutable
 @pytest.mark.parametrize(
     "system_contract",
-    ["beacon_roots", "history_storage"],
+    [
+        pytest.param(
+            Address(Spec4788.BEACON_ROOTS_ADDRESS), id="beacon_roots"
+        ),
+        pytest.param(
+            Address(Spec2935.HISTORY_STORAGE_ADDRESS), id="history_storage"
+        ),
+    ],
 )
 def test_system_address_sender_sets_system_contract_storage(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
-    system_contract: str,
+    system_contract: Address,
 ) -> None:
     """
     Store a `SENDER` frame's word in a system contract, over the one the
@@ -140,13 +181,11 @@ def test_system_address_sender_sets_system_contract_storage(
     )
 
     storage: Dict[int, int | Hash]
-    if system_contract == "beacon_roots":
-        target = Address(Spec4788.BEACON_ROOTS_ADDRESS)
+    if system_contract == Spec4788.BEACON_ROOTS_ADDRESS:
         timestamp_slot = block_timestamp % Spec4788.HISTORY_BUFFER_LENGTH
         written_slot = timestamp_slot + Spec4788.HISTORY_BUFFER_LENGTH
         storage = {timestamp_slot: block_timestamp, written_slot: frame_word}
-    elif system_contract == "history_storage":
-        target = Address(Spec2935.HISTORY_STORAGE_ADDRESS)
+    elif system_contract == Spec2935.HISTORY_STORAGE_ADDRESS:
         written_slot = (block_number - 1) % Spec2935.HISTORY_SERVE_WINDOW
         storage = {written_slot: frame_word}
     else:
@@ -158,7 +197,7 @@ def test_system_address_sender_sets_system_contract_storage(
         frames=[
             Frame.verify(code=APPROVE_ALL),
             Frame.sender(
-                target=target,
+                target=system_contract,
                 data=frame_word,
                 gas_limit=SYSTEM_CONTRACT_FRAME_GAS,
                 pin_gas=False,
@@ -182,7 +221,7 @@ def test_system_address_sender_sets_system_contract_storage(
                                 )
                             ],
                         ),
-                        target: BalAccountExpectation(
+                        system_contract: BalAccountExpectation(
                             storage_changes=[
                                 BalStorageSlot(
                                     slot=written_slot,
@@ -201,7 +240,7 @@ def test_system_address_sender_sets_system_contract_storage(
         ],
         post={
             sender: Account(nonce=2),
-            target: Account(storage=storage),
+            system_contract: Account(storage=storage),
         },
     )
 
@@ -256,17 +295,15 @@ def test_system_address_sender_dequeues_requests(
                 pin_gas=False,
             ),
         ],
-    ).resolve_frames(fork, pin_total_gas=False)
+    ).resolve_frames(fork)
 
-    included: List[FeeSystemContractRequest] = (
-        [] if from_system_address else [request]
-    )
+    requests = Requests() if from_system_address else Requests(request)
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
                 txs=[request_tx, frame_tx],
-                header_verify=Header(requests_hash=Requests(*included)),
+                header_verify=Header(requests_hash=requests),
             )
         ],
         post={
@@ -332,6 +369,9 @@ def test_system_address_payer(
     )
 
 
+@pytest.mark.execute(
+    pytest.mark.skip(reason="asserts the exact balance of the system address")
+)
 @pytest.mark.parametrize(
     "value",
     [
