@@ -51,6 +51,14 @@ def factory_deployment_path(request_class: PQRequestClass) -> Path:
     return Path(__file__).parent / f"{name}_factory_deploy.json"
 
 
+def leanxmss_verifier_factory_deployment_path() -> Path:
+    """
+    Return the file with the EIP-7997 factory deployment of the standalone
+    leanXMSS verifier.
+    """
+    return Path(__file__).parent / "leanxmss_verifier_factory_deploy.json"
+
+
 def record_storage(
     record: FeeSystemContractRequest, queue_index: int
 ) -> dict[int, int]:
@@ -59,10 +67,10 @@ def record_storage(
 
     Slot 0 holds the 20-byte `source_address` right-aligned (as `CALLER`
     leaves it); the remaining slots pack `pubkey ++ pq_data` into 32-byte
-    words, right-padded with zeros in the final slot (120 B -> 4 slots with 8
-    trailing zero bytes for validators, 84 B -> 3 slots with 12 trailing zero
-    bytes for builders). The signature that follows them in calldata is never
-    stored.
+    words, right-padded with zeros in the final slot (128 B -> 4 full slots
+    with no trailing bytes for validators, 88 B -> 3 slots with 8 trailing
+    zero bytes for builders). The proof that follows them in calldata is
+    never stored.
     """
     serialized = bytes(record)
     source, data = serialized[:20], serialized[20:]

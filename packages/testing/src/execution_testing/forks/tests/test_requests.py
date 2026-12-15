@@ -2,6 +2,15 @@
 
 import pytest
 
+from execution_testing.base_types import Address
+
+from ..forks.eips.bogota.eip_8483 import (
+    LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS,
+    LEANXMSS_VERIFIER_PREDEPLOY_BYTECODE,
+    BuilderPQRegistrationRequest,
+    ValidatorPQRegistrationRequest,
+)
+from ..forks.forks import Bogota
 from ..helpers import ALL_FORKS, get_forks
 from ..requests import (
     DynamicFeeSystemContractRequest,
@@ -118,3 +127,32 @@ def test_fixed_fee_ignores_excess_and_count(
     assert request_class.get_enqueue_fee(100, 100) == fee
     assert request_class.get_enqueue_fees(5) == [fee] * 5
     assert request_class.get_excess(100, 100) == 0
+
+
+def test_eip8483_leanxmss_verifier_pre_allocation() -> None:
+    """
+    Bogota pre-allocates the standalone leanXMSS verifier in both state and
+    blockchain genesis maps, keeps the two queues blockchain-only, and does
+    not register the verifier as a system-call contract.
+    """
+    state_alloc = Bogota.pre_allocation()
+    blockchain_alloc = Bogota.pre_allocation_blockchain()
+    verifier_account = {
+        "nonce": 1,
+        "code": LEANXMSS_VERIFIER_PREDEPLOY_BYTECODE,
+    }
+    assert state_alloc[LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS] == verifier_account
+    assert (
+        blockchain_alloc[LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS]
+        == verifier_account
+    )
+    verifier = Address(LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS)
+    assert verifier not in Bogota.system_contracts()
+    assert verifier not in Bogota.system_contract_call_phases()
+    for request_class in (
+        ValidatorPQRegistrationRequest,
+        BuilderPQRegistrationRequest,
+    ):
+        addr_int = int.from_bytes(request_class.system_contract_address, "big")
+        assert addr_int not in state_alloc
+        assert addr_int in blockchain_alloc

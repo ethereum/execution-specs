@@ -872,9 +872,10 @@ def test_request_via_delegatecall_staticcall_callcode(
 ) -> None:
     """
     None of these call types queues a request in the predeploy: DELEGATECALL
-    and STATICCALL pass no value, so the fee check reverts before any write,
-    and CALLCODE runs the predeploy's code on the relay's own account, so the
-    record lands in the relay's storage and the predeploy stays untouched.
+    inherits the zero transaction value and STATICCALL passes no value, so
+    both fail the fee check before any write, and CALLCODE runs the
+    predeploy's code on the relay's own account, so the record lands in the
+    relay's storage and the predeploy stays untouched.
     """
     request = request_class.from_index(0).copy(fee=request_class.get_fee(0))
     predeploy = request_class.system_contract_address

@@ -4,8 +4,9 @@ EIP-8483: Post-Quantum Material Registration.
 Predeploy contracts with which the execution address of a validator or a
 builder registers post-quantum material for it, queuing the registrations as
 EIP-7685 requests. Every request pays the fixed registration fee and carries a
-leanXMSS proof of possession at any leaf index, which the contracts verify
-before they queue it. See `contracts/README.md`.
+leanXMSS proof of possession at any leaf index, which the contracts verify via
+`STATICCALL` to the standalone leanXMSS verifier before they queue it. See
+`contracts/README.md`.
 
 https://eips.ethereum.org/EIPS/eip-8483
 """
@@ -28,18 +29,26 @@ from ....requests import (
 )
 
 # The EIP doesn't set the addresses yet. These are provisional: the addresses
-# at which the EIP-7997 factory deploys the init code of each contract with
-# the provisional salts in `*_factory_deploy.json`, so they change whenever
-# the init code does.
+# at which the EIP-7997 factory deploys each contract's init code with the
+# provisional salts in `*_factory_deploy.json`. Changing the verifier salt or
+# init code changes its address, which changes both queue runtimes and their
+# CREATE2 addresses too.
+LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS = (
+    0xEF9DF76BFB80819DB58B480FD4BFE3B623E79ABF
+)
+LEANXMSS_VERIFIER_PREDEPLOY_BYTECODE = load_contract_bytecode(
+    __name__, "leanxmss_verifier.bin"
+)
+
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x00009057C3716D5DE8F80C9222B4A07950008483
+    0x00008C3762C281B0AEE4831230D8C5ED5D65C964
 )
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "validator_pq_registration_request.bin"
 )
 
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x0000DC6522E0EE0A3DE46BCC39423FD2EB0B8483
+    0x00001F97D1872DF5CD974F1F686566C54A45DFAA
 )
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "builder_pq_registration_request.bin"
@@ -50,23 +59,26 @@ BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
 PQ_REGISTRATION_REQUEST_FEE = 500_000_000_000_000
 
 
-class LeanXmssPublicKey(FixedSizeBytes[36]):  # type: ignore
-    """A leanXMSS public key: 18-byte root followed by 18-byte parameter."""
+class LeanXmssPublicKey(FixedSizeBytes[40]):  # type: ignore
+    """A leanXMSS public key: 20-byte root followed by 20-byte parameter."""
 
     pass
 
 
-class ValidatorPQData(FixedSizeBytes[72]):  # type: ignore
+class ValidatorPQData(FixedSizeBytes[80]):  # type: ignore
     """
-    Post-quantum material of a validator: a 36-byte leanXMSS public key
-    followed by 36 bytes that the proof of possession does not sign.
+    Post-quantum material of a validator: a 40-byte leanXMSS public key
+    followed by 40 bytes that the proof of possession does not sign.
     """
 
     pass
 
 
-class LeanXmssSignature(FixedSizeBytes[1894]):  # type: ignore
-    """A leanXMSS signature, which carries its leaf index."""
+class LeanXmssSignature(FixedSizeBytes[2264]):  # type: ignore
+    """
+    A leanXMSS registration proof: 4-byte big-endian leaf index followed by
+    the 2,260-byte ABI signature (`R || 80 chains || 32 siblings`).
+    """
 
     pass
 
@@ -101,8 +113,9 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
     Post-quantum registration request of a validator (EIP-8483).
 
     Authorized by the caller's address (recorded as `source_address`). The
-    first 36 bytes of `pq_data` are a leanXMSS public key, and `signature`
-    is its proof of possession for `validator_pubkey`. The last 36 bytes of
+    first 40 bytes of `pq_data` are a leanXMSS public key, and `signature`
+    is its proof of possession for `validator_pubkey` (4-byte big-endian leaf
+    index followed by the 2,260-byte signature). The last 40 bytes of
     `pq_data` are not signed, so one proof can register many of them.
     """
 
@@ -124,7 +137,7 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
     )
     max_per_block: ClassVar[int] = 1024
     fixed_fee: ClassVar[int] = PQ_REGISTRATION_REQUEST_FEE
-    # Source address, then the 48-byte validator pubkey and 72-byte pq_data.
+    # Source address, then the 48-byte validator pubkey and 80-byte pq_data.
     slots_per_request: ClassVar[int] = 5
     # Different proofs take different gas to verify.
     uniform_request_gas: ClassVar[bool] = False
@@ -140,7 +153,7 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
     @property
     def calldata(self) -> bytes:
         """
-        Return the 2014-byte input: `validator_pubkey ++ pq_data ++
+        Return the 2392-byte input: `validator_pubkey ++ pq_data ++
         signature`.
         """
         return self.calldata_modifier(
@@ -164,7 +177,7 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
         proof = _PROOFS[index % len(_PROOFS)]
         return cls(
             validator_pubkey=proof.bls_pubkey,
-            pq_data=bytes(proof.xmss_pubkey) + index.to_bytes(36, "big"),
+            pq_data=bytes(proof.xmss_pubkey) + index.to_bytes(40, "big"),
             signature=proof.signature,
         )
 
@@ -196,7 +209,7 @@ class BuilderPQRegistrationRequest(FixedFeeSystemContractRequest):
     )
     max_per_block: ClassVar[int] = 1024
     fixed_fee: ClassVar[int] = PQ_REGISTRATION_REQUEST_FEE
-    # Source address, then the 48-byte builder pubkey and 36-byte pq_data.
+    # Source address, then the 48-byte builder pubkey and 40-byte pq_data.
     slots_per_request: ClassVar[int] = 4
     # Different proofs take different gas to verify.
     uniform_request_gas: ClassVar[bool] = False
@@ -212,7 +225,7 @@ class BuilderPQRegistrationRequest(FixedFeeSystemContractRequest):
     @property
     def calldata(self) -> bytes:
         """
-        Return the 1978-byte input: `builder_pubkey ++ pq_data ++ signature`.
+        Return the 2352-byte input: `builder_pubkey ++ pq_data ++ signature`.
         """
         return self.calldata_modifier(
             bytes(self.builder_pubkey)
@@ -293,9 +306,27 @@ class EIP8483(BaseFork):
         )
 
     @classmethod
-    def pre_allocation_blockchain(cls) -> Mapping:
-        """Pre-allocate the two registration predeploys."""
+    def pre_allocation(cls) -> Mapping:
+        """Pre-allocate the standalone leanXMSS verifier."""
         return {
+            LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS: {
+                "nonce": 1,
+                "code": LEANXMSS_VERIFIER_PREDEPLOY_BYTECODE,
+            },
+            **super(EIP8483, cls).pre_allocation(),
+        }
+
+    @classmethod
+    def pre_allocation_blockchain(cls) -> Mapping:
+        """
+        Pre-allocate the standalone leanXMSS verifier and the two
+        registration predeploys.
+        """
+        return {
+            LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS: {
+                "nonce": 1,
+                "code": LEANXMSS_VERIFIER_PREDEPLOY_BYTECODE,
+            },
             VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS: {
                 "nonce": 1,
                 "code": VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE,

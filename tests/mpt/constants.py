@@ -220,7 +220,7 @@ TWO_ADDRS_EXT4_SIBLING_DEPTH3: Final = 68252
 # EXT_ABOVE_DEEP_BRANCH's rule over addresses, with n = 7: the first
 # nibbles n and n + 1 must be free of the genesis, sender and coinbase
 # accounts on every fork from Osaka (from Bogota the EIP-8483 predeploys
-# occupy 2 and e). Prefixes 70, 7fa, 7ff, 80b3e (x2), 80b30, 80b4; the
+# occupy 1, a and e). Prefixes 70, 7fa, 7ff, 80b3e (x2), 80b30, 80b4; the
 # sibling 800.
 ADDR_EXT_ABOVE_DEEP_BRANCH: Final = (
     65856,

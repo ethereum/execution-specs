@@ -153,18 +153,14 @@ def test_registrations(
     accepted_value = sum(
         request.value for block in included_requests for request in block
     )
-    # Verify the first three proof vectors span leaf 0, a mixed non-zero leaf,
-    # and the maximum leaf (2**32 - 1), so registrations exercise any-leaf
-    # proofs.
+    # Verify the first three proof vectors span leaf 0, the big-endian
+    # interior leaf 0xa5c37e19, and the maximum leaf (2**32 - 1), so
+    # registrations exercise any-leaf proofs and pin big-endian decoding.
     first_leaves = [
-        int.from_bytes(
-            bytes(request_class.from_index(i).signature)[:4], "little"
-        )
+        int.from_bytes(bytes(request_class.from_index(i).signature)[:4], "big")
         for i in range(3)
     ]
-    assert first_leaves[0] == 0
-    assert 0 < first_leaves[1] < 2**32 - 1
-    assert first_leaves[2] == 2**32 - 1
+    assert first_leaves == [0, 0xA5C37E19, 2**32 - 1]
     blockchain_test(
         pre=pre,
         blocks=blocks,
@@ -216,9 +212,9 @@ def test_invalid_request_rejected(
     accepted = request_class.from_index(0).copy(fee=fee)
     data = accepted.calldata
     other = request_class.from_index(1).calldata
-    # BLS key, then leanXMSS key (an 18-byte root and an 18-byte parameter),
-    # then for validators the unsigned bytes, then the proof.
-    key_root, key_parameter = 48, 48 + 18
+    # BLS key, then leanXMSS key (a 20-byte root and a 20-byte parameter),
+    # then for validators the 40 unsigned bytes, then the proof.
+    key_root, key_parameter = 48, 48 + 20
     proof = len(data) - len(accepted.signature)
 
     def flip(index: int) -> bytes:
@@ -227,7 +223,7 @@ def test_invalid_request_rejected(
     if case == "bls_key_of_another_request":
         rejected = other[:48] + data[48:]
     elif case == "xmss_key_of_another_request":
-        rejected = data[:48] + other[48:84] + data[84:]
+        rejected = data[:48] + other[48:88] + data[88:]
     elif case == "proof_of_another_request":
         rejected = data[:proof] + other[proof:]
     elif case == "bit_in_bls_key":
@@ -237,15 +233,15 @@ def test_invalid_request_rejected(
     elif case == "bit_in_key_parameter":
         rejected = flip(key_parameter)
     elif case == "bit_in_proof_leaf":
-        # The 4-byte little-endian leaf index comes first; flipping a bit
+        # The 4-byte big-endian leaf index comes first; flipping a bit
         # changes the message digest and Merkle path so verification fails.
         rejected = flip(proof)
     elif case == "bit_in_proof_randomizer":
         rejected = flip(proof + 4)
     elif case == "bit_in_first_chain_value":
-        rejected = flip(proof + 22)
+        rejected = flip(proof + 24)
     elif case == "bit_in_first_sibling":
-        rejected = flip(proof + 1318)
+        rejected = flip(proof + 1624)
     elif case == "bit_in_last_proof_byte":
         # The verifier runs in full and only then misses the root.
         rejected = flip(len(data) - 1)
@@ -418,17 +414,17 @@ def test_wrong_size_rejected(
     "unsigned",
     [
         pytest.param(
-            bytes(36),
+            bytes(40),
             id="all_zeros",
             marks=EIPChecklist.SystemContract.Test.Inputs.AllZeros(),
         ),
         pytest.param(
-            b"\xff" * 36,
+            b"\xff" * 40,
             id="all_ones",
             marks=EIPChecklist.SystemContract.Test.Inputs.MaxValues(),
         ),
-        pytest.param(b"\x80" + bytes(35), id="first_bit"),
-        pytest.param(bytes(35) + b"\x01", id="last_bit"),
+        pytest.param(b"\x80" + bytes(39), id="first_bit"),
+        pytest.param(bytes(39) + b"\x01", id="last_bit"),
     ],
 )
 def test_unsigned_validator_pq_data(
@@ -437,7 +433,7 @@ def test_unsigned_validator_pq_data(
     unsigned: bytes,
 ) -> None:
     """
-    The proof of possession doesn't sign the last 36 bytes of a validator's
+    The proof of possession doesn't sign the last 40 bytes of a validator's
     `pq_data`, so any value there registers, and the record carries the
     bytes as sent.
     """
@@ -446,7 +442,7 @@ def test_unsigned_validator_pq_data(
     fee = request_class.get_fee(0)
     signed = request_class.from_index(0)
     request = signed.copy(
-        pq_data=bytes(signed.pq_data)[:36] + unsigned, fee=fee
+        pq_data=bytes(signed.pq_data)[:40] + unsigned, fee=fee
     )
     sender = pre.fund_eoa()
     record = request.with_source_address(sender)

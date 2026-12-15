@@ -34,6 +34,7 @@ from .exceptions import (
 )
 from .fixtures import BaseFixture, FixtureCollector
 from .forks import (
+    LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS,
     BuilderDepositRequest,
     BuilderExitRequest,
     BuilderPQRegistrationRequest,
@@ -269,6 +270,7 @@ __all__ = (
     "Operands",
     "P256Signature",
     "BuilderPQRegistrationRequest",
+    "LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS",
     "ValidatorPQRegistrationRequest",
     "ParameterSet",
     "RecipientType",
