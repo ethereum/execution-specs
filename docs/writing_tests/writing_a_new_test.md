@@ -263,6 +263,11 @@ Within the `post` dictionary object, an account address can be:
   Against a live client the state is read over RPC, which cannot tell a
   missing account from one with no nonce, balance or code, so there such
   an account passes.
+- `Account.EMPTY`: The test expects that this account exists with a zero
+  nonce and balance, no code and no storage. A missing account results in
+  error. E.g. before EIP-161 a call to an address with no account creates an
+  empty one.
+  Against a live client a missing account reads as empty, so it passes.
 
 ## The `Account` object
 
