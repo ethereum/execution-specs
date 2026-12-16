@@ -27,12 +27,13 @@ class ReferenceSpec:
     version: str
 
 
-# Historical EIP baseline; this devnet-1 branch targets sys-asm#62 (31048c87)
-# and ethereum/lean-xmss (58a2b864) until the EIP converges on the standalone
-# verifier and 80/40-byte PQ data layout.
+# Blob SHA of `EIPS/eip-8483.md` at `ethereum/EIPs#12927` (`93d91e25`); the
+# contract bytecodes in this devnet-1 branch come from `ethereum/sys-asm#62`
+# (`bc5fa024`) and `ethereum/lean-xmss` (`68163947`) while the EIP's bytecode
+# appendix is still pending update.
 ref_spec_8483 = ReferenceSpec(
     git_path="EIPS/eip-8483.md",
-    version="9a910673473b5c7b7d64eca01af6a2bb3a453dab",
+    version="f1e4538a1915bd6b356ba14f3c0c6ccdca6246e1",
 )
 
 

@@ -276,3 +276,108 @@ def test_bal_rejected_registration_verifier_access(
         ],
         post={predeploy: Account(balance=0, storage={})},
     )
+
+
+def test_bal_consolidation(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    A 128-byte validator consolidation writes the tail and all five record
+    slots without touching the standalone verifier in the block access list,
+    and a 2,394-byte registration with a zero consolidation prefix also
+    reverts before touching the verifier.
+    """
+    request_class = ValidatorPQRegistrationRequest
+    predeploy = request_class.system_contract_address
+    fee = request_class.fixed_fee
+    consolidation = request_class.consolidation_from_index(0).copy(fee=fee)
+    sender = pre.fund_eoa()
+    record = consolidation.with_source_address(sender)
+    record_changes = [
+        BalStorageSlot.from_changes(slot, (1, value))
+        for slot, value in record_storage(record, 0).items()
+    ]
+    assert all(change.slot_changes[0].post_value for change in record_changes)
+
+    zero_prefix_reg = request_class.from_index(1)
+    zero_prefix_data = (
+        bytes(zero_prefix_reg.validator_pubkey)
+        + bytes(32)
+        + bytes(zero_prefix_reg.pq_data)[32:]
+        + bytes(zero_prefix_reg.sweep_threshold)
+        + bytes(zero_prefix_reg.signature or b"")
+    )
+    assert len(zero_prefix_data) == len(zero_prefix_reg.calldata)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=sender,
+                        to=predeploy,
+                        value=fee,
+                        data=consolidation.calldata,
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests(record)),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        sender: BalAccountExpectation(
+                            nonce_changes=[
+                                BalNonceChange(
+                                    block_access_index=1, post_nonce=1
+                                )
+                            ],
+                        ),
+                        predeploy: BalAccountExpectation(
+                            balance_changes=[
+                                BalBalanceChange(
+                                    block_access_index=1, post_balance=fee
+                                )
+                            ],
+                            storage_reads=[
+                                request_class.inhibitor_slot,
+                                request_class.queue_head_slot,
+                            ],
+                            storage_changes=[
+                                BalStorageSlot.from_changes(
+                                    request_class.queue_tail_slot,
+                                    (1, 1),
+                                    (2, 0),
+                                ),
+                                *record_changes,
+                            ],
+                        ),
+                        Spec.LEANXMSS_VERIFIER: None,
+                    }
+                ),
+            ),
+            Block(
+                txs=[
+                    Transaction(
+                        sender=sender,
+                        to=predeploy,
+                        value=fee,
+                        data=zero_prefix_data,
+                        expected_receipt=TransactionReceipt(status=0, logs=[]),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests()),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            balance_changes=[],
+                            storage_changes=[],
+                        ),
+                        Spec.LEANXMSS_VERIFIER: None,
+                    }
+                ),
+            ),
+        ],
+        post={
+            predeploy: Account(balance=fee, storage=record_storage(record, 0))
+        },
+    )

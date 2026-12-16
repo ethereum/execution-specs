@@ -100,8 +100,14 @@ def test_registrations_during_fork(
         ), "the fork's address is not the one of this init code"
         deployments.append(deployment.deploy_transaction(deployer))
         senders[request_class] = pre.fund_eoa()
+        # Include a pre-fork validator consolidation at index 1 so the fork
+        # block dequeues both pre-fork registrations and consolidations.
         registrations[request_class] = [
-            request_class.from_index(i)
+            (
+                request_class.consolidation_from_index(i)
+                if request_class is ValidatorPQRegistrationRequest and i == 1
+                else request_class.from_index(i)
+            )
             .copy(fee=request_class.fixed_fee)
             .with_source_address(senders[request_class])
             for i in range(4)

@@ -7,6 +7,7 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
+    Bytecode,
     Op,
     StateTestFiller,
     Storage,
@@ -29,68 +30,95 @@ def test_leanxmss_verifier_direct_call(
 ) -> None:
     """
     Call the pre-allocated standalone leanXMSS verifier directly from a state
-    test: a valid proof returns 32-byte 1, and a 1-bit flip in the signature
-    returns 32-byte 0.
+    test: valid padded (2,468 B) and unpadded (2,460 B) calls return 32-byte
+    1; cryptographic failures (mutated signature, big-endian leaf index, wrong
+    chain ID) return 32-byte 0; malformed ABI framing (truncated calldata,
+    wrong selector, non-zero callvalue) reverts with empty return data.
     """
-    valid_payload = verifier_calldata(
-        ValidatorPQRegistrationRequest.from_index(1)
+    request = ValidatorPQRegistrationRequest.from_index(1)
+    valid_padded = verifier_calldata(request)
+    # Exact unpadded ABI encoding (0xc4 + 2,264 = 2,460 bytes) is accepted.
+    valid_unpadded = valid_padded[:-8]
+    assert len(valid_unpadded) == 2460
+
+    # Flip the last byte of the 2,264-byte signature (before the 8 zero
+    # ABI padding bytes at the end of the 2,468-byte payload).
+    sig_end = len(valid_padded) - 9
+    mutated_tail = (
+        valid_padded[:sig_end]
+        + bytes([valid_padded[sig_end] ^ 1])
+        + valid_padded[sig_end + 1 :]
     )
-    # Flip the last byte of the 2,260-byte signature (before the 12 zero
-    # ABI padding bytes at the end of the 2,500-byte payload).
-    sig_end = len(valid_payload) - 13
-    invalid_payload = (
-        valid_payload[:sig_end]
-        + bytes([valid_payload[sig_end] ^ 1])
-        + valid_payload[sig_end + 1 :]
+    # Reverse the 4-byte little-endian leaf index at ABI signature offset 0xc4
+    # (leaf 0xa5c37e19 has four distinct bytes, pinning little-endian order).
+    sig_offset = 0xC4
+    be_leaf = (
+        valid_padded[:sig_offset]
+        + valid_padded[sig_offset : sig_offset + 4][::-1]
+        + valid_padded[sig_offset + 4 :]
     )
+    assert be_leaf != valid_padded
+    # Same proof verified against a different chain ID must return false.
+    wrong_chain = verifier_calldata(request, chain_id=31337)
+    # Malformed framing cases revert with empty return data.
+    truncated = valid_unpadded[:-1]
+    wrong_selector = bytes([valid_padded[0] ^ 1]) + valid_padded[1:]
 
     storage = Storage()
     # Keep the 32-byte return buffer at memory 0 and copy each ABI payload to
-    # offset 32, pre-filling memory 0 with the opposite value before each call
-    # so the verifier must overwrite it.
+    # offset 32, pre-filling memory 0 with a sentinel before each call so the
+    # verifier must overwrite it on return (and leave it untouched on revert).
     payload_offset = 32
-    code = (
-        Op.CALLDATACOPY(payload_offset, 0, len(valid_payload))
-        + Op.MSTORE(0, 0)
-        + Op.SSTORE(
-            storage.store_next(1),
-            Op.STATICCALL(
-                Op.GAS,
-                Spec.LEANXMSS_VERIFIER,
-                payload_offset,
-                len(valid_payload),
-                0,
-                32,
-            ),
-        )
-        + Op.SSTORE(storage.store_next(32), Op.RETURNDATASIZE)
-        + Op.SSTORE(storage.store_next(1), Op.MLOAD(0))
-        + Op.CALLDATACOPY(
-            payload_offset, len(valid_payload), len(invalid_payload)
-        )
-        + Op.MSTORE(0, 0xFF)
-        + Op.SSTORE(
-            storage.store_next(1),
-            Op.STATICCALL(
-                Op.GAS,
-                Spec.LEANXMSS_VERIFIER,
-                payload_offset,
-                len(invalid_payload),
-                0,
-                32,
-            ),
-        )
-        + Op.SSTORE(storage.store_next(32), Op.RETURNDATASIZE)
-        + Op.SSTORE(storage.store_next(0), Op.MLOAD(0))
+    cases: tuple[tuple[bytes, int, int, int, int, int], ...] = (
+        # (payload, call_value, prefill, expected_success, rds, expected_word)
+        (valid_padded, 0, 0, 1, 32, 1),
+        (valid_unpadded, 0, 0, 1, 32, 1),
+        (mutated_tail, 0, 0xFF, 1, 32, 0),
+        (be_leaf, 0, 0xFF, 1, 32, 0),
+        (wrong_chain, 0, 0xFF, 1, 32, 0),
+        (truncated, 0, 0xFF, 0, 0, 0xFF),
+        (wrong_selector, 0, 0xFF, 0, 0, 0xFF),
+        (valid_padded, 1, 0xFF, 0, 0, 0xFF),
     )
-    caller = pre.deploy_contract(code, storage=storage.canary())
+    code = Bytecode()
+    calldata_offset = 0
+    for payload, value, prefill, success, rds, word in cases:
+        call_op = (
+            Op.CALL(
+                Op.GAS,
+                Spec.LEANXMSS_VERIFIER,
+                value,
+                payload_offset,
+                len(payload),
+                0,
+                32,
+            )
+            if value
+            else Op.STATICCALL(
+                Op.GAS,
+                Spec.LEANXMSS_VERIFIER,
+                payload_offset,
+                len(payload),
+                0,
+                32,
+            )
+        )
+        code += (
+            Op.CALLDATACOPY(payload_offset, calldata_offset, len(payload))
+            + Op.MSTORE(0, prefill)
+            + Op.SSTORE(storage.store_next(success), call_op)
+            + Op.SSTORE(storage.store_next(rds), Op.RETURNDATASIZE)
+            + Op.SSTORE(storage.store_next(word), Op.MLOAD(0))
+        )
+        calldata_offset += len(payload)
+    caller = pre.deploy_contract(code, balance=1, storage=storage.canary())
 
     state_test(
         pre=pre,
         tx=Transaction(
             sender=pre.fund_eoa(),
             to=caller,
-            data=valid_payload + invalid_payload,
+            data=b"".join(payload for payload, *_ in cases),
         ),
-        post={caller: Account(storage=storage)},
+        post={caller: Account(storage=storage, balance=1)},
     )

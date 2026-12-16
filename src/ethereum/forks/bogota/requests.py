@@ -112,9 +112,9 @@ Request type byte identifying a builder exit request, per [EIP-8282].
 
 VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE = b"\x05"
 """
-Request type byte identifying a validator's post-quantum registration
-request, per [EIP-8483]. The value is provisional, and the final one is
-coordinated in the [consensus specifications][cs].
+Request type byte identifying a validator's post-quantum registration or
+consolidation request, per [EIP-8483]. The value is provisional, and the final
+one is coordinated in the [consensus specifications][cs].
 
 [EIP-8483]: https://eips.ethereum.org/EIPS/eip-8483
 [cs]: https://github.com/ethereum/consensus-specs

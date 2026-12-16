@@ -242,7 +242,7 @@ def test_substituted_leanxmss_verifier(
 ) -> None:
     """
     Isolate each STATICCALL check against the standalone leanXMSS verifier:
-    canonical 2,500-byte ABI delegation succeeds even on a mutated proof,
+    canonical 2,468-byte ABI delegation succeeds even on a mutated proof,
     while wrong return length, revert carrying word 1, non-canonical return
     word 2, and state writes under STATICCALL all revert cleanly.
     """
@@ -254,6 +254,7 @@ def test_substituted_leanxmss_verifier(
     if case == "canonical_abi_control":
         # Mutate the proof so the real verifier would reject it, proving the
         # queue delegates to Spec.LEANXMSS_VERIFIER with the exact ABI payload.
+        assert request.signature is not None
         sig_bytes = bytearray(bytes(request.signature))
         sig_bytes[-1] ^= 1
         request = request.copy(signature=bytes(sig_bytes))
@@ -326,6 +327,184 @@ def test_substituted_leanxmss_verifier(
                     )
                 ],
                 header_verify=Header(requests_hash=expected_requests),
+            )
+        ],
+        post={
+            relay_addr: Account(storage=made.storage, balance=made.kept),
+            predeploy: predeploy_post,
+            Spec.LEANXMSS_VERIFIER: Account(
+                code=verifier_code, nonce=1, storage={}
+            ),
+        },
+    )
+
+
+@pytest.mark.parametrize("verifier_state", ["missing", "reverting"])
+def test_validator_consolidation_skips_verifier(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    verifier_state: str,
+) -> None:
+    """
+    A 128-byte validator consolidation never invokes the standalone leanXMSS
+    verifier: it succeeds and records no verifier access even when the
+    verifier account has no code or reverts unconditionally.
+    """
+    if verifier_state == "missing":
+        del pre[Spec.LEANXMSS_VERIFIER]
+        verifier_post: Account | None = Account.NONEXISTENT
+    elif verifier_state == "reverting":
+        reverting_code = Op.REVERT(0, 0)
+        pre[Spec.LEANXMSS_VERIFIER] = Account(code=reverting_code, nonce=1)
+        verifier_post = Account(code=reverting_code, nonce=1, storage={})
+    else:
+        raise ValueError(f"unknown verifier state {verifier_state}")
+
+    request_class = ValidatorPQRegistrationRequest
+    predeploy = request_class.system_contract_address
+    fee = request_class.fixed_fee
+    consolidation = request_class.consolidation_from_index(0).copy(fee=fee)
+    relay_addr, made = deploy_relay(
+        pre, predeploy, RelayCall(consolidation.calldata, fee, success=True)
+    )
+    record = consolidation.with_source_address(relay_addr)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=pre.fund_eoa(),
+                        to=relay_addr,
+                        data=made.calldata,
+                        expected_receipt=TransactionReceipt(
+                            logs=registration_logs(predeploy, record)
+                        ),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests(record)),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={Spec.LEANXMSS_VERIFIER: None}
+                ),
+            )
+        ],
+        post={
+            relay_addr: Account(storage=made.storage, balance=0),
+            predeploy: Account(balance=fee, storage=record_storage(record, 0)),
+            Spec.LEANXMSS_VERIFIER: verifier_post,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "request_class,prefix_case",
+    [
+        pytest.param(
+            ValidatorPQRegistrationRequest,
+            "zero_prefix",
+            id="validator-zero_prefix_rejected",
+        ),
+        pytest.param(
+            ValidatorPQRegistrationRequest,
+            "first_byte_nonzero",
+            id="validator-first_byte_nonzero_accepted",
+        ),
+        pytest.param(
+            ValidatorPQRegistrationRequest,
+            "last_byte_nonzero",
+            id="validator-last_byte_nonzero_accepted",
+        ),
+        pytest.param(
+            BuilderPQRegistrationRequest,
+            "zero_prefix",
+            id="builder-zero_prefix_accepted",
+        ),
+    ],
+)
+def test_zero_prefix_handling_with_accepting_verifier(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: PQRequestClass,
+    prefix_case: str,
+) -> None:
+    """
+    With a substituted verifier that accepts canonical ABI payloads, a
+    validator registration rejects an all-zero 32-byte `pq_data` prefix
+    before calling the verifier while accepting a single non-zero bit at
+    either end of that prefix; a builder registration has no prefix check and
+    forwards an all-zero prefix to the verifier and succeeds.
+    """
+    predeploy = request_class.system_contract_address
+    fee = request_class.fixed_fee
+    base = request_class.from_index(1).copy(fee=fee)
+    pq_bytes = bytearray(bytes(base.pq_data))
+    pq_bytes[:32] = bytes(32)
+
+    if prefix_case == "zero_prefix":
+        accepted = request_class is BuilderPQRegistrationRequest
+    elif prefix_case == "first_byte_nonzero":
+        pq_bytes[0] = 0x80
+        accepted = True
+    elif prefix_case == "last_byte_nonzero":
+        pq_bytes[31] = 0x01
+        accepted = True
+    else:
+        raise ValueError(f"unknown prefix case {prefix_case}")
+
+    request = base.copy(pq_data=bytes(pq_bytes), valid=accepted)
+    expected_cd = verifier_calldata(request)
+    expected_hash = int.from_bytes(keccak256(expected_cd), "big")
+    verifier_code = (
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.MSTORE(
+            0,
+            Op.AND(
+                Op.EQ(Op.CALLDATASIZE, len(expected_cd)),
+                Op.EQ(Op.SHA3(0, Op.CALLDATASIZE), expected_hash),
+            ),
+        )
+        + Op.RETURN(0, 32)
+    )
+    pre[Spec.LEANXMSS_VERIFIER] = Account(code=verifier_code, nonce=1)
+
+    relay_addr, made = deploy_relay(
+        pre, predeploy, RelayCall(request.calldata, fee, success=accepted)
+    )
+    if accepted:
+        record = request.with_source_address(relay_addr)
+        expected_logs = registration_logs(predeploy, record)
+        expected_requests = Requests(record)
+        predeploy_post = Account(
+            balance=fee, storage=record_storage(record, 0)
+        )
+        verifier_bal: BalAccountExpectation | None = (
+            BalAccountExpectation.empty()
+        )
+    else:
+        expected_logs = []
+        expected_requests = Requests()
+        predeploy_post = Account(balance=0, storage={})
+        verifier_bal = None
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=pre.fund_eoa(),
+                        to=relay_addr,
+                        data=made.calldata,
+                        expected_receipt=TransactionReceipt(
+                            logs=expected_logs
+                        ),
+                    )
+                ],
+                header_verify=Header(requests_hash=expected_requests),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={Spec.LEANXMSS_VERIFIER: verifier_bal}
+                ),
             )
         ],
         post={
