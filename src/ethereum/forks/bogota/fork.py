@@ -57,6 +57,7 @@ from .state_tracker import (
     TransactionState,
     create_ether,
     extract_block_diff,
+    finalize_tcreate_accounts,
     get_account,
     get_code,
     incorporate_tx_into_block,
@@ -1100,6 +1101,9 @@ def process_transaction(
     )
 
     block_output.block_logs += tx_output.logs
+
+    # EIP-8360: discard TCREATE code/nonce before BAL post values are taken.
+    finalize_tcreate_accounts(tx_env.state)
 
     incorporate_tx_into_block(
         tx_env.state, block_env.block_access_list_builder
