@@ -25,10 +25,8 @@ from ...state_tracker import (
     account_deployable,
     get_account,
     get_code,
-    get_pre_state_account,
     increment_nonce,
     is_account_alive,
-    is_tcreate_account,
     move_ether,
 )
 from ...utils.address import (
@@ -47,7 +45,6 @@ from .. import (
 )
 from ..exceptions import (
     InvalidInPureContext,
-    InvalidOpcode,
     OutOfGasError,
     Revert,
     WriteInStaticContext,
@@ -282,15 +279,9 @@ def create2(evm: Evm) -> None:
     # This import causes a circular import error
     # if it's not moved inside this method
     from ...vm.interpreter import MAX_INIT_CODE_SIZE
-    from . import Ops
 
     if evm.is_static:
         raise WriteInStaticContext
-
-    # EIP-8360: CREATE2 in a TCREATE account context exceptional-halts
-    # without accessing the derived address or pushing 0.
-    if is_tcreate_account(evm.tx_env.state, evm.current_target):
-        raise InvalidOpcode(Ops.CREATE2.value)
 
     # STACK
     endowment = pop(evm.stack)
@@ -584,6 +575,9 @@ def generic_call(evm: Evm, params: GenericCall) -> None:
         restore_child_gas(evm.gas_meter, params.gas)
         if params.new_account_charged:
             refund_state_gas(evm, StateGasCosts.NEW_ACCOUNT)
+            from ...vm.interpreter import forget_tcreate_balance_charge_owner
+
+            forget_tcreate_balance_charge_owner(evm, params.to)
         push(evm.stack, U256(0))
         return
 
@@ -657,6 +651,9 @@ def generic_call(evm: Evm, params: GenericCall) -> None:
     if child_evm.error:
         if params.new_account_charged:
             refund_state_gas(evm, StateGasCosts.NEW_ACCOUNT)
+            from ...vm.interpreter import forget_tcreate_balance_charge_owner
+
+            forget_tcreate_balance_charge_owner(evm, params.to)
         push(evm.stack, U256(0))
     else:
         push(evm.stack, CALL_SUCCESS)
@@ -752,6 +749,9 @@ def call(evm: Evm) -> None:
     new_account_charged = has_value and not is_account_alive(tx_state, to)
     if new_account_charged:
         charge_state_gas(evm, StateGasCosts.NEW_ACCOUNT)
+        from ...vm.interpreter import record_tcreate_balance_charge_owner
+
+        record_tcreate_balance_charge_owner(evm, to)
 
     # CHILD GRANT
     # Computed after every charge above, so any state-gas spill has
@@ -959,22 +959,28 @@ def sendall(evm: Evm) -> None:
     # reservoir on frame failure.
     charge_gas(evm, gas_cost + account_write_gas)
     charge_state_gas(evm, state_gas)
+    if state_gas != StateGas(Uint(0)):
+        from ...vm.interpreter import record_tcreate_balance_charge_owner
+
+        record_tcreate_balance_charge_owner(evm, beneficiary)
 
     # OPERATION
     originator = evm.current_target
     originator_balance = get_account(tx_state, originator).balance
 
-    # EIP-8360: SENDALL/SELFDESTRUCT-style balance sweep from a TCREATE
-    # account uses the TCREATE balance state-gas table (ordered rows),
-    # not the EIP-8037 selfdestruct refill rules.
-    if is_tcreate_account(tx_state, originator) and originator_balance != 0:
-        original = get_pre_state_account(tx_state, originator).balance
-        current = originator_balance
-        new = U256(0)
-        if original == U256(0) and current != U256(0) and new == U256(0):
-            credit_state_gas_refund(evm.gas_meter, StateGasCosts.NEW_ACCOUNT)
-        elif original == U256(0) and current == U256(0) and new != U256(0):
-            charge_state_gas(evm, StateGasCosts.NEW_ACCOUNT)
+    # EIP-8360: a TCREATE originator's sweep uses the balance table.
+    # A self-sweep leaves the balance unchanged and causes no refill.
+    # A TCREATE beneficiary that is already alive is skipped by the
+    # empty-account check above, so the table charges its first write.
+    from ...vm.interpreter import apply_tcreate_balance_gas
+
+    if beneficiary != originator:
+        apply_tcreate_balance_gas(evm, originator, U256(0))
+        apply_tcreate_balance_gas(
+            evm,
+            beneficiary,
+            get_account(tx_state, beneficiary).balance + originator_balance,
+        )
 
     # Transfer balance
     move_ether(tx_state, originator, beneficiary, originator_balance)

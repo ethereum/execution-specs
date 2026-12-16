@@ -105,6 +105,12 @@ class TransactionState:
     # snapshots like created_accounts; moved into tcreate_accounts after the
     # create-frame snapshot is taken.
     tcreate_initiating: Set[Address] = field(default_factory=set)
+    # Frame index that paid a TCREATE-account NEW_ACCOUNT state-gas
+    # charge. Journaled so a reverted frame drops the owner with the
+    # balance change. Consulted when that charge is later refilled.
+    tcreate_balance_charge_owners: Dict[Address, Uint] = field(
+        default_factory=dict
+    )
 
 
 def get_pre_state_account_optional(
@@ -555,6 +561,7 @@ def finalize_tcreate_accounts(tx_state: TransactionState) -> None:
         modify_state(tx_state, address, clear_nonce_and_code)
     tx_state.tcreate_accounts.clear()
     tx_state.tcreate_initiating.clear()
+    tx_state.tcreate_balance_charge_owners.clear()
 
 
 def mark_account_created(tx_state: TransactionState, address: Address) -> None:
@@ -780,6 +787,9 @@ def copy_tx_state(tx_state: TransactionState) -> TransactionState:
         transient_storage=dict(tx_state.transient_storage),
         tcreate_accounts=set(tx_state.tcreate_accounts),
         tcreate_initiating=tx_state.tcreate_initiating,
+        tcreate_balance_charge_owners=dict(
+            tx_state.tcreate_balance_charge_owners
+        ),
         storage_reads=tx_state.storage_reads,
         account_reads=tx_state.account_reads,
     )
@@ -805,6 +815,9 @@ def restore_tx_state(
     tx_state.storage_clears = snapshot.storage_clears
     tx_state.transient_storage = snapshot.transient_storage
     tx_state.tcreate_accounts = snapshot.tcreate_accounts
+    tx_state.tcreate_balance_charge_owners = (
+        snapshot.tcreate_balance_charge_owners
+    )
 
 
 # -- Lifecycle --------------------------------------------------------------
@@ -863,6 +876,7 @@ def incorporate_tx_into_block(
     tx_state.transient_storage.clear()
     tx_state.tcreate_accounts.clear()
     tx_state.tcreate_initiating.clear()
+    tx_state.tcreate_balance_charge_owners.clear()
     tx_state.storage_reads = set()
     tx_state.account_reads = set()
 

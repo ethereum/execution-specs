@@ -25,11 +25,11 @@ class EIP8360(BaseFork):
         gas_costs = cls.gas_costs()
         base_map = super(EIP8360, cls).opcode_gas_map()
         # Static portion used by the framework for rough estimates; the
-        # EELS implementation charges OPCODE_TCREATE_BASE + CREATE_ACCESS
-        # (+ memory / initcode / keccak) at runtime.
+        # EELS implementation charges BASE_OPCODE_COST (100) plus
+        # CREATE_ACCESS (ACCOUNT_WRITE + COLD_ACCOUNT_ACCESS) at runtime.
         return {
             **base_map,
-            Opcodes.TCREATE: gas_costs.WARM_ACCESS + 32_000,
+            Opcodes.TCREATE: 100 + gas_costs.CREATE_ACCESS,
         }
 
     @classmethod

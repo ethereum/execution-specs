@@ -1,9 +1,10 @@
 """
 Tests for [EIP-8360: TCREATE Opcode](https://eips.ethereum.org/EIPS/eip-8360).
 
-Implements the rules from ethereum/EIPs#12370: ``0xfe`` address prefix,
-no deployer nonce bump, end-of-tx code/nonce discard, ``SLOAD``/``SSTORE``
-and ``CREATE2`` halt in a TCREATE account context.
+``0xfe`` address prefix, no deployer nonce bump, end-of-tx code/nonce
+discard, ``SLOAD``/``SSTORE`` halt in a TCREATE account context, and
+``CREATE``/``CREATE2`` from that context persist. Frame transactions
+finalize TCREATE accounts before the BAL is taken.
 """
 
 import pytest
@@ -11,7 +12,12 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
+    BalAccountExpectation,
+    BalBalanceChange,
+    BlockAccessListExpectation,
     Bytecode,
+    Fork,
+    Frame,
     Initcode,
     Op,
     StateTestFiller,
@@ -41,6 +47,12 @@ def _factory_tcreate(initcode: Bytecode, value: int = 0) -> Bytecode:
     )
 
 
+def require_frame_transactions(fork: Fork) -> None:
+    """Skip a fork without EIP-8141 frame transactions."""
+    if not fork.is_eip_enabled(8141):
+        pytest.skip("frame transactions need EIP-8141")
+
+
 @pytest.mark.parametrize("endowment", [0, 3])
 def test_tcreate_end_of_tx_clears_code_keeps_balance(
     state_test: StateTestFiller,
@@ -66,7 +78,7 @@ def test_tcreate_end_of_tx_clears_code_keeps_balance(
     )
     sender = pre.fund_eoa()
 
-    post: dict[Address, Account] = {
+    post: dict[Address, Account | None] = {
         entry: Account(storage=storage),
         factory: Account(
             storage={0: tcreated},
@@ -178,37 +190,41 @@ def test_sstore_halts_in_tcreate_context(
     )
 
 
-def test_create2_halts_in_tcreate_context(
+def test_create2_from_tcreate_persists(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
-    """CREATE2 in a TCREATE account exceptional-halts."""
-    inner_init = Initcode(deploy_code=Op.STOP)
+    """CREATE2 from a TCREATE account deploys a persistent child."""
+    child_runtime = Op.STOP
+    inner_init = Initcode(deploy_code=child_runtime)
     runtime = (
         Om.MSTORE(inner_init, 0)
         + Op.CREATE2(value=0, offset=0, size=len(inner_init), salt=1)
         + Op.STOP
     )
     initcode = Initcode(deploy_code=runtime)
-
-    factory_code = (
-        Om.MSTORE(initcode, 0)
-        + Op.SSTORE(
-            0, Op.TCREATE(value=0, offset=0, size=len(initcode), salt=SALT)
-        )
-        + Op.SSTORE(1, Op.CALL(address=Op.SLOAD(0), gas=500_000))
+    factory = pre.deploy_contract(
+        code=(
+            Om.MSTORE(initcode, 0)
+            + Op.SSTORE(
+                0,
+                Op.TCREATE(value=0, offset=0, size=len(initcode), salt=SALT),
+            )
+            + Op.SSTORE(1, Op.CALL(address=Op.SLOAD(0)))
+        ),
+        balance=1,
     )
-    factory = pre.deploy_contract(code=factory_code, balance=1)
     tcreated = compute_tcreate_address(factory, SALT, initcode)
+    child = compute_create2_address(tcreated, 1, inner_init)
     sender = pre.fund_eoa()
 
     state_test(
         pre=pre,
         tx=Transaction(sender=sender, to=factory, gas_limit=3_000_000),
         post={
-            # CALL into TCREATE account fails (CREATE2 halt) → slot 1 is 0
-            factory: Account(storage={0: tcreated, 1: 0}, nonce=1),
+            factory: Account(storage={0: tcreated, 1: 1}, nonce=1),
             tcreated: Account.NONEXISTENT,
+            child: Account(nonce=1, code=child_runtime),
         },
     )
 
@@ -240,9 +256,7 @@ def test_create_from_tcreate_persists(
         balance=1,
     )
     tcreated = compute_tcreate_address(factory, SALT, initcode)
-    child = compute_create_address(
-        address=tcreated, nonce=1, opcode=Op.CREATE
-    )
+    child = compute_create_address(address=tcreated, nonce=1, opcode=Op.CREATE)
 
     storage = Storage()
     entry = pre.deploy_contract(
@@ -259,5 +273,244 @@ def test_create_from_tcreate_persists(
             factory: Account(storage={0: tcreated, 1: 1}, nonce=1),
             tcreated: Account.NONEXISTENT,
             child: Account(nonce=1, code=child_runtime),
+        },
+    )
+
+
+def test_self_call_keeps_tcreate_balance(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """A TCREATE account that CALLs itself keeps its endowment."""
+    endowment = 3
+    runtime = Op.CALL(gas=50_000, address=Op.ADDRESS, value=1) + Op.STOP
+    initcode = Initcode(deploy_code=runtime)
+    factory = pre.deploy_contract(
+        code=_factory_tcreate(initcode, value=endowment),
+        balance=endowment + 1,
+    )
+    tcreated = compute_tcreate_address(factory, SALT, initcode)
+    sender = pre.fund_eoa()
+
+    state_test(
+        pre=pre,
+        tx=Transaction(sender=sender, to=factory, gas_limit=3_000_000),
+        post={
+            factory: Account(storage={0: tcreated}, balance=1, nonce=1),
+            tcreated: Account(balance=endowment, nonce=0, code=b""),
+        },
+    )
+
+
+def test_callcode_keeps_tcreate_balance(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """CALLCODE on a TCREATE account does not change its balance."""
+    endowment = 3
+    helper = pre.deploy_contract(code=Op.STOP)
+    runtime = Op.CALLCODE(gas=50_000, address=helper, value=1) + Op.STOP
+    initcode = Initcode(deploy_code=runtime)
+    factory = pre.deploy_contract(
+        code=_factory_tcreate(initcode, value=endowment),
+        balance=endowment + 1,
+    )
+    tcreated = compute_tcreate_address(factory, SALT, initcode)
+    sender = pre.fund_eoa()
+
+    state_test(
+        pre=pre,
+        tx=Transaction(sender=sender, to=factory, gas_limit=3_000_000),
+        post={
+            factory: Account(storage={0: tcreated}, balance=1, nonce=1),
+            tcreated: Account(balance=endowment, nonce=0, code=b""),
+        },
+    )
+
+
+def test_selfdestruct_from_tcreate_sweeps_balance(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    SENDALL/SELFDESTRUCT from a TCREATE account moves the balance and
+    does not persist code. The beneficiary keeps the swept value.
+    """
+    endowment = 5
+    beneficiary = pre.fund_eoa(amount=1)
+    runtime = Op.SELFDESTRUCT(beneficiary)
+    initcode = Initcode(deploy_code=runtime)
+    factory = pre.deploy_contract(
+        code=(
+            Om.MSTORE(initcode, 0)
+            + Op.SSTORE(
+                0,
+                Op.TCREATE(
+                    value=endowment,
+                    offset=0,
+                    size=len(initcode),
+                    salt=SALT,
+                ),
+            )
+            + Op.CALL(address=Op.SLOAD(0))
+        ),
+        balance=endowment + 1,
+    )
+    tcreated = compute_tcreate_address(factory, SALT, initcode)
+    sender = pre.fund_eoa()
+
+    state_test(
+        pre=pre,
+        tx=Transaction(sender=sender, to=factory, gas_limit=3_000_000),
+        post={
+            factory: Account(storage={0: tcreated}, balance=1, nonce=1),
+            tcreated: Account.NONEXISTENT,
+            beneficiary: Account(balance=1 + endowment),
+        },
+    )
+
+
+def test_self_selfdestruct_keeps_tcreate_balance(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """A TCREATE account sweeping to itself keeps its balance."""
+    endowment = 4
+    runtime = Op.SELFDESTRUCT(Op.ADDRESS)
+    initcode = Initcode(deploy_code=runtime)
+    factory = pre.deploy_contract(
+        code=(
+            Om.MSTORE(initcode, 0)
+            + Op.SSTORE(
+                0,
+                Op.TCREATE(
+                    value=endowment,
+                    offset=0,
+                    size=len(initcode),
+                    salt=SALT,
+                ),
+            )
+            + Op.CALL(address=Op.SLOAD(0))
+        ),
+        balance=endowment + 1,
+    )
+    tcreated = compute_tcreate_address(factory, SALT, initcode)
+    sender = pre.fund_eoa()
+
+    state_test(
+        pre=pre,
+        tx=Transaction(sender=sender, to=factory, gas_limit=3_000_000),
+        post={
+            factory: Account(storage={0: tcreated}, balance=1, nonce=1),
+            tcreated: Account(balance=endowment, nonce=0, code=b""),
+        },
+    )
+
+
+def test_tcreate_in_frame_transaction_finalizes(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    A frame transaction that TCREATEs finalizes the account before the
+    BAL is taken: no nonce or code change remains, and a leftover
+    endowment is a balance-only post-state.
+    """
+    require_frame_transactions(fork)
+    endowment = 2
+    initcode = Initcode(deploy_code=Op.STOP)
+    factory_code = _factory_tcreate(initcode, value=endowment)
+    factory = pre.deploy_contract(code=factory_code, balance=endowment + 1)
+    tcreated = compute_tcreate_address(factory, SALT, initcode)
+
+    tx = Transaction(
+        sender=pre.fund_eoa(),
+        frames=[
+            Frame.verify(),
+            Frame.sender(
+                target=factory,
+                code=factory_code,
+                pin_gas=False,
+                # SSTORE of the new slot plus the TCREATE first-balance
+                # NEW_ACCOUNT charge (120 * 1530).
+                state_gas_used=281_520,
+            ),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            factory: Account(storage={0: tcreated}, balance=1, nonce=1),
+            tcreated: Account(balance=endowment, nonce=0, code=b""),
+        },
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                tcreated: BalAccountExpectation(
+                    nonce_changes=[],
+                    code_changes=[],
+                    balance_changes=[
+                        BalBalanceChange(
+                            block_access_index=1, post_balance=endowment
+                        )
+                    ],
+                ),
+            }
+        ),
+    )
+
+
+def test_tcreate_frame_drain_does_not_crash(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    Draining a TCREATE account inside a later frame refills state gas
+    without asserting on a missing reservoir.
+    """
+    require_frame_transactions(fork)
+    endowment = 3
+    beneficiary = pre.fund_eoa(amount=1)
+    runtime = Op.SELFDESTRUCT(beneficiary)
+    initcode = Initcode(deploy_code=runtime)
+    factory_code = (
+        Om.MSTORE(initcode, 0)
+        + Op.SSTORE(
+            0,
+            Op.TCREATE(
+                value=endowment, offset=0, size=len(initcode), salt=SALT
+            ),
+        )
+        + Op.CALL(address=Op.SLOAD(0))
+    )
+    factory = pre.deploy_contract(code=factory_code, balance=endowment + 1)
+    tcreated = compute_tcreate_address(factory, SALT, initcode)
+
+    tx = Transaction(
+        sender=pre.fund_eoa(),
+        frames=[
+            Frame.verify(),
+            Frame.sender(
+                target=factory,
+                code=factory_code,
+                pin_gas=False,
+                # One SSTORE of the factory slot. The TCREATE first-balance
+                # charge is refunded when the sweep drains the account, so
+                # net state gas is the storage set only.
+                state_gas_used=97_920,
+            ),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            factory: Account(storage={0: tcreated}, balance=1, nonce=1),
+            tcreated: Account.NONEXISTENT,
+            beneficiary: Account(balance=1 + endowment),
         },
     )

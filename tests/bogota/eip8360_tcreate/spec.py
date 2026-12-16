@@ -11,9 +11,8 @@ class ReferenceSpec:
     version: str
 
 
-# Tracked against ethereum/EIPs#12370 (TCREATE context / opcode rules).
-# Update the version hash when that PR merges to master.
+# Tracked against the live EIP-8360 text (ethereum/EIPs#12370 merged).
 ref_spec_8360 = ReferenceSpec(
     git_path="EIPS/eip-8360.md",
-    version="8360-tcreate-context-selfdestruct",
+    version="8360-tcreate-current",
 )
