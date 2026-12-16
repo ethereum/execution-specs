@@ -98,6 +98,9 @@ class TransactionState:
     transient_storage: Dict[Tuple[Address, Bytes32], U256] = field(
         default_factory=dict
     )
+    vouched_signatures: Set[Tuple[Address, Hash32]] = field(
+        default_factory=set
+    )
 
 
 def get_pre_state_account_optional(
@@ -337,6 +340,16 @@ def get_transient_storage(
 
     """
     return tx_state.transient_storage.get((address, key), U256(0))
+
+
+def is_signature_vouched(
+    tx_state: TransactionState, address: Address, signature_key: Hash32
+) -> bool:
+    """
+    Check whether `address` has vouched for the signature named by
+    `signature_key` earlier in the transaction.
+    """
+    return (address, signature_key) in tx_state.vouched_signatures
 
 
 def account_exists(tx_state: TransactionState, address: Address) -> bool:
@@ -588,6 +601,16 @@ def set_transient_storage(
         tx_state.transient_storage[(address, key)] = value
 
 
+def vouch_for_signature(
+    tx_state: TransactionState, address: Address, signature_key: Hash32
+) -> None:
+    """
+    Record that `address` vouches for the signature named by
+    `signature_key` for the rest of the transaction.
+    """
+    tx_state.vouched_signatures.add((address, signature_key))
+
+
 def modify_state(
     tx_state: TransactionState,
     address: Address,
@@ -735,9 +758,9 @@ def copy_tx_state(tx_state: TransactionState) -> TransactionState:
     """
     Create a snapshot of the transaction state for rollback.
 
-    Deep-copy writes and transient storage.  The parent reference,
-    ``created_accounts``, ``storage_reads``, and ``account_reads``
-    are shared (not rolled back).
+    Deep-copy writes, transient storage and vouched signatures.  The
+    parent reference, ``created_accounts``, ``storage_reads``, and
+    ``account_reads`` are shared (not rolled back).
 
     Parameters
     ----------
@@ -761,6 +784,7 @@ def copy_tx_state(tx_state: TransactionState) -> TransactionState:
         created_accounts=tx_state.created_accounts,
         storage_clears=set(tx_state.storage_clears),
         transient_storage=dict(tx_state.transient_storage),
+        vouched_signatures=set(tx_state.vouched_signatures),
         storage_reads=tx_state.storage_reads,
         account_reads=tx_state.account_reads,
     )
@@ -785,6 +809,7 @@ def restore_tx_state(
     tx_state.code_writes = snapshot.code_writes
     tx_state.storage_clears = snapshot.storage_clears
     tx_state.transient_storage = snapshot.transient_storage
+    tx_state.vouched_signatures = snapshot.vouched_signatures
 
 
 # -- Lifecycle --------------------------------------------------------------
@@ -841,6 +866,7 @@ def incorporate_tx_into_block(
     tx_state.created_accounts.clear()
     tx_state.storage_clears.clear()
     tx_state.transient_storage.clear()
+    tx_state.vouched_signatures.clear()
     tx_state.storage_reads = set()
     tx_state.account_reads = set()
 
