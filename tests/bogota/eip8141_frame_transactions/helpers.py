@@ -25,6 +25,7 @@ from execution_testing import (
 from execution_testing.base_types import CamelModel
 from pydantic import TypeAdapter
 
+from ...prague.eip7702_set_code_tx.helpers import parametrize_code_at
 from .spec import Spec
 
 MAX_FLOOR_PADDING = 1 << 16
@@ -250,3 +251,10 @@ def load_transaction_hash_vectors() -> Dict[str, TransactionHashVector]:
         TRANSACTION_HASH_VECTORS_PATH.read_text()
     )
     return {vector.name: vector for vector in vectors}
+
+
+with_code_at_verifier = parametrize_code_at("verifier")
+"""
+Run a test with the protocol verifier's account empty, holding code, and
+holding a designation that names an account with that code.
+"""
