@@ -481,6 +481,10 @@ class BesuExceptionMapper(ExceptionMapper):
             r"nonce keys must be empty|"
             r"frame (?:state|execution) gas limit exceeds 2\^64-1"
         ),
+        # Besu decodes a frame's gas limits as 64-bit integers.
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"frame (?:state|execution) gas limit exceeds 2\^64-1"
+        ),
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"SENDER frame \d+ executed before execution approval|"
             r"VERIFY frame \d+ failed|"

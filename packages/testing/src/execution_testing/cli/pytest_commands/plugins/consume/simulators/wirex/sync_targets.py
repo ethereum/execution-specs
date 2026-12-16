@@ -52,14 +52,19 @@ UNDECODABLE_BODY_INVALIDITIES: frozenset[
         BlockException.RLP_STRUCTURES_ENCODING,
         TransactionException.TYPE_3_TX_CONTRACT_CREATION,
         TransactionException.TYPE_4_TX_CONTRACT_CREATION,
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED,
     }
 )
 """
 Declared invalidities that leave a block with no wire representation.
 
 No conformant client can decode such a body (a typed transaction
-without its mandatory `to`, or malformed RLP): it discards the response
-as malformed instead of judging the block, so no verdict arrives. The
+without its mandatory `to`, an integer field wider than the client
+decodes it to, or malformed RLP): it discards the response as
+malformed instead of judging the block, so no verdict arrives. A path
+drops when any exception its payloads declare is listed here, so a test
+whose payload a client may also reject as an ordinary invalid block
+declares the entry beside that exception. The
 Engine API carries these blocks, since a payload lists its transactions
 individually, so they run under the Engine simulators and are dropped
 here.

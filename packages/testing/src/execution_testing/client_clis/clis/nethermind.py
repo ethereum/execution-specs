@@ -514,6 +514,12 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"|Collection count"
             r"|An RLP limit exceeded"
         ),
+        # The decoder's guard for an integer wider than its type. It names
+        # neither the field nor the transaction type, so it widens the
+        # label rather than pinpoints it.
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"Unexpected length of integer value"
+        ),
         # A well-formed, correctly signed transaction that frame execution
         # then invalidates. Never a bare "frame": that would also catch the
         # format wordings above.

@@ -205,6 +205,10 @@ class RethExceptionMapper(ExceptionMapper):
         TransactionException.GASPRICE_OVERFLOW: (
             r"EIP-8141 max fee exceeds 256 bits"
         ),
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"invalid EIP-8141 frame format: "
+            r"(?:execution|state) gas exceeds 64 bits"
+        ),
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             r"invalid EIP-8141 frame format:|"
             r"invalid EIP-8141 proof frame|"

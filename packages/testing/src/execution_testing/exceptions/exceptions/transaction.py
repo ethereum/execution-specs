@@ -200,6 +200,11 @@ class TransactionException(ExceptionBase):
     constraint (frame count, mode, flags, value, proof frame shape,
     expiry verifier frame shape, blob fields, etc.).
     """
+    TYPE_6_FIELD_WIDTH_EXCEEDED = auto()
+    """
+    Transaction is type 6, but the encoding of an integer field is wider
+    than a client decodes it to, so the transaction fails to decode.
+    """
     TYPE_6_INVALID_FRAME_EXECUTION = auto()
     """
     Transaction is type 6, but frame execution invalidated it (a PROOF

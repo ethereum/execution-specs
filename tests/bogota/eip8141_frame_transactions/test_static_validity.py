@@ -81,15 +81,26 @@ TX_FIELD_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # A key wider than 256 bits never decodes.
+        # Two rules are broken and neither can be avoided: the list
+        # must be empty, and a key wider than 256 bits never decodes. A
+        # client that cannot decode the key cannot read a block body
+        # holding it, so it gives no verdict over devp2p.
         dict(nonce_keys=[2**256]),
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        [
+            TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+            TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED,
+        ],
         id="nonce_keys_key_out_of_range",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
+        # Clients decode both fee fields to 256 bits, so a wider value
+        # is a decoding error there, not a validity one.
         dict(max_fee=2**256),
-        TransactionException.GASPRICE_OVERFLOW,
+        [
+            TransactionException.GASPRICE_OVERFLOW,
+            TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED,
+        ],
         id="max_fee_overflow",
         marks=pytest.mark.exception_test,
     ),
@@ -102,7 +113,10 @@ TX_FIELD_CASES = [
     ),
     pytest.param(
         dict(max_priority_fee_per_gas=2**256),
-        TransactionException.PRIORITY_OVERFLOW,
+        [
+            TransactionException.PRIORITY_OVERFLOW,
+            TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED,
+        ],
         id="priority_fee_overflow",
         marks=pytest.mark.exception_test,
     ),
@@ -161,7 +175,7 @@ def test_invalid_tx_fields(
     pre: Alloc,
     fork: Fork,
     tx_overrides: Dict[str, Any],
-    error: Optional[TransactionException],
+    error: TransactionException | List[TransactionException] | None,
 ) -> None:
     """
     Vary one transaction-level field of a minimal frame transaction and
@@ -206,7 +220,7 @@ def test_invalid_tx_fields_transaction(
     pre: Alloc,
     fork: Fork,
     tx_overrides: Dict[str, Any],
-    error: Optional[TransactionException],
+    error: TransactionException | List[TransactionException] | None,
 ) -> None:
     """
     Assert the same field-level rules as `test_invalid_tx_fields` on
@@ -557,11 +571,13 @@ FRAME_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # Execution gas this large also exceeds the EIP-7825 cap, which
-        # a client may check first.
+        # A gas limit wider than 64 bits never decodes, so a client
+        # cannot read a block body holding it. Execution gas this large
+        # also exceeds the EIP-7825 cap, which a client that decodes
+        # the field to a wider type may check first.
         [Frame.verify(), Frame.default(gas_limit=2**64)],
         [
-            TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+            TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED,
             TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM,
         ],
         id="frame_gas_above_64_bits",
@@ -577,7 +593,7 @@ FRAME_CASES = [
     ),
     pytest.param(
         [Frame.verify(), Frame.default(state_gas_limit=2**64)],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED,
         id="frame_state_gas_above_64_bits",
         marks=[
             pytest.mark.exception_test,

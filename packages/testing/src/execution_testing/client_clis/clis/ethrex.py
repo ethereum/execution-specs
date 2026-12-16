@@ -232,6 +232,13 @@ class EthrexExceptionMapper(ExceptionMapper):
             r"Error decoding field 'frames' of type .*|"
             r"Error decoding field 'signatures' of type .*"
         ),
+        # A frame field too wide for its type fails while the frame list
+        # decodes, as an undefined mode or flag does, and a nonce key too
+        # wide while the key list decodes.
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"Error decoding field 'frames' of type .*|"
+            r"Error decoding field 'nonce_keys' of type .*"
+        ),
     }
 
 

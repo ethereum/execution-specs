@@ -356,4 +356,9 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             r"FrameCountError|invalid frame (signature )?field"
         ),
+        # The t8n transaction loader's message for an integer wider
+        # than the type of its field.
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"frame field too wide"
+        ),
     }

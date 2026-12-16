@@ -57,7 +57,7 @@ class TransactionLoad:
             # A key wider than 256 bits never decodes, so reject the
             # transaction instead of crashing.
             raise UnsupportedTxError(
-                None, "invalid frame field: nonce key out of range"
+                None, "frame field too wide: nonce key"
             ) from e
 
     def json_to_nonce(self) -> U256:
@@ -164,6 +164,21 @@ class TransactionLoad:
             else:
                 to = self.fork.hex_to_address(target_raw)
             try:
+                gas_limits = self.fork.GasLimits(
+                    execution=parse_hex_or_int(
+                        frame_data.get("gasLimit", 0), U64
+                    ),
+                    state=parse_hex_or_int(
+                        frame_data.get("stateGasLimit", 0), U64
+                    ),
+                )
+            except (ValueError, OverflowError) as e:
+                # A gas limit wider than 64 bits never decodes, so
+                # reject the transaction instead of crashing.
+                raise UnsupportedTxError(
+                    None, "frame field too wide: gas limit"
+                ) from e
+            try:
                 frame = self.fork.Frame(
                     mode=self.fork.FrameMode(
                         parse_hex_or_int(frame_data.get("mode", 0), Uint)
@@ -172,22 +187,15 @@ class TransactionLoad:
                         parse_hex_or_int(frame_data.get("flags", 0), Uint)
                     ),
                     to=to,
-                    gas_limits=self.fork.GasLimits(
-                        execution=parse_hex_or_int(
-                            frame_data.get("gasLimit", 0), U64
-                        ),
-                        state=parse_hex_or_int(
-                            frame_data.get("stateGasLimit", 0), U64
-                        ),
-                    ),
+                    gas_limits=gas_limits,
                     value=parse_hex_or_int(frame_data.get("value", 0), U256),
                     data=hex_to_bytes(frame_data.get("data", "0x")),
                 )
             except (ValueError, OverflowError) as e:
                 # A field value the transaction types reject as they
-                # are constructed — an undefined mode, a reserved flag
-                # bit, an overflowing gas limit. Such a transaction
-                # never decodes, so reject it instead of crashing.
+                # are constructed, such as an undefined mode or a
+                # reserved flag bit. Such a transaction never decodes,
+                # so reject it instead of crashing.
                 raise UnsupportedTxError(
                     None, f"invalid frame field: {e}"
                 ) from e
