@@ -1,5 +1,6 @@
 """Transaction and block packing helpers for benchmark gas budgets."""
 
+import math
 from collections.abc import Callable, Sequence
 
 from execution_testing import (
@@ -89,6 +90,17 @@ def build_benchmark_txs(
 
     assert txs, "Gas loop produced zero transactions"
     return txs, total_gas_consumed
+
+
+def even_transaction_gas(gas_benchmark_value: int, tx_gas_limit: int) -> int:
+    """
+    Return the gas per transaction splitting `gas_benchmark_value`
+    evenly across the fewest transactions under `tx_gas_limit`.
+    """
+    tx_count = math.ceil(
+        gas_benchmark_value / min(tx_gas_limit, gas_benchmark_value)
+    )
+    return gas_benchmark_value // tx_count
 
 
 def build_cache_strategy_blocks(
