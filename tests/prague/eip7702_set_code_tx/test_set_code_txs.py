@@ -61,7 +61,12 @@ from ...cancun.eip4844_blobs.spec import Spec as Spec4844
 from ..eip7685_general_purpose_el_requests.test_multi_type_requests import (
     REQUEST_TYPE_BY_ADDRESS,
 )
-from .helpers import AddressType
+from .helpers import (
+    AddressType,
+    CodeAt,
+    place_code_at,
+    with_code_at_precompile,
+)
 from .spec import Spec, ref_spec_7702
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_7702.git_path
@@ -3186,18 +3191,22 @@ def test_set_code_to_log(
 
 @pytest.mark.with_all_call_opcodes
 @pytest.mark.with_all_precompiles
+@with_code_at_precompile
 @EIPChecklist.Precompile.Test.CallContexts.SetCode(eip=[7951, 7883, 7823])
 def test_set_code_to_precompile(
     state_test: StateTestFiller,
     pre: Alloc,
     precompile: int,
+    precompile_code: CodeAt,
     call_opcode: Op,
     fork: Fork,
 ) -> None:
     """
     Test setting the code of an account to a pre-compile address and executing
-    all call opcodes.
+    all call opcodes. The delegated code is empty whatever the precompile's
+    account holds.
     """
+    placed = place_code_at(pre, Address(precompile), precompile_code)
     auth_signer = pre.fund_eoa(auth_account_start_balance)
 
     if "value" in call_opcode.kwargs:
@@ -3253,6 +3262,7 @@ def test_set_code_to_precompile(
                     ],
                 ),
                 Address(precompile): BalAccountExpectation.empty(),
+                **placed.absent_from_bal,
             }
         )
 
@@ -3264,10 +3274,111 @@ def test_set_code_to_precompile(
             auth_signer: Account(
                 nonce=1,
                 code=Spec.delegation_designation(Address(precompile)),
+                storage={},
             ),
+            **placed.post,
             caller_code_address: Account(
                 storage=caller_code_storage,
             ),
+        },
+        expected_block_access_list=expected_block_access_list,
+    )
+
+
+@pytest.mark.with_all_precompiles
+@with_code_at_precompile
+@pytest.mark.parametrize(
+    "delegation_set_in_tx",
+    [
+        pytest.param(False, id="delegation_in_pre"),
+        pytest.param(True, id="delegation_set_in_tx"),
+    ],
+)
+@pytest.mark.parametrize(
+    "value",
+    [pytest.param(0, id="zero_value"), pytest.param(1, id="non_zero_value")],
+)
+def test_transaction_to_account_delegating_to_precompile(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    precompile: int,
+    precompile_code: CodeAt,
+    delegation_set_in_tx: bool,
+    value: int,
+) -> None:
+    """
+    Send a transaction to an account delegating to a precompile: the
+    delegated code is empty whatever the precompile's account holds, so the
+    transaction runs nothing, pays only for reaching the account, and its
+    value arrives.
+    """
+    placed = place_code_at(pre, Address(precompile), precompile_code)
+    authorization_list: List[AuthorizationTuple] = []
+    if delegation_set_in_tx:
+        authority = pre.fund_eoa(amount=0)
+        authorization_list = [
+            AuthorizationTuple(
+                address=Address(precompile),
+                nonce=authority.nonce,
+                signer=authority,
+                creates_account=True,
+                # Under EIP-2780 the value transfer already pays for
+                # the write to the authority's account.
+                first_write=value == 0,
+            )
+        ]
+    else:
+        authority = pre.fund_eoa(amount=0, delegation=Address(precompile))
+
+    gas_used = (
+        fork.transaction_intrinsic_cost_calculator()(
+            sends_value=value > 0,
+            recipient_type=RecipientType.DELEGATION_7702,
+            authorization_list_or_count=authorization_list or None,
+            return_cost_deducted_prior_execution=True,
+        )
+        + fork.transaction_top_frame_execution_gas(
+            sends_value=value > 0,
+            recipient_type=RecipientType.DELEGATION_7702,
+            # Precompiles are always warm.
+            delegation_warm=True,
+            authorizations=authorization_list,
+        )
+        + fork.transaction_top_frame_state_gas(
+            sends_value=value > 0,
+            recipient_type=RecipientType.DELEGATION_7702,
+            authorizations=authorization_list,
+        )
+    )
+    sender = pre.fund_eoa()
+
+    expected_block_access_list = None
+    if fork.is_eip_enabled(7928):
+        expected_block_access_list = BlockAccessListExpectation(
+            account_expectations={
+                Address(precompile): BalAccountExpectation.empty(),
+                **placed.absent_from_bal,
+            }
+        )
+
+    state_test(
+        pre=pre,
+        tx=Transaction(
+            sender=sender,
+            to=authority,
+            value=value,
+            authorization_list=authorization_list or None,
+            expected_receipt=TransactionReceipt(gas_used=gas_used),
+        ),
+        post={
+            sender: Account(nonce=1),
+            authority: Account(
+                balance=value,
+                code=Spec.delegation_designation(Address(precompile)),
+                storage={},
+            ),
+            **placed.post,
         },
         expected_block_access_list=expected_block_access_list,
     )
