@@ -4,14 +4,17 @@ transactions.
 
 A transaction occupies the larger of its two EIP-8037 gas dimensions,
 `block_header_gas_used`, while its payer is charged their sum after
-refunds, `payer_gas_used`. Senders are contracts approving from their
-own code, so no proof frame proves the sender.
+refunds, `payer_gas_used`. Senders are contracts that approve
+unconditionally, unless a test says a proof frame proves its senders.
 """
 
+import itertools
 from typing import List
 
 import pytest
 from execution_testing import (
+    EOA,
+    Address,
     Alloc,
     BenchmarkTestFiller,
     Bytecode,
@@ -19,8 +22,10 @@ from execution_testing import (
     Fork,
     Frame,
     Hash,
+    LeanSphincsKey,
     Op,
     P256Signer,
+    Signer,
     Transaction,
 )
 
@@ -174,6 +179,23 @@ def test_block_full_frame_data(
     )
 
 
+def transfer_frame(
+    pre: Alloc, fork: Fork, sender: Address, new_recipient: bool
+) -> Frame:
+    """Return a `SENDER` frame paying one wei to its own recipient."""
+    transfer_value = 1
+    recipient = pre.fund_eoa(amount=0 if new_recipient else 1)
+    account_creation = fork.gas_costs().NEW_ACCOUNT if new_recipient else 0
+    return Frame.sender(
+        target=recipient,
+        value=transfer_value,
+        logs=[transfer_log(sender, recipient, transfer_value)],
+        gas_limit_delta=0,
+        state_gas_limit=account_creation,
+        state_gas_used=account_creation,
+    )
+
+
 @pytest.mark.parametrize("new_recipients", [True, False])
 @pytest.mark.parametrize(
     "transfers_per_transaction",
@@ -188,8 +210,6 @@ def test_value_transfer_frames(
 ) -> None:
     """Fill a block with `SENDER` frames transferring value."""
     sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
-    transfer_value = 1
-    account_creation = fork.gas_costs().NEW_ACCOUNT if new_recipients else 0
 
     def frames(transfers: int) -> List[Frame]:
         frame_list: List[Frame] = [
@@ -201,16 +221,8 @@ def test_value_transfer_frames(
             )
         ]
         for _ in range(transfers):
-            recipient = pre.fund_eoa(amount=0 if new_recipients else 1)
             frame_list.append(
-                Frame.sender(
-                    target=recipient,
-                    value=transfer_value,
-                    logs=[transfer_log(sender, recipient, transfer_value)],
-                    gas_limit_delta=0,
-                    state_gas_limit=account_creation,
-                    state_gas_used=account_creation,
-                )
+                transfer_frame(pre, fork, sender, new_recipients)
             )
         return frame_list
 
@@ -220,6 +232,70 @@ def test_value_transfer_frames(
             sender=sender, nonce=1, frames=frames(transfers_per_transaction)
         ),
     )
+
+
+@pytest.mark.repricing
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.parametrize("new_recipients", [True, False])
+def test_value_transfers_from_proved_senders(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    new_recipients: bool,
+) -> None:
+    """
+    Fill a block with value transfers, each from its own account, which
+    approves the transaction once a proof frame proves its owner signed
+    it.
+    """
+    owner_seeds = itertools.count(1)
+
+    def transaction() -> Transaction:
+        owner: Signer
+        sender: EOA | Address
+        nonce: int
+        if protocol_verifier == EOA.proof_verifier:
+            # The default code approves on the account's own key's claim.
+            owner = sender = pre.fund_eoa()
+            approval = Bytecode()
+            nonce = sender.nonce
+        elif protocol_verifier == LeanSphincsKey.proof_verifier:
+            owner = LeanSphincsKey(Hash(next(owner_seeds)))
+            # Without the claim the scope is zero, which `APPROVE` refuses.
+            approval = Op.APPROVE(
+                0,
+                0,
+                Op.MUL(
+                    Spec.APPROVE_EXECUTION_AND_PAYMENT,
+                    Op.HASCLAIM(
+                        protocol_verifier,
+                        bytes(owner),
+                        Op.TXPARAM(Spec.TXPARAM_SIG_HASH),
+                    ),
+                ),
+            )
+            # `execute` pays this balance once per transaction.
+            sender = pre.deploy_contract(code=approval, balance=10**18)
+            nonce = 1
+        else:
+            raise ValueError(f"no account for {protocol_verifier}")
+        return Transaction(
+            sender=sender,
+            nonce=nonce,
+            frames=[
+                Frame.proof(owner),
+                Frame.verify(
+                    code=approval,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                    logs=[],
+                ),
+                transfer_frame(pre, fork, sender, new_recipients),
+            ],
+        )
+
+    benchmark_test(pre=pre, tx=transaction)
 
 
 def test_sponsored_frame_transactions(
