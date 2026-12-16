@@ -571,12 +571,14 @@ FRAME_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # A gas limit wider than 64 bits never decodes, so a client
-        # cannot read a block body holding it. Execution gas this large
-        # also exceeds the EIP-7825 cap, which a client that decodes
-        # the field to a wider type may check first.
+        # A client that decodes the gas limits to 64 bits cannot decode
+        # this one, nor read a block body holding it. The EIP bounds
+        # only the total frame gas, so a client that decodes to a wider
+        # type rejects the total instead, or the EIP-7825 cap, which
+        # this execution gas also exceeds.
         [Frame.verify(), Frame.default(gas_limit=2**64)],
         [
+            TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
             TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED,
             TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM,
         ],
@@ -592,8 +594,13 @@ FRAME_CASES = [
         ],
     ),
     pytest.param(
+        # As above: too wide to decode to 64 bits, and over the total
+        # frame gas bound for a client that decodes to a wider type.
         [Frame.verify(), Frame.default(state_gas_limit=2**64)],
-        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED,
+        [
+            TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+            TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED,
+        ],
         id="frame_state_gas_above_64_bits",
         marks=[
             pytest.mark.exception_test,
