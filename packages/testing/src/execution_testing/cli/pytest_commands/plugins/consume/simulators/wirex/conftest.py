@@ -455,8 +455,8 @@ def sync_target_cases(
         undecodable = path.invalidities & UNDECODABLE_BODY_INVALIDITIES
         if undecodable:
             drops.append(
-                "invalid fixture cannot be represented over devp2p: no "
-                "conformant client decodes a body declaring "
+                "invalid fixture cannot be represented over devp2p: "
+                "clients do not decode a body declaring "
                 f"{', '.join(sorted(str(e) for e in undecodable))}"
             )
             continue
