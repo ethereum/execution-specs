@@ -222,22 +222,31 @@ def test_value_transfer_exceeding_balance(
 
 
 @pytest.mark.parametrize(
+    "shortfall",
+    [
+        pytest.param(0, id="whole_balance"),
+        pytest.param(1, id="one_wei_short"),
+    ],
+)
+@pytest.mark.parametrize(
     "explicit_target",
     [
         pytest.param(False, id="empty_target"),
         pytest.param(True, id="sender_as_target"),
     ],
 )
-def test_self_transfer_exceeding_balance_reverts(
+def test_self_transfer_balance_check(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     explicit_target: bool,
+    shortfall: int,
 ) -> None:
     """
-    Test that a `SENDER` frame sending the sender one wei more than it
-    holds, to itself, reverts on the balance check, although the
-    transfer would leave every balance unchanged.
+    Test that a `SENDER` frame sending the sender its whole balance, to
+    itself, succeeds without a transfer log, and one wei more reverts on
+    the balance check, although the transfer would leave every balance
+    unchanged.
     """
     # A sponsor pays, so the sender's balance alone sets the shortfall.
     sender_balance = 1
@@ -253,8 +262,11 @@ def test_self_transfer_exceeding_balance_reverts(
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
             Frame.sender(
                 target=sender if explicit_target else None,
-                value=sender_balance + 1,
-                outcome=FrameOutcome.REVERT,
+                value=sender_balance + shortfall,
+                outcome=FrameOutcome.REVERT
+                if shortfall
+                else FrameOutcome.SUCCESS,
+                logs=[],
             ),
         ],
     ).resolve_frames(fork, payer=payer)

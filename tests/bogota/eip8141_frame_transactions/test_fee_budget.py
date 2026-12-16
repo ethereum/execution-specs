@@ -553,6 +553,7 @@ def test_gasprice_is_the_same_in_every_frame(
     # The budget pays half the full tip, so `GASPRICE` is neither the
     # base fee nor the base fee plus `max_priority_fee_per_gas`.
     half_tip_per_gas = PRIORITY_FEE // 2
+    assert 0 < half_tip_per_gas < PRIORITY_FEE
     gas_price = BASE_FEE + half_tip_per_gas
     # Each position checks `GASPRICE` where it runs. A mismatch reverts up
     # to the frame, so its receipt no longer matches, or, in the sender's

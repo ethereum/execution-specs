@@ -12,6 +12,7 @@ from execution_testing import (
     TransactionType,
 )
 from execution_testing.forks.forks.eips.bogota.eip_8141 import (
+    ENTRY_POINT_ADDRESS,
     EXPIRY_VERIFIER_ADDRESS,
 )
 
@@ -37,7 +38,7 @@ class Spec:
     """
 
     FRAME_TX_TYPE = TransactionType.FRAME
-    ENTRY_POINT = Address(0xAA)
+    ENTRY_POINT = Address(ENTRY_POINT_ADDRESS)
     EXPIRY_VERIFIER = Address(EXPIRY_VERIFIER_ADDRESS)
     EXPIRY_DATA_LENGTH = 8
     MAX_FRAMES = 64
