@@ -766,7 +766,8 @@ def process_frames(
                 "SENDER frame before execution approval"
             )
 
-        # Transient storage is discarded between frames.
+        # Transient storage is discarded between frames; vouched
+        # signatures are kept.
         tx_state.transient_storage.clear()
 
         # The ORIGIN opcode returns the frame's caller at every call

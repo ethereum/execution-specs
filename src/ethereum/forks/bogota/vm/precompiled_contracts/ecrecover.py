@@ -19,16 +19,11 @@ from ethereum.exceptions import InvalidSignatureError
 from ethereum.state import Address
 from ethereum.utils.byte import left_pad_zero_bytes
 
-from ...state_tracker import get_account, get_code, get_transient_storage
+from ...state_tracker import get_account, get_code, is_signature_vouched
 from ...vm import Evm
 from ...vm.gas import GasCosts, charge_gas
 from ...vm.memory import buffer_read
-
-VOUCH_PREFIX = keccak256(b"EIP-8151 vouch")
-"""
-Domain separator of the transient storage keys under which an account
-vouches for signatures.
-"""
+from .vouch import signature_key
 
 
 def ecrecover(evm: Evm) -> None:
@@ -42,12 +37,14 @@ def ecrecover(evm: Evm) -> None:
     delegation designation, `0xef0100 || address`; protocol rules already
     bar such an account from sending transactions with its original key.
 
-    An account holding such code can still vouch for a single signature: its
-    address is returned while its own transient storage holds a non-zero
-    value under the key derived from the four input words. Only code running
-    as the account can write there, so the account's code, not its original
-    key, decides whether the signature counts. Looking up the vouch is free
-    and is not an access to the account's storage.
+    An account holding such code can still vouch for a single signature
+    through [`vouch`]: its address is returned once it has vouched for the
+    signature earlier in the transaction. Only code running as the account
+    can vouch for it, so the account's code, not its original key, decides
+    whether the signature counts. Looking up the vouch is free and is not
+    an access to the account's storage.
+
+    [`vouch`]: ref:ethereum.forks.bogota.vm.precompiled_contracts.vouch.vouch
     """
     # These imports cause a circular import error
     # if they're not moved inside this method
@@ -95,7 +92,7 @@ def ecrecover(evm: Evm) -> None:
 
     # STATE ACCESS (STATE-DEPENDENT GAS)
     # This read is why `ECRECOVER` is listed in
-    # `STATE_READING_PRE_COMPILED_CONTRACTS`, which keeps it out of the
+    # `STATEFUL_PRE_COMPILED_CONTRACTS`, which keeps it out of the
     # pure context of a proof frame's verifier.
     if is_cold_access:
         evm.accessed_addresses.add(address)
@@ -109,18 +106,7 @@ def ecrecover(evm: Evm) -> None:
         len(code) == EOA_DELEGATED_CODE_LENGTH
         and code[:EOA_DELEGATION_MARKER_LENGTH] == EOA_DELEGATION_MARKER
     ):
-        # The key covers the four words as recovery read them, so call
-        # data that is shorter or longer than 128 bytes vouches as its
-        # zero-padded or truncated form.
-        vouch_key = keccak256(
-            VOUCH_PREFIX
-            + message_hash_bytes
-            + v.to_be_bytes32()
-            + r.to_be_bytes32()
-            + s.to_be_bytes32()
-        )
-        vouch = get_transient_storage(tx_state, address, vouch_key)
-        if vouch == U256(0):
+        if not is_signature_vouched(tx_state, address, signature_key(data)):
             return
 
     evm.output = left_pad_zero_bytes(address, 32)

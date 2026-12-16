@@ -34,6 +34,7 @@ from . import (
     POINT_EVALUATION_ADDRESS,
     RIPEMD160_ADDRESS,
     SHA256_ADDRESS,
+    VOUCH_ADDRESS,
 )
 from .alt_bn128 import alt_bn128_add, alt_bn128_mul, alt_bn128_pairing_check
 from .blake2f import blake2f
@@ -55,6 +56,7 @@ from .p256verify import p256verify
 from .point_evaluation import point_evaluation
 from .ripemd160 import ripemd160
 from .sha256 import sha256
+from .vouch import vouch
 
 PRE_COMPILED_CONTRACTS: Dict[Address, Callable] = {
     ECRECOVER_ADDRESS: ecrecover,
@@ -75,17 +77,19 @@ PRE_COMPILED_CONTRACTS: Dict[Address, Callable] = {
     BLS12_MAP_FP_TO_G1_ADDRESS: bls12_map_fp_to_g1,
     BLS12_MAP_FP2_TO_G2_ADDRESS: bls12_map_fp2_to_g2,
     P256VERIFY_ADDRESS: p256verify,
+    VOUCH_ADDRESS: vouch,
 }
 
-STATE_READING_PRE_COMPILED_CONTRACTS: FrozenSet[Address] = frozenset(
-    {ECRECOVER_ADDRESS}
+STATEFUL_PRE_COMPILED_CONTRACTS: FrozenSet[Address] = frozenset(
+    {ECRECOVER_ADDRESS, VOUCH_ADDRESS}
 )
 """
-Precompiled contracts whose result depends on the state, and not on
-their input alone.
+Precompiled contracts that read or write state, and so do not compute a
+function of their input alone.
 
-`ECRECOVER` reads the code of the account it recovers. The pure context
-of a [`PROOF`][p] frame's verifier admits a call to none of them.
+`ECRECOVER` reads the code of the account it recovers and the signatures
+vouched for in the transaction, and `VOUCH` adds to those. The pure
+context of a [`PROOF`][p] frame's verifier admits a call to none of them.
 
 [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
 """  # noqa: E501
