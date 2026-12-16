@@ -41,7 +41,7 @@ from execution_testing import (
 )
 from execution_testing.test_types import TransactionDefaults
 
-from .helpers import fee_budget, floor_binding_padding
+from .helpers import SYSTEM_ADDRESS, fee_budget, floor_binding_padding
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -228,38 +228,45 @@ def test_invalid_tx_fields_transaction(
     transaction_test(pre=pre, tx=Transaction(**tx_kwargs))
 
 
-ZERO_ADDRESS = Address(0)
-"""A sender the static rules accept: they only check its length."""
+KEYLESS_SENDERS = [
+    pytest.param(Address(0), id="zero_address"),
+    pytest.param(SYSTEM_ADDRESS, id="system_address"),
+]
+"""Senders the static rules accept: they only check a sender's length."""
 
 
 # Placing code at a fixed address mutates the shared pre-alloc.
 @pytest.mark.pre_alloc_mutable
-def test_zero_address_sender(
+@pytest.mark.parametrize("sender", KEYLESS_SENDERS)
+def test_keyless_address_sender(
     state_test: StateTestFiller,
     pre: Alloc,
+    sender: Address,
 ) -> None:
     """
-    Accept a frame transaction sent from the zero address, whose code
-    approves execution and payment.
+    Accept a frame transaction sent from an address no key controls,
+    whose code approves execution and payment.
     """
-    pre[ZERO_ADDRESS] = Account(
+    pre[sender] = Account(
         code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT),
         balance=10**18,
     )
-    tx = Transaction(sender=ZERO_ADDRESS, frames=[Frame.verify()])
+    tx = Transaction(sender=sender, frames=[Frame.verify()])
 
-    state_test(pre=pre, tx=tx, post={ZERO_ADDRESS: Account(nonce=1)})
+    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
 
 
-def test_zero_address_sender_transaction(
+@pytest.mark.parametrize("sender", KEYLESS_SENDERS)
+def test_keyless_address_sender_transaction(
     transaction_test: TransactionTestFiller,
     pre: Alloc,
+    sender: Address,
 ) -> None:
     """
-    Accept the zero-address sender of `test_zero_address_sender` on the
+    Accept the keyless sender of `test_keyless_address_sender` on the
     transaction itself.
     """
-    tx = Transaction(sender=ZERO_ADDRESS, frames=[Frame.verify()])
+    tx = Transaction(sender=sender, frames=[Frame.verify()])
 
     transaction_test(pre=pre, tx=tx)
 
