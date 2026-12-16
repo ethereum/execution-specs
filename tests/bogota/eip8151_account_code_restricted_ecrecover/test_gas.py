@@ -20,6 +20,7 @@ from execution_testing import (
     AccessList,
     Account,
     Alloc,
+    AuthorizationTuple,
     BalAccountExpectation,
     Block,
     BlockAccessListExpectation,
@@ -32,6 +33,7 @@ from execution_testing import (
     StateTestFiller,
     Storage,
     Transaction,
+    TransactionException,
     TransactionReceipt,
 )
 
@@ -247,6 +249,7 @@ def test_legacy_fixed_gas(
 @pytest.mark.parametrize(
     "gas_delta,call_succeeds",
     [
+        pytest.param(1, True, id="one-spare"),
         pytest.param(0, True, id="exact"),
         pytest.param(-1, False, id="minus-one"),
     ],
@@ -279,40 +282,34 @@ def test_input_length_gas_boundary(
     than a signature pays for the access to the signer it recovers.
     """
     signer = pre.fund_eoa()
-    call_gas = (
-        fork.ecrecover_gas(recovered=recovered, address_warm=False) + gas_delta
-    )
+    price = fork.ecrecover_gas(recovered=recovered, address_warm=False)
+    call_gas = price + gas_delta
     if call_succeeds and recovered:
         output_word = int.from_bytes(signer)
     else:
         output_word = SENTINEL
 
-    # The output word follows the longest input.
-    output_offset = INPUT_SIZE + 32
+    # The longest input reads past the signature into the output word,
+    # which holds the sentinel by then.
     storage = Storage()
     caller = pre.deploy_contract(
         Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
-        + Op.MSTORE(output_offset, SENTINEL)
-        + Op.SSTORE(
-            storage.store_next(int(call_succeeds), "success"),
-            call_opcode(
-                gas=call_gas,
-                address=Spec.ECRECOVER,
-                args_offset=0,
-                args_size=Op.CALLDATASIZE,
-                ret_offset=output_offset,
-                ret_size=32,
-            ),
-        )
-        + Op.SSTORE(
-            storage.store_next(output_word, "output"),
-            Op.MLOAD(output_offset),
+        + store_metered_recovery(
+            storage,
+            fork,
+            output_word,
+            gas_consumed=price if call_succeeds else call_gas,
+            label="recovery",
+            success=call_succeeds,
+            call_opcode=call_opcode,
+            gas=call_gas,
+            args_size=input_size,
         ),
         storage=storage.canary(),
     )
 
     # Cutting the signature short leaves at least one of its words zero.
-    data = (bytes(signed_input(signer)) + b"\xff" * 32)[:input_size]
+    data = bytes(signed_input(signer))[: min(input_size, INPUT_SIZE)]
     tx = Transaction(to=caller, data=data, sender=pre.fund_eoa())
 
     state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
@@ -926,11 +923,14 @@ def test_gas_charged_to_caller(
     outcome: str,
 ) -> None:
     """
-    Test the gas a caller that forwards all of its gas is left without
-    after the call: the base fee for a failed recovery, and the access and
-    the code read on top for a recovery, returned or withheld.
+    Test what a caller that forwards all of its gas pays and gets back:
+    the base fee for a failed recovery, and the access and the code read
+    on top for a recovery, returned or withheld.
     """
     signer = fund_signer_as(pre, signer_code)
+    output_word: int = SENTINEL
+    if signer_code != "contract" and outcome != "failed":
+        output_word = int.from_bytes(signer)
     if outcome == "failed":
         warming_code, access_list = warm_signer("access-list", signer)
         # A warm signer does not make a failed recovery pay for an access.
@@ -947,29 +947,19 @@ def test_gas_charged_to_caller(
     else:
         raise ValueError(f"unknown outcome: {outcome}")
 
-    # The output word is written first, so the measured call expands no
-    # memory, and a precompile is always warm, so the rest of what the
-    # caller pays is the call itself.
-    call = call_opcode(
-        gas=Op.GAS,
-        address=Spec.ECRECOVER,
-        args_offset=0,
-        args_size=INPUT_SIZE,
-        ret_offset=OUTPUT_OFFSET,
-        ret_size=32,
-        address_warm=True,
-    )
     storage = Storage()
     caller = pre.deploy_contract(
         Op.CALLDATACOPY(0, 0, INPUT_SIZE)
-        + Op.MSTORE(OUTPUT_OFFSET, SENTINEL)
         + warming_code
-        + CodeGasMeasure(
-            code=call,
-            extra_stack_items=1,
-            sstore_key=storage.store_next(
-                call.gas_cost(fork) + expected_gas, "call_gas"
-            ),
+        + store_metered_recovery(
+            storage,
+            fork,
+            output_word,
+            gas_consumed=expected_gas,
+            label="recovery",
+            success=True,
+            call_opcode=call_opcode,
+            gas=Op.GAS,
         ),
         storage=storage.canary(),
     )
@@ -1068,3 +1058,60 @@ def test_transaction_to_ecrecover_gas_used(
     )
 
     state_test(pre=pre, post={}, tx=tx)
+
+
+@pytest.mark.parametrize(
+    "gas_limit_delta",
+    [
+        pytest.param(0, id="exact"),
+        pytest.param(-1, id="minus-one", marks=pytest.mark.exception_test),
+    ],
+)
+def test_authorization_recovery_gas(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_limit_delta: int,
+) -> None:
+    """
+    Test that the lower base fee of the precompile leaves the signature
+    recovery priced into an authorization as it was: a transaction with one
+    authorization is valid with exactly its intrinsic gas and invalid with
+    one less.
+    """
+    sender = pre.fund_eoa()
+    authority = pre.fund_eoa()
+    authorization_list = [
+        AuthorizationTuple(
+            address=pre.deploy_contract(Op.STOP), nonce=0, signer=authority
+        )
+    ]
+
+    standard_cost = fork.transaction_intrinsic_cost_calculator()(
+        authorization_list_or_count=authorization_list,
+        return_cost_deducted_prior_execution=True,
+    )
+    floor_cost = fork.transaction_data_floor_cost_calculator()(data=b"")
+    assert standard_cost > floor_cost, (
+        "the calldata floor hides the authorization's gas"
+    )
+
+    valid = gas_limit_delta >= 0
+    tx = Transaction(
+        to=pre.fund_eoa(amount=0),
+        gas_limit=standard_cost + gas_limit_delta,
+        authorization_list=authorization_list,
+        sender=sender,
+        error=None if valid else TransactionException.INTRINSIC_GAS_TOO_LOW,
+    )
+
+    # The intrinsic gas leaves none for what applying the authorization
+    # charges, so the included transaction leaves the authority as it was.
+    state_test(
+        pre=pre,
+        post={
+            sender: Account(nonce=1 if valid else 0),
+            authority: Account(nonce=0, code=b""),
+        },
+        tx=tx,
+    )

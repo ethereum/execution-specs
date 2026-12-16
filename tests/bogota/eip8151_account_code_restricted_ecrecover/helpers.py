@@ -281,7 +281,8 @@ def store_metered_recovery(
     label: str,
     success: bool,
     call_opcode: Op,
-    gas: int,
+    gas: int | Bytecode,
+    args_size: int = INPUT_SIZE,
 ) -> Bytecode:
     """
     Do what `store_recovery` does, and first store the gas the precompile
@@ -290,7 +291,11 @@ def store_metered_recovery(
     """
     call = Op.MSTORE(
         SUCCESS_OFFSET,
-        recover(call_opcode.with_metadata(address_warm=True), gas=gas),
+        recover(
+            call_opcode.with_metadata(address_warm=True),
+            gas=gas,
+            args_size=args_size,
+        ),
     )
     return (
         Op.MSTORE(OUTPUT_OFFSET, SENTINEL)

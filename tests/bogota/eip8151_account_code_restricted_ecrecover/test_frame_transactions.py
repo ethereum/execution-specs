@@ -218,6 +218,7 @@ def test_verify_frame_recovers_owner(
         pytest.param(Op.STOP, True, id="helper"),
         # A failed frame leaves the warm set as it found it.
         pytest.param(Op.REVERT(0, 0), False, id="reverted-helper"),
+        pytest.param(Op.INVALID, False, id="halted-helper"),
     ],
 )
 def test_helper_frame_warms_signer(
