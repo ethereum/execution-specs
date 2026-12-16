@@ -442,7 +442,7 @@ def sync_target_cases(
     Rebuild the served chain behind each of this test's sync targets.
 
     Drop a path that is too short to put a block on devp2p, that
-    declares a body no client can decode, or whose invalid header
+    declares a body clients do not decode, or whose invalid header
     cannot be rebuilt from its own payload (a commitment modified at
     fill leaves no trace in the payload); the drop message names the
     cause. Any other rebuild failure is a defect and raises.
@@ -455,8 +455,8 @@ def sync_target_cases(
         undecodable = path.invalidities & UNDECODABLE_BODY_INVALIDITIES
         if undecodable:
             drops.append(
-                "invalid fixture cannot be represented over devp2p: no "
-                "conformant client decodes a body declaring "
+                "invalid fixture cannot be represented over devp2p: "
+                "clients do not decode a body declaring "
                 f"{', '.join(sorted(str(e) for e in undecodable))}"
             )
             continue

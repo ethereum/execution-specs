@@ -436,6 +436,18 @@ class TestSyncTargetCases:
         assert case.path.target is kept
         assert rebuilt == [[valid, kept]]
 
+    def test_a_path_drops_when_one_alternative_is_undecodable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A list of alternatives drops its path if one names no body."""
+        too_wide = TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED
+        undecodable = _payload(1, 0, error=[INVALID, too_wide])
+        valid, kept = _payload(2, 0), _payload(4, 2)
+        fixture = _fixture([undecodable, valid], [_payload(3, 1), kept])
+        (case,), rebuilt = self._cases(monkeypatch, fixture)
+        assert case.path.target is kept
+        assert rebuilt == [[valid, kept]]
+
     def test_an_unrebuildable_invalid_path_drops(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

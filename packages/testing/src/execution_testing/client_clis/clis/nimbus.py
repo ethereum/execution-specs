@@ -123,6 +123,10 @@ class NimbusExceptionMapper(ExceptionMapper):
         TransactionException.INVALID_SIGNATURE_VRS: (
             "Failed to decode block in payload: integer out of bounds"
         ),
+        # The same decoder error for any integer wider than its type.
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            "Failed to decode block in payload: integer out of bounds"
+        ),
         BlockException.RLP_BLOCK_LIMIT_EXCEEDED: (
             # TODO:
             "ExceededBlockSizeLimit: Exceeded block size limit"

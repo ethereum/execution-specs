@@ -45,3 +45,16 @@ def test_non_empty_frame_nonce_keys(message: str) -> None:
     assert ErigonExceptionMapper().message_to_exception(message) == [
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT
     ]
+
+
+@pytest.mark.parametrize("field", ["Execution", "State"])
+def test_frame_gas_limit_too_wide(field: str) -> None:
+    """Label a frame gas limit the decoder rejects as too wide."""
+    message = (
+        "rlp: input string too long for uint64, decoding into "
+        f"(types.frameTransactionRLP).Frames[2].Limits.{field}"
+    )
+    assert (
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED
+        in ErigonExceptionMapper().message_to_exception(message)
+    )

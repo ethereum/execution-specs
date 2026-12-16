@@ -167,6 +167,11 @@ class ErigonExceptionMapper(ExceptionMapper):
             r"|rlp: input list has too many elements for types\.FrameNonceKeys"
             r", decoding into \(types\.frameTransactionRLP\)\.NonceKeys$"
         ),
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"rlp: input string too long for uint64, decoding into "
+            r"\(types\.frameTransactionRLP\)\.Frames\[\d+\]\.Limits\."
+            r"(?:Execution|State)$"
+        ),
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"verification frame \d+ failed:"
             r"|frame transaction without payment approval"
