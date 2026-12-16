@@ -251,16 +251,18 @@ transition tool.
 
 Within the `post` dictionary object, an account address can be:
 
-- `None`: The account will not be checked for absence or existence in the
-  result returned by the transition tool.
+- Left out of `post`: The account is not checked for absence or existence.
 - `Account` object: The test expects that this account exists and also has
   properties equal to the properties specified by the `Account` object.
-- `Account.NONEXISTENT`: The test expects that this account does not exist in
-  the result returned by the transition tool, and if the account exists,
-  it results in error.
+- `Account.NONEXISTENT` (which is `None`): The test expects that this account
+  does not exist in the result returned by the transition tool, and if the
+  account exists, even with nothing in it, it results in error.
   E.g. when the transaction creating a contract is expected to fail and the
   test wants to verify that the address where the contract was supposed to be
-  created is indeed empty.
+  created has no account.
+  Against a live client the state is read over RPC, which cannot tell a
+  missing account from one with no nonce, balance or code, so there such
+  an account passes.
 
 ## The `Account` object
 
