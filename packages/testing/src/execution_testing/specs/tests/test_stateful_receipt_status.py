@@ -1,4 +1,4 @@
-"""Test suite for receipt-status verification in ``make_stateful_fixture``."""
+"""Test suite for the verifications ``make_stateful_fixture`` runs."""
 
 from typing import Any, Iterator, List
 
@@ -14,6 +14,7 @@ from execution_testing.fixtures.blockchain import (
 from execution_testing.forks import Osaka
 from execution_testing.specs.verifications import ReceiptStatusExpected
 from execution_testing.test_types import (
+    Account,
     Alloc,
     Environment,
     TestPhase,
@@ -110,6 +111,7 @@ def _fill_stateful(
     client_backend: ClientBackend,
     statuses_per_block: List[List[int]],
     phases: List[TestPhase],
+    post: Alloc | None = None,
     **kwargs: Any,
 ) -> FillResult:
     """
@@ -134,7 +136,7 @@ def _fill_stateful(
     test = BlockchainTest(
         fork=FORK,
         pre=Alloc(),
-        post=Alloc(),
+        post=Alloc() if post is None else post,
         blocks=[Block(txs=[_tx(phase)]) for phase in phases],
         **kwargs,
     )
@@ -233,3 +235,101 @@ def test_unset_expected_status_skips_validation(
         phases=[TestPhase.EXECUTION],
     )
     assert isinstance(result.fixture, BlockchainEngineStatefulFixture)
+
+
+class StubEthRPC:
+    """Answer account queries at the latest block with one account."""
+
+    def __init__(self, account: Account) -> None:
+        self.account = account
+
+    def get_alloc(
+        self, alloc: Alloc, *, block_number: Any = "latest", **_kwargs: Any
+    ) -> Alloc:
+        """Return the canned account for each queried address."""
+        # The post-state is the latest block's; the only other read is
+        # the pre-state of accounts expecting a change, none here.
+        assert block_number == "latest" or not alloc.root
+        return Alloc(dict.fromkeys(alloc.root, self.account))
+
+
+def test_absent_account_read_as_empty_fills(
+    monkeypatch: pytest.MonkeyPatch, client_backend: ClientBackend
+) -> None:
+    """
+    The RPC reports an account that does not exist as an empty one, which
+    meets a post-state that expects none.
+    """
+    client_backend.eth_rpc = StubEthRPC(Account())  # type: ignore[assignment]
+    result = _fill_stateful(
+        monkeypatch,
+        client_backend,
+        statuses_per_block=[[1]],
+        phases=[TestPhase.EXECUTION],
+        post=Alloc({Address(0x0A): Account.NONEXISTENT}),
+    )
+    assert isinstance(result.fixture, BlockchainEngineStatefulFixture)
+
+
+def test_empty_account_read_where_one_is_expected_fills(
+    monkeypatch: pytest.MonkeyPatch, client_backend: ClientBackend
+) -> None:
+    """An empty account read over RPC meets one expected to be empty."""
+    client_backend.eth_rpc = StubEthRPC(Account())  # type: ignore[assignment]
+    result = _fill_stateful(
+        monkeypatch,
+        client_backend,
+        statuses_per_block=[[1]],
+        phases=[TestPhase.EXECUTION],
+        post=Alloc({Address(0x0A): Account(balance=0)}),
+    )
+    assert isinstance(result.fixture, BlockchainEngineStatefulFixture)
+
+
+@pytest.mark.parametrize("expected_balance", [0, 2])
+def test_account_read_with_another_balance_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    client_backend: ClientBackend,
+    expected_balance: int,
+) -> None:
+    """An account read with one balance fails an expectation of another."""
+    address = Address(0x0A)
+    client_backend.eth_rpc = StubEthRPC(  # type: ignore[assignment]
+        Account(balance=1)
+    )
+    with pytest.raises(Account.BalanceMismatchError) as e_info:
+        _fill_stateful(
+            monkeypatch,
+            client_backend,
+            statuses_per_block=[[1]],
+            phases=[TestPhase.EXECUTION],
+            post=Alloc({address: Account(balance=expected_balance)}),
+        )
+    assert e_info.value == Account.BalanceMismatchError(
+        address=address, want=expected_balance, got=1
+    )
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(Account(balance=1), id="balance"),
+        pytest.param(Account(nonce=1), id="nonce"),
+        pytest.param(Account(code=b"\x00"), id="code"),
+    ],
+)
+def test_account_read_where_none_is_expected_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    client_backend: ClientBackend,
+    read: Account,
+) -> None:
+    """An account that is not empty fails a post-state that expects none."""
+    client_backend.eth_rpc = StubEthRPC(read)  # type: ignore[assignment]
+    with pytest.raises(Alloc.UnexpectedAccountError):
+        _fill_stateful(
+            monkeypatch,
+            client_backend,
+            statuses_per_block=[[1]],
+            phases=[TestPhase.EXECUTION],
+            post=Alloc({Address(0x0A): Account.NONEXISTENT}),
+        )

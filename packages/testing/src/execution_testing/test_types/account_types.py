@@ -890,9 +890,9 @@ class Alloc(BaseAlloc):
         )
         for address, account in self.root.items():
             if account is None:
-                # Account must not exist
-                got_account = got_alloc.get(address)
-                if got_account:
+                # Account must not exist; an empty account still exists.
+                got_account = got_alloc.root.get(address)
+                if got_account is not None:
                     raise Alloc.UnexpectedAccountError(
                         address=address, account=got_account
                     )
