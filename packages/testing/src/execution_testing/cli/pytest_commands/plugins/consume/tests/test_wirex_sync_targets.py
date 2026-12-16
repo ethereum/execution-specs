@@ -210,6 +210,58 @@ def test_each_target_selects_its_own_path(name: str) -> None:
     assert covered == {id(payload) for payload in payloads}
 
 
+class TestRedeliveredBlock:
+    """A block delivered more than once resolves to one payload."""
+
+    ERROR = BlockException.INVALID_BLOCK_ACCESS_LIST
+
+    @pytest.mark.parametrize("accepted_first", [False, True])
+    def test_the_accepted_copy_is_served(self, accepted_first: bool) -> None:
+        """The accepted copy stands for the hash, wherever it comes."""
+        accepted = _payload(1, 0)
+        rejected = _payload(1, 0, error=self.ERROR)
+        payloads = (
+            [accepted, rejected] if accepted_first else [rejected, accepted]
+        )
+        (path,) = resolve_sync_paths(
+            GENESIS, _fixture(payloads, [_payload(2, 1)])
+        )
+        assert path.authored == (accepted,)
+        assert path.authored[0] is accepted
+        assert not path.expects_rejection
+
+    def test_the_accepted_copy_is_served_below_a_later_leaf(self) -> None:
+        """An ancestor delivered twice resolves to its accepted copy."""
+        accepted = _payload(1, 0)
+        child = _payload(2, 1)
+        fixture = _fixture(
+            [_payload(1, 0, error=self.ERROR), accepted, child],
+            [_payload(3, 2)],
+        )
+        (path,) = resolve_sync_paths(GENESIS, fixture)
+        assert path.authored[0] is accepted
+        assert path.authored[1] is child
+        assert not path.expects_rejection
+
+    def test_a_block_rejected_twice_keeps_its_first_copy(self) -> None:
+        """With no accepted copy, the first rejected one is served."""
+        first = _payload(1, 0, error=self.ERROR)
+        fixture = _fixture(
+            [first, _payload(1, 0, error=self.ERROR)], [_payload(2, 1)]
+        )
+        (path,) = resolve_sync_paths(GENESIS, fixture)
+        assert path.authored[0] is first
+        assert path.expects_rejection
+
+    def test_a_bare_block_delivered_twice_is_one_leaf(self) -> None:
+        """Without targets, a block delivered twice is still one leaf."""
+        accepted = _payload(1, 0)
+        fixture = _fixture([_payload(1, 0, error=self.ERROR), accepted])
+        (path,) = resolve_sync_paths(GENESIS, fixture)
+        assert path.target is accepted
+        assert not path.expects_rejection
+
+
 class TestDiagnostics:
     """Corpus defects fail loudly, naming the target."""
 
@@ -221,11 +273,11 @@ class TestDiagnostics:
         ):
             resolve_sync_paths(GENESIS, fixture)
 
-    def test_duplicate_authored_hash(self) -> None:
-        """Two authored payloads with one hash cannot be told apart."""
+    def test_two_accepted_payloads_with_one_hash(self) -> None:
+        """Two accepted payloads with one hash cannot be told apart."""
         fixture = _fixture([_payload(1, 0), _payload(1, 0)], [_payload(2, 1)])
         with pytest.raises(
-            SyncTargetResolutionError, match="two authored payloads"
+            SyncTargetResolutionError, match="two accepted payloads"
         ):
             resolve_sync_paths(GENESIS, fixture)
 

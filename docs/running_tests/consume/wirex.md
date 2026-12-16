@@ -196,6 +196,8 @@ Below, `G` is genesis, `T₁…Tₙ` the test's own blocks, `S` a sync target fr
 
 Each target selects its path by hash alone: its `parentHash` names the last block of one of the test's chains, and the `parentHash` links of the test's blocks lead back to genesis. List position, timestamps and `lastblockhash` are never consulted. The target counts toward its path's length, so a single-block test plus its target is a two-block chain.
 
+A test can deliver one block more than once, for example first with the wrong block access list and then with the right one, so two of its payloads share a hash. The accepted payload then stands for that hash, since it is the block a peer serves. If every delivery was rejected, the first one does.
+
 ### Rejection Tests
 
 A path containing an intentionally invalid block runs as a rejection case. Validity is decided over the path's own payloads, so a valid path beside an invalid sibling must still synchronize. The peer serves the path as is (`G → T₁…Tₙᵢ → S*`), so the invalid block is an ancestor the client fetches over devp2p, and once it has arrived the client must answer `INVALID` for the head. Any `VALID` for the head fails the test at once, whether `engine_newPayload` or `engine_forkchoiceUpdated` gives it and whether it comes at the first announcement or later, since the Engine API never allows it for an invalid block. A client that neither rejects nor accepts the head before `--wirex-sync-timeout` fails the test with `Client never rejected the invalid head`, the last status it gave (for example `SYNCING`) and the peer transcript.

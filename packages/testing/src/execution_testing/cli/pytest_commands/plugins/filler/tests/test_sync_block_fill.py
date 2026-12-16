@@ -216,6 +216,46 @@ INVALID_MODULE = textwrap.dedent(
     """
 )
 
+REDELIVERY_MODULE = textwrap.dedent(
+    """\
+    import pytest
+
+    from execution_testing import (
+        Block,
+        BlockAccessListExpectation,
+        BlockException,
+        Bytes,
+        Transaction,
+    )
+
+
+    @pytest.mark.valid_from("Amsterdam")
+    @pytest.mark.blockchain_test_engine_only
+    @pytest.mark.exception_test
+    def test_NAME(blockchain_test, pre) -> None:
+        # A rejected copy carries the wrong list under the canonical
+        # header, so every copy of a transaction's block is one block.
+        tx = Transaction(to=0, value=1, sender=pre.fund_eoa())
+        other_tx = Transaction(to=0, value=2, sender=pre.fund_eoa())
+
+        def rejected(tx: Transaction) -> Block:
+            return Block(
+                txs=[tx],
+                expected_block_access_list=(
+                    BlockAccessListExpectation().modify_rlp(
+                        lambda _: Bytes(b"\\xc0")
+                    )
+                ),
+                exception=[
+                    BlockException.INVALID_BLOCK_ACCESS_LIST,
+                    BlockException.INVALID_BLOCK_HASH,
+                ],
+            )
+
+        blockchain_test(pre=pre, post={}, blocks=BLOCKS)
+    """
+)
+
 ERROR_CODE_MODULE = textwrap.dedent(
     """\
     import pytest
@@ -609,6 +649,90 @@ def test_invalid_chains_carry_the_appended_block(
         "no sync block can be derived above a head whose pinned blob "
         "fields overflow the child's excess derivation"
     )
+
+
+def fill_redelivery(
+    pytester: pytest.Pytester, **chains: str
+) -> Dict[str, Dict[str, Any]]:
+    """Fill one redelivery test per named chain; return each fixture."""
+    source = "\n\n".join(
+        REDELIVERY_MODULE.replace("NAME", name).replace("BLOCKS", blocks)
+        for name, blocks in chains.items()
+    )
+    test_module = make_test_module(pytester, source, "test_redelivery.py")
+    output = fill(pytester, test_module, "--fork", "Amsterdam")
+    engine_x = fixtures_of_format(output, "blockchain_tests_engine_x")
+    fixtures = {
+        name: fixture
+        for name in chains
+        for test_id, fixture in engine_x.items()
+        if f"::test_{name}[" in test_id
+    }
+    assert fixtures.keys() == chains.keys()
+    assert len(engine_x) == len(chains)
+    return fixtures
+
+
+def test_redelivered_block_below_a_later_leaf_has_no_target(
+    pytester: pytest.Pytester,
+) -> None:
+    """
+    A block first rejected for its delivered list, then accepted below a
+    later leaf, keeps no target: the rejected copy's would build on the
+    block's parent state, and the later leaf's target carries the block.
+    """
+    fixture = fill_redelivery(
+        pytester, extended="[rejected(tx), Block(txs=[tx]), Block()]"
+    )["extended"]
+    rejected, accepted, _ = fixture["engineNewPayloads"]
+    assert (
+        rejected["params"][0]["blockHash"]
+        == accepted["params"][0]["blockHash"]
+    ), "both copies are one block"
+    assert_sync_payloads_above(fixture, blocks=3, leaf_indices=[2])
+
+
+def test_accepted_redelivery_target_builds_on_its_post_state(
+    pytester: pytest.Pytester,
+) -> None:
+    """
+    The target above a block rejected and then accepted has the state
+    root of an authored empty block above the accepted copy.
+    """
+    fixtures = fill_redelivery(
+        pytester,
+        leaf="[rejected(tx), Block(txs=[tx])]",
+        extended="[rejected(tx), Block(txs=[tx]), Block()]",
+    )
+    assert_sync_payloads_above(fixtures["leaf"], blocks=2, leaf_indices=[1])
+    (target,) = fixtures["leaf"]["syncPayloads"]
+    empty_child = fixtures["extended"]["engineNewPayloads"][2]
+    assert (
+        target["params"][0]["parentHash"]
+        == empty_child["params"][0]["parentHash"]
+    ), "both chains accept the same block"
+    assert (
+        target["params"][0]["stateRoot"]
+        == empty_child["params"][0]["stateRoot"]
+    )
+
+
+def test_block_rejected_twice_keeps_its_first_target(
+    pytester: pytest.Pytester,
+) -> None:
+    """
+    A block rejected twice keeps one target, in the first copy's place
+    among the other rejected leaves.
+    """
+    fixture = fill_redelivery(
+        pytester, twice="[rejected(tx), rejected(other_tx), rejected(tx)]"
+    )["twice"]
+    first, other, second = fixture["engineNewPayloads"]
+    assert (
+        first["params"][0]["blockHash"] == second["params"][0]["blockHash"]
+    ), "both copies are one block"
+    assert first["params"][0]["blockHash"] != other["params"][0]["blockHash"]
+    assert_sync_payloads_above(fixture, blocks=3, leaf_indices=[0, 1])
 
 
 def test_error_code_chain_keeps_its_announcement(

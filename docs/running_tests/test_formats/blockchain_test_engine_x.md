@@ -88,7 +88,9 @@ For each entry in `syncPayloads`:
 4. Reverse that path and serve it over devp2p with the sync payload appended.
 5. Announce the sync payload with `engine_newPayload` and `forkchoiceUpdated`.
 
-The client is expected to reject a reconstructed chain if it contains a test payload with `validationError`; otherwise it is expected to sync successfully. Across all sync payloads, every representable test payload occurs in at least one chain. See [Sync Payloads](../../filling_tests/sync_payloads.md) for how the filler builds the list and when it can be absent.
+A test can deliver one block more than once, so a hash on the path can match several entries. Use the entry without `validationError` if there is one: the block is then valid, and a sync payload directly above it is built on its post-state.
+
+The client is expected to reject a reconstructed chain if it contains a test payload with `validationError`; otherwise it is expected to sync successfully. Across all sync payloads, every representable test payload occurs in at least one chain, except a rejected delivery of a block the test also accepts: its defect is in the delivered payload, not in the block a peer serves. See [Sync Payloads](../../filling_tests/sync_payloads.md) for how the filler builds the list and when it can be absent.
 
 ## Structures
 

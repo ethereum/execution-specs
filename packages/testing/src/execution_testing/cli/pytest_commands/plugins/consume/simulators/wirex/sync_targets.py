@@ -231,18 +231,26 @@ def resolve_sync_paths(
     has one leaf, its last payload, and a valid payload after an
     invalid one is its sibling, so it is a leaf of its own.
 
+    A test can deliver one block more than once: a payload rejected for
+    a defect outside its header, such as the block access list it
+    carried, has the hash of the block itself. The accepted copy then
+    stands for that hash, since it is the block a peer serves, and
+    otherwise the first rejected copy does.
+
     Raise `SyncTargetResolutionError` when an ancestry does not reach
     `genesis_hash` through authored payloads.
     """
     payloads_by_hash: dict[Hash, FixtureEngineNewPayload] = {}
     for payload in fixture.payloads:
         block_hash = _block_hash(payload)
-        if block_hash in payloads_by_hash:
+        known = payloads_by_hash.get(block_hash)
+        if known is None or (payload.valid() and not known.valid()):
+            payloads_by_hash[block_hash] = payload
+        elif payload.valid():
             raise SyncTargetResolutionError(
-                f"two authored payloads declare block hash {block_hash}; "
+                f"two accepted payloads declare block hash {block_hash}; "
                 "hash-based ancestry cannot tell them apart"
             )
-        payloads_by_hash[block_hash] = payload
 
     def ancestry(name: str, parent: Hash) -> list[FixtureEngineNewPayload]:
         """Return the authored payloads from genesis up to `parent`."""
@@ -271,7 +279,7 @@ def resolve_sync_paths(
         parents = {_parent_hash(payload) for payload in fixture.payloads}
         leaves = [
             payload
-            for payload in fixture.payloads
+            for payload in payloads_by_hash.values()
             if _block_hash(payload) not in parents
         ]
         return [

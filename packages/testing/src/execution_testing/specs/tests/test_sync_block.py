@@ -9,12 +9,12 @@ above. The payloads themselves are built against a real backend and are
 covered by the filler plugin's pytester tests.
 """
 
-from typing import Any, Dict, List, cast
+from typing import Any, Dict, List, Tuple, cast
 
 import pytest
 
 from execution_testing.base_types import Address, Hash
-from execution_testing.client_clis import FillerBackend
+from execution_testing.client_clis import FillerBackend, LazyAlloc
 from execution_testing.exceptions import BlockException, EngineAPIError
 from execution_testing.fixtures.blockchain import FixtureHeader
 from execution_testing.forks import (
@@ -30,6 +30,7 @@ from execution_testing.specs.blockchain import (
     Block,
     BlockchainTest,
     BuiltBlock,
+    record_sync_payload_candidate,
     sync_block_context_unavailable,
 )
 from execution_testing.test_types import Alloc, Environment
@@ -182,6 +183,85 @@ def head_with(**fields: Any) -> FixtureHeader:
         parent_beacon_block_root=Hash(0),
     )
     return FixtureHeader(**{**defaults, **fields})
+
+
+def leaf(number: int, **header_fields: Any) -> BuiltBlock:
+    """Build a stand-in leaf whose hash depends only on its arguments."""
+    # Only the header is read when recording a leaf.
+    fields: Dict[str, Any] = dict(
+        header=head_with(number=number, **header_fields)
+    )
+    return BuiltBlock.model_construct(**fields)
+
+
+Candidates = Dict[Hash, Tuple[BuiltBlock, Alloc | LazyAlloc]]
+
+
+def test_a_rejected_leaf_authored_twice_keeps_one_target() -> None:
+    """Two rejected copies of one block share the first copy's target."""
+    first_alloc, second_alloc = Alloc(), Alloc()
+    candidates: Candidates = {}
+    for alloc in (first_alloc, second_alloc):
+        record_sync_payload_candidate(
+            candidates, leaf(1), alloc, valid=False, leaf=True
+        )
+    ((_, kept_alloc),) = candidates.values()
+    assert kept_alloc is first_alloc
+
+
+def test_rejected_siblings_each_keep_a_target() -> None:
+    """Two different rejected blocks at one height are two leaves."""
+    candidates: Candidates = {}
+    for gas_used in (0, 1):
+        record_sync_payload_candidate(
+            candidates,
+            leaf(1, gas_used=gas_used),
+            Alloc(),
+            valid=False,
+            leaf=True,
+        )
+    assert len(candidates) == 2
+
+
+def test_an_accepted_leaf_replaces_its_rejected_copy() -> None:
+    """
+    A block rejected for its delivered payload and later accepted as a
+    leaf gets one target, built on the accepted copy's post-state and
+    placed last.
+    """
+    rejected_alloc, other_alloc, accepted_alloc = Alloc(), Alloc(), Alloc()
+    candidates: Candidates = {}
+    record_sync_payload_candidate(
+        candidates, leaf(1), rejected_alloc, valid=False, leaf=True
+    )
+    record_sync_payload_candidate(
+        candidates, leaf(2), other_alloc, valid=False, leaf=True
+    )
+    record_sync_payload_candidate(
+        candidates, leaf(1), accepted_alloc, valid=True, leaf=True
+    )
+    targets = list(candidates.values())
+    assert [head.header.number for head, _ in targets] == [2, 1]
+    assert targets[-1][1] is accepted_alloc
+
+
+def test_an_accepted_block_below_a_leaf_drops_its_rejected_copy() -> None:
+    """
+    A block rejected for its delivered payload and later accepted below
+    another leaf keeps no target of its own.
+    """
+    candidates: Candidates = {}
+    record_sync_payload_candidate(
+        candidates, leaf(1), Alloc(), valid=False, leaf=True
+    )
+    record_sync_payload_candidate(
+        candidates, leaf(1), Alloc(), valid=True, leaf=False
+    )
+    assert not candidates
+    record_sync_payload_candidate(
+        candidates, leaf(2), Alloc(), valid=True, leaf=True
+    )
+    assert [head.header.number for head, _ in candidates.values()] == [2]
 
 
 # A distinguishing substring of each clause's reason, so every refused
