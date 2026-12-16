@@ -93,9 +93,13 @@ class PlacedCode(NamedTuple):
 
     @property
     def post(self) -> Dict[Address, Account]:
-        """Expect what was placed at the address to stay unchanged."""
+        """
+        Expect the address to keep what was placed, or its balance and
+        nonce when nothing was, as a live network's precompile may hold a
+        balance.
+        """
         if self.account is None:
-            return {}
+            return {self.address: Account(nonce_change=0, balance_change=0)}
         return {self.address: self.account}
 
     @property

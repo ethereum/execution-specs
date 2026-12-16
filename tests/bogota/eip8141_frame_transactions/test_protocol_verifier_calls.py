@@ -607,7 +607,6 @@ def test_transaction_to_verifier(
         tx=tx,
         post={
             sender: Account(nonce=1),
-            protocol_verifier: Account.NONEXISTENT,
             **placed.post,
         },
         expected_block_access_list=BlockAccessListExpectation(
@@ -718,7 +717,6 @@ def test_transaction_to_account_delegating_to_verifier(
                 code=delegation_designation.designate(protocol_verifier),
                 storage={},
             ),
-            protocol_verifier: Account.NONEXISTENT,
             **placed.post,
         },
         expected_block_access_list=BlockAccessListExpectation(

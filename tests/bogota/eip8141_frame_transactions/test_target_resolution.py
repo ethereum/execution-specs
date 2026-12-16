@@ -649,7 +649,6 @@ def test_protocol_verifier_target(
         tx=tx,
         post={
             sender: Account(nonce=1),
-            protocol_verifier: Account.NONEXISTENT,
             **placed.post,
         },
         expected_block_access_list=BlockAccessListExpectation(
@@ -838,7 +837,6 @@ def test_delegated_to_protocol_verifier_target(
             authority: Account(
                 balance=1 + value if succeeds else 1, storage={}
             ),
-            protocol_verifier: Account.NONEXISTENT,
             **placed.post,
         },
         expected_block_access_list=BlockAccessListExpectation(
