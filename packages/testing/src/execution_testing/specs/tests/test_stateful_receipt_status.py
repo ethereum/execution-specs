@@ -310,13 +310,21 @@ def test_account_read_with_another_balance_raises(
     )
 
 
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(Account(balance=1), id="balance"),
+        pytest.param(Account(nonce=1), id="nonce"),
+        pytest.param(Account(code=b"\x00"), id="code"),
+    ],
+)
 def test_account_read_where_none_is_expected_raises(
-    monkeypatch: pytest.MonkeyPatch, client_backend: ClientBackend
+    monkeypatch: pytest.MonkeyPatch,
+    client_backend: ClientBackend,
+    read: Account,
 ) -> None:
-    """An account with a balance fails a post-state that expects none."""
-    client_backend.eth_rpc = StubEthRPC(  # type: ignore[assignment]
-        Account(balance=1)
-    )
+    """An account that is not empty fails a post-state that expects none."""
+    client_backend.eth_rpc = StubEthRPC(read)  # type: ignore[assignment]
     with pytest.raises(Alloc.UnexpectedAccountError):
         _fill_stateful(
             monkeypatch,
