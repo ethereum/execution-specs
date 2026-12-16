@@ -77,6 +77,9 @@ def authorization_list(
     This fixture needs to be parametrized indirectly in order to generate the
     authorizations with valid signers using `pre` in this function, and the
     parametrized value should be a list of addresses.
+
+    Without a refund the authority is a fresh account, which the
+    authorization creates.
     """
     param = getattr(request, "param", None)
     if param is None:
@@ -85,6 +88,7 @@ def authorization_list(
         AuthorizationTuple(
             signer=pre.fund_eoa(1 if authorization_refund else 0),
             address=address,
+            creates_account=not authorization_refund,
         )
         for address in param
     ]
