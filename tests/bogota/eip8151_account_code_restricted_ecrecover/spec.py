@@ -14,7 +14,7 @@ class ReferenceSpec:
 
 
 ref_spec_8151 = ReferenceSpec(
-    "EIPS/eip-8151.md", "c5b86c0f8e3cfad3fabcf5cd0ccc41a10f6fa4ea"
+    "EIPS/eip-8151.md", "5992cffbec8f58d7aa8867c4d869cb055efaec64"
 )
 
 
