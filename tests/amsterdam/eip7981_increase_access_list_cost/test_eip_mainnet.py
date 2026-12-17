@@ -23,7 +23,14 @@ pytestmark = [pytest.mark.valid_at("EIP7981"), pytest.mark.mainnet]
 
 @EIPChecklist.GasCostChanges.Test.GasUpdatesMeasurement()
 @pytest.mark.with_all_tx_types(
-    selector=lambda tx_type: tx_type >= 1 and tx_type != 3
+    selector=lambda tx_type: tx_type >= 1,
+    marks=lambda tx_type: (
+        pytest.mark.execute(
+            pytest.mark.skip(reason="Blob txs not supported by execute")
+        )
+        if tx_type == 3
+        else None
+    ),
 )
 @pytest.mark.parametrize(
     "access_list",
@@ -98,7 +105,14 @@ def test_access_list_gas_cost(
 
 @EIPChecklist.GasCostChanges.Test.GasUpdatesMeasurement()
 @pytest.mark.with_all_tx_types(
-    selector=lambda tx_type: tx_type >= 1 and tx_type != 3
+    selector=lambda tx_type: tx_type >= 1,
+    marks=lambda tx_type: (
+        pytest.mark.execute(
+            pytest.mark.skip(reason="Blob txs not supported by execute")
+        )
+        if tx_type == 3
+        else None
+    ),
 )
 @pytest.mark.parametrize(
     "access_list",
