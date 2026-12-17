@@ -15,14 +15,27 @@ from execution_testing import (
     Storage,
     TransactionLog,
     ValidatorPQRegistrationRequest,
+    keccak256,
 )
 
 from ...amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
+
+PQRequest = ValidatorPQRegistrationRequest | BuilderPQRegistrationRequest
+"""Either PQ registration request instance."""
 
 PQRequestClass = (
     type[ValidatorPQRegistrationRequest] | type[BuilderPQRegistrationRequest]
 )
 """Either request class, both of which build requests from a proof."""
+
+POP_DOMAIN = bytes(keccak256(b"leanXMSS registration proof of possession v1"))
+"""Domain separator hashed into the proof-of-possession message."""
+
+VERIFY_SELECTOR = bytes(keccak256(b"verify(bytes,bytes,bytes)"))[:4]
+"""Solidity ABI selector for the standalone leanXMSS verifier."""
+
+VERIFIER_CALLDATA_SIZE = 2596
+"""Canonical ABI-padded calldata size sent to the standalone verifier."""
 
 PQ_REQUEST_CLASSES: tuple[PQRequestClass, ...] = (
     ValidatorPQRegistrationRequest,
@@ -51,27 +64,87 @@ def factory_deployment_path(request_class: PQRequestClass) -> Path:
     return Path(__file__).parent / f"{name}_factory_deploy.json"
 
 
+def leanxmss_verifier_factory_deployment_path() -> Path:
+    """
+    Return the file with the EIP-7997 factory deployment of the standalone
+    leanXMSS verifier.
+    """
+    return Path(__file__).parent / "leanxmss_verifier_factory_deploy.json"
+
+
+def verifier_calldata(request: PQRequest, *, chain_id: int = 1) -> bytes:
+    """
+    Return the canonical 2,596-byte ABI payload the registration predeploys
+    send to the standalone leanXMSS verifier for `request`.
+    """
+    assert request.signature is not None, (
+        "consolidations do not invoke the leanXMSS verifier"
+    )
+    raw = request.calldata
+    bls_pubkey = raw[:48]
+    xmss_pubkey = raw[48:88]
+    sig = bytes(request.signature)
+    assert len(sig) == 2264
+    m0 = bytes(
+        keccak256(
+            POP_DOMAIN
+            + chain_id.to_bytes(32, "big")
+            + bls_pubkey
+            + xmss_pubkey
+        )
+    )
+    message = m0 + bytes(8)
+    payload = (
+        VERIFY_SELECTOR
+        + (0x60).to_bytes(32, "big")
+        + (0xC0).to_bytes(32, "big")
+        + (0x120).to_bytes(32, "big")
+        + len(xmss_pubkey).to_bytes(32, "big")
+        + xmss_pubkey
+        + bytes(24)
+        + len(message).to_bytes(32, "big")
+        + message
+        + bytes(24)
+        + len(sig).to_bytes(32, "big")
+        + sig
+        + bytes(8)
+    )
+    assert len(payload) == VERIFIER_CALLDATA_SIZE
+    return payload
+
+
 def record_storage(
     record: FeeSystemContractRequest, queue_index: int
 ) -> dict[int, int]:
     """
     Return the slots the predeploy writes for `record` at `queue_index`.
 
-    Slot 0 holds the 20-byte `source_address` right-aligned (as `CALLER`
-    leaves it); the remaining slots pack `pubkey ++ pq_data` into 32-byte
-    words, right-padded with zeros in the final slot (120 B -> 4 slots with 8
-    trailing zero bytes for validators, 84 B -> 3 slots with 12 trailing zero
-    bytes for builders). The signature that follows them in calldata is never
-    stored.
+    For validators, slot 0 packs `sweep_threshold (2 B) ++ 0x00 * 10 ++
+    source_address (20 B)` and slots 1..4 pack `validator_pubkey ++ pq_data`
+    (128 B across 4 full slots). For builders, slot 0 holds `source_address`
+    right-aligned and slots 1..3 pack `builder_pubkey ++ pq_data` (88 B,
+    right-padded with 8 zero bytes in slot 3). The proof of possession is
+    never stored.
     """
-    serialized = bytes(record)
-    source, data = serialized[:20], serialized[20:]
+    if isinstance(record, ValidatorPQRegistrationRequest):
+        slot0 = int.from_bytes(
+            bytes(record.sweep_threshold)
+            + bytes(10)
+            + bytes(record.source_address),
+            "big",
+        )
+        data = bytes(record.validator_pubkey) + bytes(record.pq_data)
+    elif isinstance(record, BuilderPQRegistrationRequest):
+        slot0 = int.from_bytes(bytes(record.source_address), "big")
+        data = bytes(record.builder_pubkey) + bytes(record.pq_data)
+    else:
+        raise TypeError(f"unsupported request type {type(record)}")
     # Right-pad the final slot with zeros (`ljust` does not truncate,
     # so assert the payload fits in the remaining slots).
     data_width = 32 * (record.slots_per_request - 1)
     words = data.ljust(data_width, b"\0")
     assert len(words) == data_width
-    values = [int.from_bytes(source, "big")] + [
+    values = [slot0] + [
         int.from_bytes(words[i : i + 32], "big")
         for i in range(0, len(words), 32)
     ]
