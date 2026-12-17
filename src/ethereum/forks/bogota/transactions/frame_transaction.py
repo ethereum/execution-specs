@@ -22,7 +22,7 @@ from ethereum_types.enum import UintEnum, UintFlag
 from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U64, U256, Uint, ulen
 
-from ethereum.crypto.hash import Hash32, Hash40, keccak40, keccak256
+from ethereum.crypto.hash import Hash32, Hash40, keccak256, shake256
 from ethereum.exceptions import NonceOverflowError
 from ethereum.state import Address
 from ethereum.utils.byte import left_pad_zero_bytes
@@ -517,13 +517,12 @@ def compute_frame_signature_hash_40(tx: FrameTransaction) -> Hash40:
     The proof bytes themselves are left unsigned, so code relies on the
     claims a transaction proves, never on which proof it carries.
 
-    The preimage is hashed with [`keccak40`], which reads eight more bytes
-    from the same sponge state as [`keccak256`]. Padding or rehashing a
-    32-byte digest would keep every collision in it.
+    The preimage is hashed with [`shake256`], read to forty bytes.
+    Padding or rehashing a 32-byte digest would keep every collision in
+    it.
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-    [`keccak40`]: ref:ethereum.crypto.hash.keccak40
-    [`keccak256`]: ref:ethereum.crypto.hash.keccak256
+    [`shake256`]: ref:ethereum.crypto.hash.shake256
     """  # noqa: E501
     frames = []
     for frame in tx.frames:
@@ -553,17 +552,15 @@ def compute_frame_signature_hash_40(tx: FrameTransaction) -> Hash40:
         tx.fees,
         tx.blob_versioned_hashes,
     )
-    return keccak40(b"\x06" + rlp.encode(elided_tx))
+    return Hash40(shake256(b"\x06" + rlp.encode(elided_tx), Hash40.LENGTH))
 
 
 def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
     """
     Compute the canonical signature hash of a frame transaction: the first
-    32 bytes of its [40-byte signature hash][sh], which equal the
-    [`keccak256`] digest of the same preimage.
+    32 bytes of its [40-byte signature hash][sh].
 
     [sh]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_signature_hash_40
-    [`keccak256`]: ref:ethereum.crypto.hash.keccak256
     """  # noqa: E501
     return Hash32(compute_frame_signature_hash_40(tx)[: Hash32.LENGTH])
 

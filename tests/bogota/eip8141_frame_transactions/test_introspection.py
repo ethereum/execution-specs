@@ -126,7 +126,7 @@ def test_txparam_sender_and_sig_hash(
         + Op.STOP
     )
     tx = probe_transaction(sender, probe)
-    sig_hash = tx.rlp_signing_bytes().keccak256()
+    sig_hash = tx.signature_hash
     assert sig_hash != tx.hash
 
     state_test(
@@ -158,7 +158,6 @@ def test_txparam_wide_sig_hash(
     tx = probe_transaction(sender, probe)
     wide_sig_hash = tx.signature_hash_40
     assert len(wide_sig_hash) == Spec.WIDE_SIG_HASH_LENGTH
-    assert wide_sig_hash[:32] == tx.rlp_signing_bytes().keccak256()
 
     state_test(
         pre=pre,
