@@ -39,7 +39,8 @@ from execution_testing import (
 from execution_testing import Macros as Om
 
 from ...cancun.eip4844_blobs.spec import Spec as Spec4844
-from .helpers import APPROVE_ALL, CALL_VALUE
+from ...prague.eip7702_set_code_tx.helpers import CodeAt, place_code_at
+from .helpers import APPROVE_ALL, CALL_VALUE, with_code_at_verifier
 from .proof_helpers import DIGEST, protocol_verifier_proof
 from .spec import Spec, ref_spec_8141
 
@@ -481,19 +482,23 @@ def test_verifier_call_in_atomic_batch(
 @pytest.mark.with_all_protocol_verifiers
 @pytest.mark.with_all_call_opcodes
 @pytest.mark.with_all_delegation_designations
+@with_code_at_verifier
 def test_call_to_account_delegating_to_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     protocol_verifier: Address,
     call_opcode: Op,
+    verifier_code: CodeAt,
 ) -> None:
     """
     Call an account whose designation names a protocol
     verifier: the call runs no code and succeeds, as it does for a
     designation naming a precompile. It pays the cold access to the
-    verifier, which is warm afterwards.
+    verifier, which is warm afterwards. Code at the verifier's address
+    does not run either.
     """
+    placed = place_code_at(pre, protocol_verifier, verifier_code)
     authority = pre.fund_eoa(delegation=protocol_verifier)
 
     call = call_opcode(
@@ -528,10 +533,15 @@ def test_call_to_account_delegating_to_verifier(
     state_test(
         pre=pre,
         tx=Transaction(sender=pre.fund_eoa(), to=caller),
-        post={caller: Account(storage=storage)},
+        post={
+            caller: Account(storage=storage),
+            authority: Account(storage={}),
+            **placed.post,
+        },
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
-                protocol_verifier: BalAccountExpectation.empty()
+                protocol_verifier: BalAccountExpectation.empty(),
+                **placed.absent_from_bal,
             }
         ),
     )
@@ -546,19 +556,22 @@ def test_call_to_account_delegating_to_verifier(
         pytest.param(CALL_VALUE, id="non_zero_value"),
     ],
 )
+@with_code_at_verifier
 def test_transaction_to_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
     protocol_verifier: Address,
     tx_type: int,
     value: int,
+    verifier_code: CodeAt,
 ) -> None:
     """
     Send a transaction of every other type to a protocol verifier, with
     the data of a valid proof frame: its message call halts, so the
     transaction is included, fails, consumes its whole gas limit and
-    moves no value.
+    moves no value. Code at the verifier's address does not run.
     """
+    placed = place_code_at(pre, protocol_verifier, verifier_code)
     sender = pre.fund_eoa()
     authorization_list = None
     if tx_type == 4:
@@ -594,11 +607,12 @@ def test_transaction_to_verifier(
         tx=tx,
         post={
             sender: Account(nonce=1),
-            protocol_verifier: Account.NONEXISTENT,
+            **placed.post,
         },
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
-                protocol_verifier: BalAccountExpectation.empty()
+                protocol_verifier: BalAccountExpectation.empty(),
+                **placed.absent_from_bal,
             }
         ),
     )
@@ -621,6 +635,7 @@ def test_transaction_to_verifier(
     ),
     reason="an authorization sets only the EIP-7702 designation",
 )
+@with_code_at_verifier
 def test_transaction_to_account_delegating_to_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -629,13 +644,16 @@ def test_transaction_to_account_delegating_to_verifier(
     delegation_designation: DelegationDesignation,
     tx_type: int,
     value: int,
+    verifier_code: CodeAt,
 ) -> None:
     """
     Send a transaction of every other type to an account whose
     designation names a protocol verifier: it runs no code and succeeds,
     paying the cold access to the verifier, and the value arrives. A
-    set-code transaction installs that designation itself.
+    set-code transaction installs that designation itself. Code at the
+    verifier's address does not run either.
     """
+    placed = place_code_at(pre, protocol_verifier, verifier_code)
     sender = pre.fund_eoa()
     authorization_list = []
     if tx_type == 4:
@@ -697,12 +715,14 @@ def test_transaction_to_account_delegating_to_verifier(
                 nonce=1,
                 balance=1 + value,
                 code=delegation_designation.designate(protocol_verifier),
+                storage={},
             ),
-            protocol_verifier: Account.NONEXISTENT,
+            **placed.post,
         },
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
-                protocol_verifier: BalAccountExpectation.empty()
+                protocol_verifier: BalAccountExpectation.empty(),
+                **placed.absent_from_bal,
             }
         ),
     )

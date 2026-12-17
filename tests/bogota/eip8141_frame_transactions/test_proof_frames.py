@@ -47,6 +47,11 @@ from execution_testing.base_types import HexNumber
 
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
 from tests.osaka.eip7951_p256verify_precompiles.spec import Spec as Spec7951
+from tests.prague.eip7702_set_code_tx.helpers import (
+    CodeAt,
+    place_code_at,
+    with_code_at_precompile,
+)
 
 from .helpers import APPROVE_ALL
 from .proof_helpers import (
@@ -2645,18 +2650,22 @@ others succeed whatever they are given.
 
 @pytest.mark.exception_test
 @pytest.mark.with_all_precompiles
+@with_code_at_precompile
 def test_other_precompile_as_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     precompile: Address,
+    precompile_code: CodeAt,
 ) -> None:
     """
     Fail the claim of a proof frame whose verifier is an active
     precompile: the frame halts whether or not the precompile would
     succeed, since no precompile takes `key || msg || proof` and some
-    succeed on any input.
+    succeed on any input. Code at the precompile's address, which
+    would succeed, does not run.
     """
+    place_code_at(pre, precompile, precompile_code, code=Op.STOP)
     sender = pre.fund_eoa()
     target = body_target(pre)
     proof = Frame.proof(
