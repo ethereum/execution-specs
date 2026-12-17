@@ -31,27 +31,26 @@ from ....requests import (
     SystemContractRequest,
 )
 
-# The EIP doesn't set the addresses yet. These are provisional: the addresses
-# at which the EIP-7997 factory deploys each contract's init code with the
-# provisional salts in `*_factory_deploy.json`. Changing the verifier salt or
-# init code changes its address, which changes both queue runtimes and their
-# CREATE2 addresses too.
+# EIP-7997 CREATE2 deployment addresses from `ethereum/sys-asm` `main`
+# (`38c6ece0`), matching the salts and init code in `*_factory_deploy.json`.
+# Changing the verifier salt or init code changes its address, which changes
+# both queue runtimes and their CREATE2 addresses too.
 LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS = (
-    0x9464A3560C62D1BC311AC0C5B83B9819A34D6EA1
+    0x0435CDB9D078C10DD7BF49838F916C1A260C8483
 )
 LEANXMSS_VERIFIER_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "leanxmss_verifier.bin"
 )
 
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x000026957C14F276F531C2F768AF61E16291CBBF
+    0x8874C93C00294137FC7F76089058D1CDF40A8483
 )
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "validator_pq_registration_request.bin"
 )
 
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x0000C398098CFDFCBF35C5C83DCAD852D3CF23D3
+    0xB02E5E352E1ABBD14EBB6968110CAC90270B8483
 )
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "builder_pq_registration_request.bin"

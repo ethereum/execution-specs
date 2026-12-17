@@ -4,7 +4,7 @@
 
 Bogota pre-allocates the runtime bytecode of the two EIP-8483 registration
 predeploys and the standalone leanXMSS verifier they call via `STATICCALL`.
-All three come from `ethereum/sys-asm` `main` at `652e35fb` (`#62`), with the
+All three come from `ethereum/sys-asm` `main` at `38c6ece0`, with the
 verifier vendored verbatim from `ethereum/lean-xmss` `main` at `627950c6`, and
 the validator interface matching `ethereum/EIPs` `master` at `f34250ba`
 (`#12927`):
@@ -52,23 +52,23 @@ queues, `leanxmss_initcode.hex` for the verifier) lives in
 deployed through the EIP-7997 factory
 `0x4e59b44847b379578588920cA78FbF26c0B4956C`:
 
-- Verifier: placeholder salt `42` (`0x...002a`) ->
-  `0x9464A3560c62D1bc311ac0c5B83b9819a34d6eA1` (hardcoded in sys-asm
-  `src/common/pq_pop.eas`, trie nibble `c`).
-- Validator registrations: provisional salt `0x...00b27f` ->
-  `0x000026957c14f276f531c2F768AF61e16291cbBf` (smallest salt whose deployed
-  address starts with `0x0000` and whose 20-byte address hash does not start
-  with nibble `5`, `7`, or `8`; trie nibble `d`).
-- Builder registrations: provisional salt `0x...002de8` ->
-  `0x0000c398098cFDFcBF35C5C83dcaD852d3cF23D3` (same rule; trie nibble `6`).
+- Verifier: salt `5845599` (`0x...0059325f`) ->
+  `0x0435CdB9d078c10dD7bf49838f916C1A260c8483` (ends in `0c8483`, hardcoded in
+  sys-asm `src/common/pq_pop.eas`, trie nibble `3`).
+- Validator registrations: salt `20016546` (`0x...01316da2`) ->
+  `0x8874C93c00294137fc7f76089058d1cdf40A8483` (ends in `0a8483`, trie nibble
+  `5`).
+- Builder registrations: salt `11116990` (`0x...00a9a1be`) ->
+  `0xB02e5E352e1aBbD14eBB6968110CAc90270b8483` (ends in `0b8483`, trie nibble
+  `8`).
 
-All three addresses are provisional. Changing the verifier salt or init code
-changes its address, which changes both queue runtimes, their init code, and
-their `CREATE2` addresses. This branch targets `ethereum/sys-asm` `main`
-(`652e35fb`, `#62`), `ethereum/EIPs` `master` (`f34250ba`, `#12927`), and
-`ethereum/lean-xmss` `main` (`627950c6`); re-sync the addresses,
-`ref_spec_8483`, and `ethpandaops/ethereum-genesis-generator#359` once final
-addresses and the EIP bytecode update converge.
+Changing the verifier salt or init code changes its address, which changes
+both queue runtimes, their init code, and their `CREATE2` addresses. This
+branch targets `ethereum/sys-asm` `main` (`38c6ece0`), `ethereum/EIPs`
+`master` (`f34250ba`, `#12927`), and `ethereum/lean-xmss` `main`
+(`627950c6`); re-sync `ref_spec_8483` and
+`ethpandaops/ethereum-genesis-generator` once the EIP bytecode and address
+update lands.
 
 ## Proofs of possession
 
