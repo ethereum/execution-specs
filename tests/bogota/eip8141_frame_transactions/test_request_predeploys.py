@@ -2,13 +2,13 @@
 Request predeploy tests for
 [EIP-8141: Frame Transaction](https://eips.ethereum.org/EIPS/eip-8141).
 
-The EIP-7002 withdrawal and EIP-7251 consolidation request contracts
-queue each request in their storage, recording the account that called
-them as its source, and the system call at the end of the block reads
-the queue into the block's requests. A frame transaction reaches them
-through its frames, so a request is in the block exactly when its
-frame's state changes survive. Every request here pays the minimum fee,
-since no excess is stored.
+The EIP-7002 withdrawal, EIP-7251 consolidation and EIP-8282 builder
+exit request contracts queue each request in their storage, recording
+the account that called them as its source, and the system call at the
+end of the block reads the queue into the block's requests. A frame
+transaction reaches them through its frames, so a request is in the
+block exactly when its frame's state changes survive. Every request
+here pays the minimum fee, since no excess is stored.
 
 The frame's mode decides who calls the contract (§Behavior): "If mode
 is `SENDER`: ... Set `caller` to `tx.sender`. If mode is `DEFAULT`,
@@ -26,7 +26,6 @@ from execution_testing import (
     Block,
     BlockchainTestFiller,
     Bytecode,
-    ConsolidationRequest,
     FeeSystemContractRequest,
     Fork,
     Frame,
@@ -37,7 +36,6 @@ from execution_testing import (
     StateTestFiller,
     Transaction,
     TransactionException,
-    WithdrawalRequest,
     relay_contract_code,
 )
 
@@ -49,7 +47,7 @@ REFERENCE_SPEC_VERSION = ref_spec_8141.version
 pytestmark = [
     pytest.mark.valid_from("Bogota"),
     pytest.mark.with_all_system_contract_request_types(
-        selector=lambda cls: cls in (WithdrawalRequest, ConsolidationRequest)
+        selector=lambda cls: "source_address" in cls.model_fields
     ),
     # The tests expect the predeploys' queues to start empty, which
     # earlier transactions on a live network have already changed.
@@ -268,7 +266,7 @@ def test_request_frame_state_gas_boundary(
                 target=request_class.system_contract_address,
                 value=request.value,
                 data=request.calldata,
-                pin_gas=False,
+                pin_gas=shortfall > 0,
                 state_gas_limit=state_gas - shortfall,
                 state_gas_used=0 if shortfall else state_gas,
                 outcome=FrameOutcome.HALT
