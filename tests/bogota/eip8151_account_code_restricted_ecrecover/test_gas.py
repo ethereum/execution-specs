@@ -308,9 +308,11 @@ def test_input_length_gas_boundary(
         storage=storage.canary(),
     )
 
-    # Cutting the signature short leaves at least one of its words zero.
-    data = bytes(signed_input(signer))[: min(input_size, INPUT_SIZE)]
-    tx = Transaction(to=caller, data=data, sender=pre.fund_eoa())
+    # The caller's memory holds the whole signature, so only the input
+    # size of the call cuts it short.
+    tx = Transaction(
+        to=caller, data=signed_input(signer), sender=pre.fund_eoa()
+    )
 
     state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
 
