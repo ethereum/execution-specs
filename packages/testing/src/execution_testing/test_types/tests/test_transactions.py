@@ -10,8 +10,13 @@ from ethereum.forks.bogota.transactions import (
     get_transaction_hash,
 )
 from ethereum.forks.bogota.transactions.frame_transaction import (
+    FrameMode as SpecFrameMode,
+)
+from ethereum.forks.bogota.transactions.frame_transaction import (
     FrameTransaction,
     compute_frame_signature_hash,
+    compute_frame_signature_hash_40,
+    resolve_claim,
 )
 from pydantic import ValidationError
 from spec256k1 import PublicKey
@@ -24,6 +29,7 @@ from execution_testing.base_types import (
     Bytes,
     Hash,
     Signer,
+    encode_claim,
 )
 from execution_testing.forks import (
     ALL_FORKS,
@@ -844,8 +850,9 @@ def test_proof_frame_defaults_to_signer_verifier(signer: Any) -> None:
     frame = Frame.proof(signer)
     assert frame.mode == FrameMode.PROOF
     assert frame.target == signer.proof_verifier
-    assert frame.data[:32] == bytes(signer).rjust(32, b"\x00")
-    assert frame.data[32:64] == bytes(32)
+    assert frame.proof_claim == encode_claim(
+        bytes(signer).rjust(32, b"\x00"), bytes(32)
+    )
     assert len(frame.proof_bytes) == signer.signature_length
     assert int(frame.state_gas_limit) == 0
     assert int(frame.gas_limit) == (
@@ -879,7 +886,7 @@ def test_proof_frame_explicit_msg_signed_at_once(signer: Any) -> None:
     msg = Hash(b"\x5a" * 32)
     frame = Frame.proof(signer, msg=msg)
     assert frame.signed_by is None
-    assert frame.data[32:64] == msg
+    assert frame.proof_claim[-32:] == msg
     assert frame.proof_bytes == signer.sign_message(msg)
 
 
@@ -1342,14 +1349,42 @@ which read the same file.
 )
 def test_frame_tx_hash_eip_vectors(vector: Dict[str, Any]) -> None:
     """
-    The spec gives each of the EIP's example transactions the canonical
-    signature hash and the identifying hash that the EIP lists for it.
+    The spec gives each of the EIP's example transactions both signature
+    hashes, the identifying hash, and the resolved claims that the EIP
+    lists for it.
     """
     encoded = bytes(Bytes(vector["rawTransaction"]))
     tx = decode_transaction(encoded)
     assert isinstance(tx, FrameTransaction)
     assert compute_frame_signature_hash(tx) == Hash(vector["sigHash"])
+    signature_hash_40 = compute_frame_signature_hash_40(tx)
+    assert signature_hash_40 == Bytes(vector["wideSigHash"])
     assert get_transaction_hash(encoded) == Hash(vector["txHash"])
+    if "resolvedClaims" in vector:
+        resolved_claims = [
+            resolve_claim(frame.data, signature_hash_40)
+            for frame in tx.frames
+            if frame.mode == SpecFrameMode.PROOF
+        ]
+        assert resolved_claims == [
+            Bytes(claim) for claim in vector["resolvedClaims"]
+        ]
+
+
+def test_frame_signature_hash_40_matches_spec() -> None:
+    """
+    The framework's 40-byte signature hash is the spec's for the same
+    transaction, and its first 32 bytes are the canonical signature hash.
+    """
+    sender = EOA(key=SIGNING_KEY)
+    tx = Transaction(
+        sender=sender,
+        frames=[Frame.proof(sender), Frame.verify(), Frame.default()],
+    ).resolve_frames(Bogota)
+    spec_tx = decode_transaction(bytes(tx.rlp()))
+    assert isinstance(spec_tx, FrameTransaction)
+    assert tx.signature_hash_40 == compute_frame_signature_hash_40(spec_tx)
+    assert tx.signature_hash_40[:32] == tx.rlp_signing_bytes().keccak256()
 
 
 @pytest.mark.parametrize(

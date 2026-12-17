@@ -34,7 +34,6 @@ from spec256k1 import PrivateKey, PublicKey
 
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    PROOF_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     AccessList,
     Address,
@@ -48,6 +47,8 @@ from execution_testing.base_types import (
     Signer,
     TestAddress,
     TestPrivateKey,
+    claim_length,
+    encode_claim,
     encoded_prefixed_size,
     encoded_size,
 )
@@ -498,18 +499,25 @@ class Frame(FrameGeneric[HexNumber]):
         *,
         key: Optional[BytesConvertible] = None,
         msg: Optional[BytesConvertible] = None,
+        msg_length: int = 32,
         proof: Optional[BytesConvertible] = None,
         **overrides: Any,
     ) -> Self:
         """
-        Return a `PROOF` frame proving the claim `(target, key, msg)`.
+        Return a `PROOF` frame proving the claim of `key` and `msg` under
+        the verifier at `target`.
+
+        The frame's data is the claim `k || m || key || msg` followed by
+        the proof. A `key` shorter than 32 bytes, such as an address, is
+        left-padded to 32 bytes; a longer one is used as it is.
 
         With a `signer`, the verifier defaults to the signer's protocol
         verifier, the `key` to the signer's identifying bytes, and the
         proof to the signer's signature of `msg`; a signer that no
         protocol verifier checks needs its verifier given as `target`.
-        A `msg` left unset stands for the canonical signature hash, which
-        the signer signs when the transaction is signed; until then the
+        A `msg` left unset is `msg_length` zero bytes. At 32 or 40 bytes
+        it stands for the signature hash of that length. The signer signs
+        the 32-byte hash when the transaction is signed; until then the
         proof is a placeholder of the signature's length, which prices
         the same.
         An explicit `msg`, which must not be zero, is signed right away.
@@ -528,8 +536,10 @@ class Frame(FrameGeneric[HexNumber]):
             if key is None:
                 key = bytes(signer)
         assert key is not None, "a proof frame needs a key or a signer"
-        claim_key = Hash(key, left_padding=True)
-        claim_msg = Hash(bytes(32) if msg is None else msg)
+        claim_key = Bytes(key)
+        if len(claim_key) < 32:
+            claim_key = Bytes(Hash(claim_key, left_padding=True))
+        claim_msg = Bytes(bytes(msg_length) if msg is None else msg)
 
         sign_later = False
         if proof is None:
@@ -537,14 +547,18 @@ class Frame(FrameGeneric[HexNumber]):
                 "a proof frame needs a proof or a signer"
             )
             if msg is None:
+                assert msg_length == 32, (
+                    "a signer signs only the 32-byte signature hash: pass "
+                    "the proof of a 40-byte hash explicitly"
+                )
                 proof = bytes(signer.signature_length)
                 sign_later = True
             else:
-                assert claim_msg != bytes(32), (
-                    "a zero msg stands for the canonical signature hash: "
-                    "leave msg unset, or pass the proof explicitly"
+                assert claim_msg != bytes(len(claim_msg)), (
+                    "a zero msg stands for a signature hash: leave msg "
+                    "unset, or pass the proof explicitly"
                 )
-                proof = signer.sign_message(claim_msg)
+                proof = signer.sign_message(Hash(claim_msg))
 
         overrides["flags"] = FrameFlag(int(overrides.get("flags", 0)))
         overrides.setdefault("state_gas_limit", 0)
@@ -558,7 +572,9 @@ class Frame(FrameGeneric[HexNumber]):
                 PROTOCOL_VERIFIER_ENTRY_GAS
                 + PROTOCOL_VERIFIER_GAS[Address(target)]
             )
-        overrides["data"] = Bytes(claim_key + claim_msg + Bytes(proof))
+        overrides["data"] = Bytes(
+            encode_claim(claim_key, claim_msg) + Bytes(proof)
+        )
         if sign_later:
             overrides["signed_by"] = signer
         return cls(**overrides)
@@ -598,13 +614,15 @@ class Frame(FrameGeneric[HexNumber]):
 
     @property
     def proof_claim(self) -> Bytes:
-        """Return a proof frame's claim, `key || msg`."""
-        return Bytes(self.data[:PROOF_CLAIM_LENGTH])
+        """
+        Return a proof frame's claim, `k || m || key || msg`, as encoded.
+        """
+        return Bytes(self.data[: claim_length(self.data)])
 
     @property
     def proof_bytes(self) -> Bytes:
         """Return a proof frame's proof, the rest of its data."""
-        return Bytes(self.data[PROOF_CLAIM_LENGTH:])
+        return Bytes(self.data[claim_length(self.data) :])
 
     def signing_form(self) -> "Frame | List[Any]":
         """
@@ -1933,6 +1951,19 @@ class Transaction(
         if self.metadata is None:
             return None
         return self.metadata.to_json()
+
+    @property
+    def signature_hash_40(self) -> Bytes:
+        """
+        Return the 40-byte signature hash of a frame transaction, whose
+        first 32 bytes are its canonical signature hash and whose last 32
+        bytes `TXPARAM(0x10)` returns.
+        """
+        # Imported lazily, as `Bytes.keccak256` does.
+        from ethereum.crypto.hash import keccak40
+
+        assert self.frames is not None, "not a frame transaction"
+        return Bytes(keccak40(bytes(self.rlp_signing_bytes())))
 
     @cached_property
     def hash(self) -> Hash:

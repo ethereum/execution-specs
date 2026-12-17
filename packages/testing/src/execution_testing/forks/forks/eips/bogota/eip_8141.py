@@ -14,10 +14,12 @@ from ethereum_types.numeric import Uint
 
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    PROOF_CLAIM_LENGTH,
+    MAX_CLAIM_LENGTH,
+    MIN_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     Address,
     Bytes,
+    claim_length,
     encoded_size,
 )
 from execution_testing.base_types.conversions import BytesConvertible
@@ -116,17 +118,30 @@ class EIP8141(BaseFork):
         `FRAMEDATACOPY` follows the `CALLDATACOPY`
         shape: the opcode instance must carry copy-size and memory-size
         metadata. `APPROVE` follows the `REVERT` shape: only its
-        return-data region's memory expansion is charged.
+        return-data region's memory expansion is charged. `HASCLAIM`
+        copies its claim slice the same way when its `data_size` is the
+        length of a claim, and otherwise charges only its base cost.
         """
         gas_costs = cls.gas_costs()
         memory_expansion_calculator = cls.memory_expansion_gas_calculator()
         base_map = super(EIP8141, cls).opcode_gas_map()
+        claim_copy_gas = cls._with_memory_expansion(
+            cls._with_data_copy(gas_costs.VERY_LOW, gas_costs),
+            memory_expansion_calculator,
+        )
+
+        def hasclaim_gas(opcode: OpcodeBase) -> int:
+            length = opcode.metadata["data_size"]
+            if MIN_CLAIM_LENGTH <= length <= MAX_CLAIM_LENGTH:
+                return claim_copy_gas(opcode)
+            return gas_costs.VERY_LOW
+
         return {
             **base_map,
             Opcodes.TXPARAM: gas_costs.BASE,
             Opcodes.FRAMEDATALOAD: gas_costs.VERY_LOW,
             Opcodes.FRAMEPARAM: gas_costs.BASE,
-            Opcodes.HASCLAIM: gas_costs.VERY_LOW,
+            Opcodes.HASCLAIM: hasclaim_gas,
             Opcodes.FRAMEDATACOPY: cls._with_memory_expansion(
                 cls._with_data_copy(gas_costs.VERY_LOW, gas_costs),
                 memory_expansion_calculator,
@@ -152,10 +167,9 @@ class EIP8141(BaseFork):
         for frame in frames:
             data = Bytes(frame.data)
             if int(frame.mode) == PROOF_FRAME_MODE:
-                proof_length = len(data) - PROOF_CLAIM_LENGTH
-                data = Bytes(
-                    data[:PROOF_CLAIM_LENGTH] + b"\xff" * proof_length
-                )
+                end = claim_length(data)
+                proof_length = len(data) - end
+                data = Bytes(data[:end] + b"\xff" * proof_length)
             charged_bytes.append(data)
         return charged_bytes
 

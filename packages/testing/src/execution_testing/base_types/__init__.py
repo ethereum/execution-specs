@@ -53,9 +53,14 @@ from .serialization import (
 )
 from .signer_types import (
     LEANSPHINCS_VERIFIER,
-    PROOF_CLAIM_LENGTH,
+    MAX_CLAIM_FIELD_LENGTH,
+    MAX_CLAIM_LENGTH,
+    MIN_CLAIM_FIELD_LENGTH,
+    MIN_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     Signer,
+    claim_length,
+    encode_claim,
 )
 from .typing_utils import unwrap_annotation
 
@@ -80,7 +85,10 @@ __all__ = (
     "EthereumTestRootModel",
     "FixedSizeBytes",
     "LEANSPHINCS_VERIFIER",
-    "PROOF_CLAIM_LENGTH",
+    "MAX_CLAIM_FIELD_LENGTH",
+    "MAX_CLAIM_LENGTH",
+    "MIN_CLAIM_FIELD_LENGTH",
+    "MIN_CLAIM_LENGTH",
     "SECP256K1_VERIFIER",
     "ForkBlobSchedule",
     "ForkHash",
@@ -95,6 +103,8 @@ __all__ = (
     "RLPSerializable",
     "SignableRLPSerializable",
     "Signer",
+    "claim_length",
+    "encode_claim",
     "encoded_prefixed_size",
     "encoded_size",
     "StateCommitment",
