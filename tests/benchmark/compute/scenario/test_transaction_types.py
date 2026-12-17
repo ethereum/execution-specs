@@ -104,6 +104,8 @@ def ether_transfer_case(
 
     elif case_id == "diff_acc_to_self":
         """Multiple senders, each sending to itself."""
+        if balance or receiver_account_type.delegated:
+            pytest.skip("a self-transfer has no receiver account type")
         senders = get_distinct_sender_list(pre)
         receivers = senders
 
@@ -137,7 +139,7 @@ def ether_transfer_case(
     "case_id",
     [
         "a_to_a",
-        "diff_acc_to_self",
+        pytest.param("diff_acc_to_self", marks=pytest.mark.repricing),
         "a_to_b",
         "diff_acc_to_b",
         "a_to_diff_acc",
