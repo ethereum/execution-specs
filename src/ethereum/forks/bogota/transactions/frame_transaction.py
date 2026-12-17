@@ -22,7 +22,7 @@ from ethereum_types.enum import UintEnum, UintFlag
 from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U64, U256, Uint, ulen
 
-from ethereum.crypto.hash import Hash32, keccak256
+from ethereum.crypto.hash import Hash32, Hash40, keccak40, keccak256
 from ethereum.exceptions import NonceOverflowError
 from ethereum.state import Address
 from ethereum.utils.byte import left_pad_zero_bytes
@@ -78,12 +78,28 @@ Exact length, in bytes, of an expiry verifier frame's data: an unsigned
 big-endian expiry timestamp.
 """
 
-PROOF_CLAIM_LENGTH: Final[int] = 64
+MIN_CLAIM_FIELD_LENGTH: Final[int] = 32
 """
-Length, in bytes, of the claim leading a [`PROOF`][p] frame's data: the
-32-byte `key` followed by the 32-byte `msg`.
+Minimum length, in bytes, of the `key` and of the `msg` of a claim (see
+[`claim_length`][cl]).
 
-[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+[cl]: ref:ethereum.forks.bogota.transactions.frame_transaction.claim_length
+"""  # noqa: E501
+
+MAX_CLAIM_FIELD_LENGTH: Final[int] = 64
+"""
+Maximum length, in bytes, of the `key` and of the `msg` of a claim (see
+[`claim_length`][cl]).
+
+[cl]: ref:ethereum.forks.bogota.transactions.frame_transaction.claim_length
+"""  # noqa: E501
+
+CLAIM_LENGTHS_SIZE: Final[int] = 2
+"""
+Number of bytes leading a claim that encode the lengths of its `key` and
+its `msg`, one byte each (see [`claim_length`][cl]).
+
+[cl]: ref:ethereum.forks.bogota.transactions.frame_transaction.claim_length
 """  # noqa: E501
 
 
@@ -125,7 +141,8 @@ class FrameMode(UintEnum, boundary=STRICT):
     """
     Prove a claim with the verifier at the frame's target.
 
-    The frame's data holds the claim, `key || msg`, followed by the proof.
+    The frame's data holds the claim, `k || m || key || msg`, followed by
+    the proof.
     A protocol verifier is evaluated natively and a contract verifier is
     called in the pure context; the transaction is invalid unless the
     claim holds. Proof frames lead the frame list.
@@ -380,41 +397,92 @@ def resolve_frame_target(tx: FrameTransaction, frame: Frame) -> Address:
     return frame.to
 
 
-def resolve_claim(
-    frame: Frame, signature_hash: Hash32
-) -> Tuple[Bytes32, Bytes32, Bytes]:
+def claim_length(data: Bytes) -> int:
     """
-    Split a [`PROOF`][p] frame's data into its `key`, `msg` and proof,
-    substituting the canonical signature hash for a zero `msg`.
+    Return the length of the claim leading a [`PROOF`][p] frame's `data`,
+    which holds the claim followed by the proof.
+
+    A claim is `k || m || key || msg`: one byte `k` giving the length of
+    `key`, one byte `m` giving the length of `msg`, then the two fields.
+    Both lengths lie between [`MIN_CLAIM_FIELD_LENGTH`][min] and
+    [`MAX_CLAIM_FIELD_LENGTH`][max], and the two length bytes keep
+    different splits of the same bytes apart. The key cannot be all zero
+    bytes. A frame whose data holds no such claim is invalid.
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [min]: ref:ethereum.forks.bogota.transactions.frame_transaction.MIN_CLAIM_FIELD_LENGTH
+    [max]: ref:ethereum.forks.bogota.transactions.frame_transaction.MAX_CLAIM_FIELD_LENGTH
     """  # noqa: E501
-    key = Bytes32(frame.data[0:32])
-    msg = Bytes32(frame.data[32:PROOF_CLAIM_LENGTH])
-    proof = frame.data[PROOF_CLAIM_LENGTH:]
-    if msg == Bytes32(b"\x00" * 32):
-        msg = signature_hash
-    return key, msg, proof
+    if len(data) < CLAIM_LENGTHS_SIZE:
+        raise InvalidFrameError("proof frame data must hold a claim")
+    key_length = data[0]
+    msg_length = data[1]
+    for field_length in (key_length, msg_length):
+        if not (
+            MIN_CLAIM_FIELD_LENGTH <= field_length <= MAX_CLAIM_FIELD_LENGTH
+        ):
+            raise InvalidFrameError("claim field length out of range")
+    key_end = CLAIM_LENGTHS_SIZE + key_length
+    end = key_end + msg_length
+    if len(data) < end:
+        raise InvalidFrameError("proof frame data must hold a claim")
+    if data[CLAIM_LENGTHS_SIZE:key_end] == bytes(key_length):
+        raise InvalidFrameError("proof frame key cannot be zero")
+    return end
+
+
+def encode_claim(key: Bytes, msg: Bytes) -> Bytes:
+    """
+    Encode the claim of `key` and `msg`, each preceded in turn by its
+    length (see [`claim_length`][cl]).
+
+    [cl]: ref:ethereum.forks.bogota.transactions.frame_transaction.claim_length
+    """  # noqa: E501
+    return Bytes(bytes([len(key), len(msg)])) + key + msg
+
+
+def resolve_claim(data: Bytes, signature_hash_40: Hash40) -> Bytes:
+    """
+    Return the claim leading a [`PROOF`][p] frame's `data`, with the
+    signature hash in place of a zero `msg` of a signature hash's length.
+
+    A `msg` of exactly 32 or 40 zero bytes stands for the signature hash
+    of the same length: that many leading bytes of the 40-byte hash (see
+    [`compute_frame_signature_hash_40`][sh]). Every other `msg` is
+    literal, including an all-zero `msg` of another length. Both length
+    bytes stay in the claim, which is what the verifier receives and what
+    `HASCLAIM` compares.
+
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [sh]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_signature_hash_40
+    """  # noqa: E501
+    end = claim_length(data)
+    msg_start = CLAIM_LENGTHS_SIZE + data[0]
+    msg_length = data[1]
+    is_signature_hash_length = msg_length in (Hash32.LENGTH, Hash40.LENGTH)
+    if is_signature_hash_length and data[msg_start:end] == bytes(msg_length):
+        return data[:msg_start] + signature_hash_40[:msg_length]
+    return data[:end]
 
 
 def proves_claim(
     tx: FrameTransaction,
-    signature_hash: Hash32,
+    signature_hash_40: Hash40,
     verifier: Bytes32,
-    key: Bytes32,
-    msg: Bytes32,
+    claim: Bytes,
 ) -> bool:
     """
-    Check whether some [`PROOF`][p] frame of the transaction proves the
-    claim `(verifier, key, msg)`.
+    Check whether some [`PROOF`][p] frame of the transaction proves
+    `claim` under `verifier`.
 
-    The three are compared as whole words with a proof frame's resolved
-    target, left-padded, and with the `key` and `msg` that
-    [`resolve_claim`][rc] returns for it. `msg` is thus the message the
-    verifier checked: a claim over the canonical signature hash is matched
-    by that hash, and a zero `msg` only by a claim over the digest zero.
-    The result depends on the set of claims the proof frames prove, not on
-    their order, on how many prove the same claim, or on their proofs.
+    `verifier` is compared as a whole word with a proof frame's resolved
+    target, left-padded, and `claim` byte for byte with the claim that
+    [`resolve_claim`][rc] returns for it, both length bytes included.
+    The message in `claim` is thus the message the verifier checked: a
+    claim over a signature hash is matched by that hash, and a zero
+    message only by a claim over a literal zero. The result depends on the
+    set of claims the proof frames prove, not on their order, on how many
+    prove the same claim, or on their proofs.
 
     A transaction is valid only if every claim holds, and the proof frames
     run before any other frame, so code testing for a claim can treat it
@@ -429,32 +497,41 @@ def proves_claim(
         frame_verifier = left_pad_zero_bytes(
             resolve_frame_target(tx, frame), 32
         )
-        frame_key, frame_msg, _ = resolve_claim(frame, signature_hash)
-        if (verifier, key, msg) == (frame_verifier, frame_key, frame_msg):
+        if verifier != frame_verifier:
+            continue
+        if claim == resolve_claim(frame.data, signature_hash_40):
             return True
     return False
 
 
-def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
+def compute_frame_signature_hash_40(tx: FrameTransaction) -> Hash40:
     """
-    Compute the canonical signature hash of a frame transaction.
+    Compute the 40-byte signature hash of a frame transaction, whose first
+    32 bytes are its canonical signature hash.
 
     The proof of every [`PROOF`][p] frame is elided: the frame's `data`
-    is replaced by the list of its 64-byte claim and its proof's length,
-    an unsigned integer. A proof over the canonical hash cannot commit to
-    its own bytes, but committing to their length fixes what the payer is
-    charged for them. The proof bytes themselves are left unsigned, so
-    code relies on the claims a transaction proves, never on which proof
-    it carries.
+    is replaced by the list of its claim, as encoded and before any
+    message is resolved, and its proof's length, an unsigned integer. A
+    proof over the signature hash cannot commit to its own bytes, but
+    committing to their length fixes what the payer is charged for them.
+    The proof bytes themselves are left unsigned, so code relies on the
+    claims a transaction proves, never on which proof it carries.
+
+    The preimage is hashed with [`keccak40`], which reads eight more bytes
+    from the same sponge state as [`keccak256`]. Padding or rehashing a
+    32-byte digest would keep every collision in it.
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [`keccak40`]: ref:ethereum.crypto.hash.keccak40
+    [`keccak256`]: ref:ethereum.crypto.hash.keccak256
     """  # noqa: E501
     frames = []
     for frame in tx.frames:
         data: Extended = frame.data
         if frame.mode == FrameMode.PROOF:
-            claim = frame.data[0:PROOF_CLAIM_LENGTH]
-            proof = frame.data[PROOF_CLAIM_LENGTH:]
+            end = claim_length(frame.data)
+            claim = frame.data[:end]
+            proof = frame.data[end:]
             data = (claim, ulen(proof))
         frames.append(
             (
@@ -476,7 +553,19 @@ def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
         tx.fees,
         tx.blob_versioned_hashes,
     )
-    return keccak256(b"\x06" + rlp.encode(elided_tx))
+    return keccak40(b"\x06" + rlp.encode(elided_tx))
+
+
+def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
+    """
+    Compute the canonical signature hash of a frame transaction: the first
+    32 bytes of its [40-byte signature hash][sh], which equal the
+    [`keccak256`] digest of the same preimage.
+
+    [sh]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_signature_hash_40
+    [`keccak256`]: ref:ethereum.crypto.hash.keccak256
+    """  # noqa: E501
+    return Hash32(compute_frame_signature_hash_40(tx)[: Hash32.LENGTH])
 
 
 def compute_frame_transaction_hash(tx: FrameTransaction) -> Hash32:
@@ -492,14 +581,14 @@ def compute_frame_transaction_hash(tx: FrameTransaction) -> Hash32:
 
     This hash identifies the transaction outside of consensus. The
     transactions trie stores the transaction's typed encoding, and
-    `TXPARAM` returns the canonical signature hash.
+    `TXPARAM` returns the signature hash.
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
     """  # noqa: E501
     proof_digests = b""
     for frame in tx.frames:
         if frame.mode == FrameMode.PROOF:
-            proof_digests += keccak256(frame.data[PROOF_CLAIM_LENGTH:])
+            proof_digests += keccak256(frame.data[claim_length(frame.data) :])
     witness_hash = keccak256(proof_digests)
 
     return keccak256(
@@ -513,7 +602,7 @@ class FrameTransactionValidation:
     """
     Everything the static validation of a frame transaction
     establishes: its intrinsic gas cost, its two gas anchors, and its
-    canonical signature hash.
+    signature hash.
     """
 
     intrinsic: "IntrinsicGasCost"
@@ -533,9 +622,10 @@ class FrameTransactionValidation:
     calldata floor plus the frames' total state gas budget.
     """
 
-    signature_hash: Hash32
+    signature_hash_40: Hash40
     """
-    The transaction's canonical signature hash.
+    The transaction's 40-byte signature hash, whose first 32 bytes are its
+    canonical signature hash.
     """
 
 
@@ -545,10 +635,11 @@ def validate_proof_frame(tx: FrameTransaction, index: int) -> None:
 
     Proof frames lead the frame list, so every claim is verified before
     any other frame executes. A proof frame sets no flags, its state gas
-    budget is zero, and its data starts with a claim whose `key` is not
-    zero.
+    budget is zero, and its data starts with a claim (see
+    [`claim_length`][cl]).
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [cl]: ref:ethereum.forks.bogota.transactions.frame_transaction.claim_length
     """  # noqa: E501
     frame = tx.frames[index]
     if index > 0 and tx.frames[index - 1].mode != FrameMode.PROOF:
@@ -557,10 +648,7 @@ def validate_proof_frame(tx: FrameTransaction, index: int) -> None:
         raise InvalidFrameError("invalid flags for a proof frame")
     if frame.gas_limits.state != U64(0):
         raise InvalidFrameError("proof frame with state gas")
-    if len(frame.data) < PROOF_CLAIM_LENGTH:
-        raise InvalidFrameError("proof frame data must hold a claim")
-    if frame.data[0:32] == b"\x00" * 32:
-        raise InvalidFrameError("proof frame key cannot be zero")
+    claim_length(frame.data)
 
 
 def validate_frame_transaction(
@@ -704,7 +792,7 @@ def validate_frame_transaction(
         intrinsic=intrinsic,
         standard_gas_limit=standard_gas_limit,
         max_gas=max_gas,
-        signature_hash=compute_frame_signature_hash(tx),
+        signature_hash_40=compute_frame_signature_hash_40(tx),
     )
 
 
@@ -729,13 +817,12 @@ def calculate_frame_transaction_intrinsic_cost(
     The calldata floor prices every byte of every frame, as encoded in
     the transaction payload, at [`TX_FRAME_FLOOR_PER_BYTE`][fpb] on top
     of the base cost. The per-frame and value transfer costs price work,
-    not bytes, and stay out of it. A proof frame's `data` is at least
-    [`PROOF_CLAIM_LENGTH`][pcl] bytes, so its encoded length depends only
-    on the committed length of its proof.
+    not bytes, and stay out of it. A proof frame's `data` starts with its
+    claim, which the signature hash commits to, so its encoded length
+    depends only on the claim and on the committed length of its proof.
 
     [fpb]: ref:ethereum.forks.bogota.vm.gas.GasCosts.TX_FRAME_FLOOR_PER_BYTE
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-    [pcl]: ref:ethereum.forks.bogota.transactions.frame_transaction.PROOF_CLAIM_LENGTH
     """  # noqa: E501
     from ..vm.gas import GasCosts
     from . import IntrinsicGasCost, count_tokens_in_data
@@ -745,8 +832,9 @@ def calculate_frame_transaction_intrinsic_cost(
     value_transfer_gas = Uint(0)
     for frame in tx.frames:
         if frame.mode == FrameMode.PROOF:
-            proof_length = ulen(frame.data[PROOF_CLAIM_LENGTH:])
-            tokens += count_tokens_in_data(frame.data[:PROOF_CLAIM_LENGTH])
+            end = claim_length(frame.data)
+            proof_length = ulen(frame.data[end:])
+            tokens += count_tokens_in_data(frame.data[:end])
             tokens += proof_length * Uint(4)
         else:
             tokens += count_tokens_in_data(frame.data)
