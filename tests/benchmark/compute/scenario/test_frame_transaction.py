@@ -8,7 +8,7 @@ refunds, `payer_gas_used`. Senders are contracts approving from their
 own code, so no proof frame proves the sender.
 """
 
-from typing import Dict, List
+from typing import List
 
 import pytest
 from execution_testing import (
@@ -225,24 +225,19 @@ def test_value_transfer_frames(
 
 @pytest.mark.repricing
 @pytest.mark.parametrize(
-    "sender_exists",
+    "split,sender_exists",
     [
-        pytest.param(True, id="sender_existing"),
-        pytest.param(False, id="sender_nonexistent"),
-    ],
-)
-@pytest.mark.parametrize(
-    "split",
-    [
-        pytest.param(False, id="execution_and_payment"),
-        pytest.param(True, id="execution_then_payment"),
+        pytest.param(False, True, id="execution_and_payment-sender_existing"),
+        pytest.param(True, True, id="execution_then_payment-sender_existing"),
+        pytest.param(
+            True, False, id="execution_then_payment-sender_nonexistent"
+        ),
     ],
 )
 def test_approve(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     fork: Fork,
-    env: Environment,
     split: bool,
     sender_exists: bool,
 ) -> None:
@@ -252,15 +247,12 @@ def test_approve(
     execution approval and a payer's payment approval.
 
     Approving payment for an absent sender creates its account. An absent
-    sender holds nothing, so it can only pay for itself at no cost: the
-    transactions approving both scopes at once pay no fee, and the block
-    has no base fee.
+    sender holds nothing, so only a payer can approve its payment.
     """
     # No opcode makes this charge: approving payment creates the sender,
     # priced as `NEW_ACCOUNT`.
     sender_creation = 0 if sender_exists else fork.gas_costs().NEW_ACCOUNT
     payer: Address | None = None
-    fees: Dict[str, int] = {}
     # The default code approves each frame's scope once the sender's
     # signature is proven.
     if split:
@@ -283,17 +275,12 @@ def test_approve(
             ),
         ]
     else:
-        # An absent sender holds nothing, so it pays for itself only at
-        # no cost.
-        env = env.copy(base_fee_per_gas=0)
-        fees = {"max_fee": 0, "max_priority_fee_per_gas": 0}
         approvals = [
             Frame.verify(
                 flags=Spec.APPROVE_EXECUTION_AND_PAYMENT,
                 code=Bytecode(),
                 gas_limit_delta=0,
-                state_gas_limit=sender_creation,
-                state_gas_used=sender_creation,
+                state_gas_limit_delta=0,
             )
         ]
 
@@ -302,12 +289,10 @@ def test_approve(
     # adds the proof frame of the sender's signature.
     benchmark_test(
         pre=pre,
-        env=env,
         payer=payer,
         tx=lambda: Transaction(
-            sender=pre.fund_eoa(amount=1 if sender_exists else 0),
+            sender=pre.fund_eoa(amount=None if sender_exists else 0),
             frames=approvals,
-            **fees,
         ),
     )
 
