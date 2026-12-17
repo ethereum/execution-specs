@@ -24,6 +24,7 @@ from execution_testing import (
     P256Signer,
     Transaction,
 )
+from execution_testing.test_types import TransactionDefaults
 
 from tests.amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
 from tests.bogota.eip8141_frame_transactions.helpers import (
@@ -334,6 +335,8 @@ def test_gas_cost_transaction_intrinsic(
 def test_gas_cost_transaction_settlement(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
     paid_by: str,
 ) -> None:
     """
@@ -342,15 +345,27 @@ def test_gas_cost_transaction_settlement(
     """
     approve_execution = Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION)
     approve_payment = Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT)
+    # A payer is charged at most a transaction's `max_fee`, so it holds
+    # that much for each transaction it pays for. Each sponsored
+    # transaction uses at least the intrinsic gas of two frames.
+    fee_budget = TransactionDefaults.max_fee
+    sponsored_count = (
+        gas_benchmark_value
+        // fork.frame_transaction_intrinsic_cost_calculator()(
+            frames=2, return_cost_deducted_prior_execution=True
+        )
+    )
     shared_sponsor = (
-        pre.deploy_contract(code=approve_payment, balance=10**24)
+        pre.deploy_contract(
+            code=approve_payment, balance=fee_budget * sponsored_count
+        )
         if paid_by == "shared_sponsor"
         else None
     )
 
     def self_paid() -> Transaction:
         return Transaction(
-            sender=pre.deploy_contract(code=APPROVE_ALL, balance=10**24),
+            sender=pre.deploy_contract(code=APPROVE_ALL, balance=fee_budget),
             nonce=1,
             frames=[
                 Frame.verify(
@@ -365,7 +380,7 @@ def test_gas_cost_transaction_settlement(
         sponsor = (
             shared_sponsor
             if shared_sponsor is not None
-            else pre.deploy_contract(code=approve_payment, balance=10**24)
+            else pre.deploy_contract(code=approve_payment, balance=fee_budget)
         )
         return Transaction(
             sender=pre.deploy_contract(code=approve_execution),
