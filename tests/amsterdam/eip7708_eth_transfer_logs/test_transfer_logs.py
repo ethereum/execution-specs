@@ -718,6 +718,9 @@ def test_create_collision_no_log(
     state_test(env=env, pre=pre, post={}, tx=tx)
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 def test_selfdestruct_with_value_emits_log(
     state_test: StateTestFiller,
     env: Environment,
@@ -745,6 +748,9 @@ def test_selfdestruct_with_value_emits_log(
     state_test(env=env, pre=pre, post=post, tx=tx)
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 def test_selfdestruct_to_system_address(
     state_test: StateTestFiller,
     env: Environment,

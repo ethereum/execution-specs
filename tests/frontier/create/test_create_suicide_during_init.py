@@ -27,6 +27,9 @@ class Operation(Enum):
         return int(self.value)
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.ported_from(
     [
         "https://github.com/ethereum/tests/blob/v13.3/src/GeneralStateTestsFiller/stCreateTest/CREATE_ContractSuicideDuringInit_ThenStoreThenReturnFiller.json",

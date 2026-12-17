@@ -603,6 +603,9 @@ def test_deterministic_factory_redeploy_takes_balance(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.parametrize(
     "selfdestruct_to_self",
     [

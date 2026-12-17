@@ -54,6 +54,9 @@ class Beneficiary(StrEnum):
     MYSELF = "myself"
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.parametrize("beneficiary", list(Beneficiary), ids=str)
 def test_suicide(
     state_test: StateTestFiller,

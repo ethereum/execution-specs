@@ -57,6 +57,9 @@ def warm_up_opcodes_by_fork(
             yield pytest.param(opcode, id=opcode._name_.lower())
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.ported_from(
     ["state_tests/stEIP150singleCodeGasPrices/eip2929-ffFiller.yml"],
 )

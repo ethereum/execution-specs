@@ -215,6 +215,9 @@ def test_call_new_account_charge_after_precompile_touch(
     state_test(pre=pre, post=post, tx=tx)
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.valid_from("SpuriousDragon")
 @pytest.mark.parametrize(
     "precompile",

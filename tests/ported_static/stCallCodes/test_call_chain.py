@@ -699,6 +699,9 @@ def run_self_destruct_chain(
     state_test(pre=pre, post=post, tx=tx)
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.ported_from(
     [
         "state_tests/stCallCodes/callcallcall_000_SuicideEndFiller.json",
@@ -745,6 +748,9 @@ def test_three_level_call_chain_suicide_end(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.ported_from(
     [
         "state_tests/stCallDelegateCodesCallCodeHomestead/callcodecallcodecallcode_111_SuicideEndFiller.json",  # noqa: E501
@@ -770,6 +776,9 @@ def test_three_level_call_chain_suicide_end_with_value(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.ported_from(
     [
         "state_tests/stCallCodes/callcall_00_SuicideEndFiller.json",
@@ -804,6 +813,9 @@ def test_two_level_call_chain_suicide_end(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.ported_from(
     [
         "state_tests/stCallCodes/callcallcall_000_SuicideMiddleFiller.json",

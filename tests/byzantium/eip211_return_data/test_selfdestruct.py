@@ -15,6 +15,9 @@ REFERENCE_SPEC_GIT_PATH = ref_spec_211.git_path
 REFERENCE_SPEC_VERSION = ref_spec_211.version
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.valid_from("Byzantium")
 def test_selfdestruct_clears_return_data(
     state_test: StateTestFiller,

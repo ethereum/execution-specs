@@ -47,6 +47,9 @@ def recipients(fork: Fork) -> list:
     return cases
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.ported_from(
     [
         "state_tests/stNonZeroCallsTest/NonZeroValue_SUICIDEFiller.json",

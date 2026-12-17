@@ -31,6 +31,7 @@ from execution_testing import (
     Storage,
     Transaction,
     TransactionException,
+    TransactionReceipt,
 )
 
 from .helpers import APPROVE_ALL, BASE_FEE, PRIORITY_FEE
@@ -72,7 +73,8 @@ def test_selfdestruct_to_verifier(
     A `SELFDESTRUCT` makes no message call, so it does not halt: it
     pays the cold access to the verifier and the creation of its
     account, and the balance arrives. The balance does not disturb the
-    verifier's evaluation.
+    verifier's evaluation. The `SELFDESTRUCT` runs in a legacy
+    transaction, since a frame transaction does not admit it.
     """
     code = Op.SELFDESTRUCT(
         address=protocol_verifier, address_warm=False, account_new=True
@@ -82,8 +84,12 @@ def test_selfdestruct_to_verifier(
 
     destructing_tx = Transaction(
         sender=sender,
-        frames=[Frame.verify(), Frame.default(target=destructed, code=code)],
-    ).resolve_frames(fork)
+        to=destructed,
+        expected_receipt=TransactionReceipt(
+            cumulative_gas_used=fork.transaction_intrinsic_cost_calculator()()
+            + code.gas_cost(fork)
+        ),
+    )
     proving_tx = Transaction(
         sender=sender,
         nonce=1,
