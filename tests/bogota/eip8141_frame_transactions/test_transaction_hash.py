@@ -44,16 +44,22 @@ VECTOR_BLOB_HASH = Hash(
 """Blob versioned hash the vectors with two proof frames carry."""
 
 
-def vector_proof(*, key: int, msg: int, proof: bytes) -> Frame:
-    """Return a proof frame as the vectors budget it."""
+def vector_proof(*, key: bytes | int, msg: bytes | int, proof: bytes) -> Frame:
+    """
+    Return a proof frame as the vectors budget it, an integer `key` or
+    `msg` standing for its 32-byte word.
+    """
     return Frame.proof(
-        key=Hash(key),
-        msg=Hash(msg),
+        key=Hash(key) if isinstance(key, int) else Bytes(key),
+        msg=Hash(msg) if isinstance(msg, int) else Bytes(msg),
         proof=proof,
         target=VECTOR_VERIFIER,
         gas_limit=8_000,
     )
 
+
+COUNTING_KEY = bytes(range(0x01, 0x21))
+"""The 32-byte key of the vectors with a counting key."""
 
 VECTOR_PROOF_FRAMES: Dict[str, List[Frame]] = {
     "no-proofs": [],
@@ -70,6 +76,26 @@ VECTOR_PROOF_FRAMES: Dict[str, List[Frame]] = {
         vector_proof(key=1, msg=0, proof=b"\x00\x01"),
         vector_proof(key=2, msg=3, proof=b"\x00\x01"),
     ],
+    "variable-sighash": [
+        vector_proof(key=bytes(32) + b"\x01" * 8, msg=0, proof=b""),
+    ],
+    "variable-32-40": [
+        vector_proof(
+            key=COUNTING_KEY, msg=bytes(range(0x21, 0x49)), proof=b"\x00\xfe"
+        ),
+    ],
+    "variable-40-32": [
+        vector_proof(
+            key=bytes(range(0x01, 0x29)),
+            msg=bytes(range(0x29, 0x49)),
+            proof=b"\x00\xfe",
+        ),
+    ],
+    "wide-40": [vector_proof(key=COUNTING_KEY, msg=bytes(40), proof=b"")],
+    "literal-40": [
+        vector_proof(key=COUNTING_KEY, msg=bytes(39) + b"\x01", proof=b"")
+    ],
+    "literal-41": [vector_proof(key=COUNTING_KEY, msg=bytes(41), proof=b"")],
 }
 """The proof frames of each vector, which is all the vectors differ in."""
 
@@ -110,7 +136,7 @@ def test_transaction_hash_vectors(
 ) -> None:
     """
     Identify each transaction of the EIP's hash vectors by the hash the
-    vector gives for it.
+    vector gives for it, with both signature hashes the vector gives.
     """
     vector = HASH_VECTORS[name]
     tx = vector_transaction(name)
@@ -118,6 +144,7 @@ def test_transaction_hash_vectors(
     # The transaction built from the vector's fields is the vector's.
     assert tx.with_signature_and_sender().rlp() == vector.raw_transaction
     assert tx.rlp_signing_bytes().keccak256() == vector.sig_hash
+    assert tx.signature_hash_40 == vector.wide_sig_hash
     assert tx.hash == vector.tx_hash
 
     transaction_test(tx=tx)

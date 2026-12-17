@@ -140,6 +140,40 @@ def test_txparam_sender_and_sig_hash(
     )
 
 
+def test_txparam_wide_sig_hash(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Read the 40-byte signature hash through `TXPARAM`: its first 32
+    bytes are the canonical signature hash, and its last 32 bytes have a
+    selector of their own.
+    """
+    sender = pre.fund_eoa()
+    probe = pre.deploy_contract(
+        code=Op.SSTORE(SLOT_RESULT, Op.TXPARAM(Spec.TXPARAM_SIG_HASH))
+        + Op.SSTORE(SLOT_RESULT + 1, Op.TXPARAM(Spec.TXPARAM_SIG_HASH_LAST32))
+        + Op.STOP
+    )
+    tx = probe_transaction(sender, probe)
+    wide_sig_hash = tx.signature_hash_40
+    assert len(wide_sig_hash) == Spec.WIDE_SIG_HASH_LENGTH
+    assert wide_sig_hash[:32] == tx.rlp_signing_bytes().keccak256()
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            probe: Account(
+                storage={
+                    SLOT_RESULT: wide_sig_hash[:32],
+                    SLOT_RESULT + 1: wide_sig_hash[8:],
+                }
+            )
+        },
+    )
+
+
 def test_txparam_state_gas_left(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -462,6 +496,16 @@ def test_frameparam_halts(
             Op.POP(Op.TXPARAM(0x0D)),
             id="txparam_undefined_param",
         ),
+        # The selectors around the last 32 bytes of the 40-byte
+        # signature hash are undefined.
+        pytest.param(
+            Op.POP(Op.TXPARAM(Spec.TXPARAM_SIG_HASH_LAST32 - 1)),
+            id="txparam_below_sig_hash_last32",
+        ),
+        pytest.param(
+            Op.POP(Op.TXPARAM(Spec.TXPARAM_SIG_HASH_LAST32 + 1)),
+            id="txparam_above_sig_hash_last32",
+        ),
         # The per-gas and per-blob-gas fee caps and the maximum cost
         # selectors were removed with the `max_fee` budget.
         pytest.param(
@@ -478,7 +522,7 @@ def test_frameparam_halts(
             Op.POP(Op.TXPARAM(0x0C)),
             id="txparam_former_state_gas_left",
         ),
-        # `HASCLAIM` takes a verifier, a key and a message, so two
+        # `HASCLAIM` takes a verifier, an offset and a length, so two
         # operands underflow the stack.
         pytest.param(
             Op.PUSH0 + Op.PUSH0 + Op.HASCLAIM + Op.POP,
