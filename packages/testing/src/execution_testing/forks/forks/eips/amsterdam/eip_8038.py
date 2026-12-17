@@ -52,9 +52,9 @@ class EIP8038(BaseFork):
         # standalone parameter by this repricing.
         account_write = 9_000
         create_access = account_write + cold_account_access
-        # The signature recovery of an authorization (3000) is priced
-        # apart from the ecRecover precompile, so a fork that reprices
-        # the precompile leaves the authorization cost as it is.
+        # EIP-8037 prices the authority recovery as PRECOMPILE_ECRECOVER,
+        # and EIP-8151 keeps this term when it lowers the precompile's
+        # base cost.
         execution_per_auth_base_cost = (
             1_616 + 3_000 + cold_account_access + 2 * warm_access
         )
