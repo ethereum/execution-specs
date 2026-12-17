@@ -1,5 +1,6 @@
 """Transaction-related types for Ethereum tests."""
 
+import hashlib
 import numbers
 from dataclasses import dataclass
 from enum import Enum, IntEnum, IntFlag, auto, unique
@@ -1501,7 +1502,7 @@ class Transaction(
         unsigned = [f for f in self.frames if f.signed_by is not None]
         if not unsigned:
             return
-        sig_hash = self.rlp_signing_bytes().keccak256()
+        sig_hash = self.signature_hash
         for frame in unsigned:
             signer = frame.signed_by
             assert signer is not None
@@ -1955,15 +1956,24 @@ class Transaction(
     @property
     def signature_hash_40(self) -> Bytes:
         """
-        Return the 40-byte signature hash of a frame transaction, whose
-        first 32 bytes are its canonical signature hash and whose last 32
-        bytes `TXPARAM(0x10)` returns.
+        Return the 40-byte signature hash of a frame transaction, the
+        SHAKE256 output of its signing bytes, whose first 32 bytes are its
+        canonical signature hash and whose last 32 bytes `TXPARAM(0x10)`
+        returns.
         """
-        # Imported lazily, as `Bytes.keccak256` does.
-        from ethereum.crypto.hash import keccak40
-
         assert self.frames is not None, "not a frame transaction"
-        return Bytes(keccak40(bytes(self.rlp_signing_bytes())))
+        return Bytes(
+            hashlib.shake_256(bytes(self.rlp_signing_bytes())).digest(40)
+        )
+
+    @property
+    def signature_hash(self) -> Hash:
+        """
+        Return the canonical signature hash of a frame transaction, the
+        first 32 bytes of its 40-byte signature hash, which its proofs
+        sign and `TXPARAM(0x08)` returns.
+        """
+        return Hash(self.signature_hash_40[:32])
 
     @cached_property
     def hash(self) -> Hash:
@@ -1985,7 +1995,7 @@ class Transaction(
             for frame in self.frames
             if int(frame.mode) == FrameMode.PROOF
         )
-        signature_hash = self.rlp_signing_bytes().keccak256()
+        signature_hash = self.signature_hash
         witness_hash = keccak256(proof_digests)
         return Bytes(
             self.get_rlp_prefix()

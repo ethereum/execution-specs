@@ -143,7 +143,7 @@ def test_transaction_hash_vectors(
 
     # The transaction built from the vector's fields is the vector's.
     assert tx.with_signature_and_sender().rlp() == vector.raw_transaction
-    assert tx.rlp_signing_bytes().keccak256() == vector.sig_hash
+    assert tx.signature_hash == vector.sig_hash
     assert tx.signature_hash_40 == vector.wide_sig_hash
     assert tx.hash == vector.tx_hash
 
@@ -209,8 +209,8 @@ def test_transaction_hash_covers_proofs(
 
     original = build(original_frames)
     tx = build(proof_frames)
-    signature_hash = tx.rlp_signing_bytes().keccak256()
-    original_signature_hash = original.rlp_signing_bytes().keccak256()
+    signature_hash = tx.signature_hash
+    original_signature_hash = original.signature_hash
     assert (signature_hash == original_signature_hash) is same_signature_hash
     assert tx.hash != original.hash
     # The hash is not that of the transaction's encoding.

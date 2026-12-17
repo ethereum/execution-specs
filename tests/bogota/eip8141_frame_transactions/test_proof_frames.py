@@ -1861,8 +1861,8 @@ def test_sig_hash_elides_proofs(
 
     tx = build(proof_bytes).resolve_frames(fork)
     other = build(bytes(b ^ 0x5A for b in proof_bytes))
-    sig_hash = tx.rlp_signing_bytes().keccak256()
-    other_sig_hash = other.rlp_signing_bytes().keccak256()
+    sig_hash = tx.signature_hash
+    other_sig_hash = other.signature_hash
     assert sig_hash == other_sig_hash
 
     state_test(
@@ -1912,9 +1912,7 @@ def test_sig_hash_covers_proof_claims(
     state_test(
         pre=pre,
         tx=tx,
-        post={
-            recorder: Account(storage={0: tx.rlp_signing_bytes().keccak256()})
-        },
+        post={recorder: Account(storage={0: tx.signature_hash})},
     )
 
 
