@@ -5,13 +5,14 @@ transactions.
 A transaction occupies the larger of its two EIP-8037 gas dimensions,
 `block_header_gas_used`, while its payer is charged their sum after
 refunds, `payer_gas_used`. Senders are contracts approving from their
-own code, so no proof frame proves the sender.
+own code, so no proof frame proves the sender, unless a test signs.
 """
 
 from typing import List
 
 import pytest
 from execution_testing import (
+    Address,
     Alloc,
     BenchmarkTestFiller,
     Bytecode,
@@ -324,6 +325,102 @@ def test_gas_cost_transaction_intrinsic(
             ],
         ),
     )
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "paid_by", ["sender", "shared_sponsor", "new_sponsor"]
+)
+def test_gas_cost_transaction_settlement(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    paid_by: str,
+) -> None:
+    """
+    Fill a block with the cheapest frame transactions, each from a new
+    sender, paid by the sender, by one sponsor, or by a new sponsor each.
+    """
+    approve_execution = Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION)
+    approve_payment = Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT)
+    shared_sponsor = (
+        pre.deploy_contract(code=approve_payment, balance=10**24)
+        if paid_by == "shared_sponsor"
+        else None
+    )
+
+    def self_paid() -> Transaction:
+        return Transaction(
+            sender=pre.deploy_contract(code=APPROVE_ALL, balance=10**24),
+            nonce=1,
+            frames=[
+                Frame.verify(
+                    code=APPROVE_ALL,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                )
+            ],
+        )
+
+    def sponsored() -> Transaction:
+        sponsor = (
+            shared_sponsor
+            if shared_sponsor is not None
+            else pre.deploy_contract(code=approve_payment, balance=10**24)
+        )
+        return Transaction(
+            sender=pre.deploy_contract(code=approve_execution),
+            nonce=1,
+            frames=[
+                Frame.verify(
+                    flags=Spec.APPROVE_EXECUTION,
+                    code=approve_execution,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                ),
+                Frame.verify(
+                    flags=Spec.APPROVE_PAYMENT,
+                    target=sponsor,
+                    code=approve_payment,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                ),
+            ],
+        )
+
+    def sponsor_of(tx: Transaction) -> Address:
+        assert tx.frames is not None and tx.frames[-1].target is not None
+        return Address(tx.frames[-1].target)
+
+    if paid_by == "sender":
+        benchmark_test(pre=pre, tx=self_paid)
+    else:
+        benchmark_test(pre=pre, tx=sponsored, payer=sponsor_of)
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize("distinct_senders", [True, False])
+def test_gas_cost_transaction_signed(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    distinct_senders: bool,
+) -> None:
+    """
+    Fill a block with the cheapest frame transactions an EOA signs, its
+    signature checked by the secp256k1 protocol verifier.
+    """
+    shared_sender = None if distinct_senders else pre.fund_eoa()
+
+    def transaction() -> Transaction:
+        sender = shared_sender if shared_sender is not None else pre.fund_eoa()
+        return Transaction(
+            sender=sender,
+            frames=[
+                Frame.proof(sender),
+                Frame.verify(gas_limit_delta=0, state_gas_limit_delta=0),
+            ],
+        )
+
+    benchmark_test(pre=pre, tx=transaction)
 
 
 @pytest.mark.repricing
