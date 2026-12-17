@@ -230,10 +230,12 @@ class TransactionHashVector(CamelModel):
     name: str
     raw_transaction: Bytes
     sig_hash: Hash
+    wide_sig_hash: Bytes
     proof_digests: List[Hash]
     witness_hash: Hash
     tx_hash: Hash
     partial: Optional[TransactionHashVectorPartial] = None
+    resolved_claims: Optional[List[Bytes]] = None
 
 
 TRANSACTION_HASH_VECTORS_PATH = (

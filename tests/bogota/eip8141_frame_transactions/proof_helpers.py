@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from execution_testing import (
     EOA,
     Address,
+    Bytecode,
     Bytes,
     Conditional,
     Frame,
@@ -26,6 +27,115 @@ from .spec import Spec
 
 DIGEST = Hash(b"\x01" * 32)
 """Explicit `msg` signed by the proofs of explicit-digest claims."""
+
+SIG_HASH = Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
+"""Push the canonical signature hash."""
+
+SIG_HASH_LAST32 = Op.TXPARAM(Spec.TXPARAM_SIG_HASH_LAST32)
+"""Push the last 32 bytes of the 40-byte signature hash."""
+
+ClaimField = int | Bytecode | bytes
+"""
+A claim's `key` or `msg`: an integer or code is one 32-byte word, and
+bytes are the field itself, a key shorter than a word left-padded.
+"""
+
+
+def _claim_field_bytes(field: ClaimField, *, is_key: bool) -> bytes | None:
+    """Return a field given as bytes, or `None` for a 32-byte word."""
+    if not isinstance(field, bytes):
+        return None
+    if is_key and len(field) < 32:
+        return bytes(field).rjust(32, b"\x00")
+    return bytes(field)
+
+
+def write_claim(
+    key: ClaimField,
+    msg: ClaimField | None = None,
+    *,
+    msg_length: int = 32,
+) -> Tuple[Bytecode, int, int]:
+    """
+    Return code writing the claim `k || m || key || msg` to memory from
+    offset zero, the claim's length, and the memory size the code leaves.
+
+    A `msg` left unset is the signature hash of `msg_length` bytes, as
+    `TXPARAM` reads it: the 40-byte hash is the canonical one with the
+    last 32 bytes written eight bytes in. The code writes each field
+    after the one before, in whole words, so the claim is exact however
+    memory was used before. The memory sizes it declares, for the gas a
+    test budgets, assume that memory starts empty.
+    """
+    key_bytes = _claim_field_bytes(key, is_key=True)
+    key_length = 32 if key_bytes is None else len(key_bytes)
+    msg_bytes = None if msg is None else _claim_field_bytes(msg, is_key=False)
+    if msg is not None and msg_bytes is None:
+        msg_length = 32
+    elif msg_bytes is not None:
+        msg_length = len(msg_bytes)
+    key_start = Spec.CLAIM_LENGTHS_SIZE
+    msg_start = key_start + key_length
+    length = msg_start + msg_length
+
+    memory_size = 0
+    code = Bytecode()
+
+    def store(offset: int, value: int | Bytecode | bytes) -> None:
+        nonlocal code, memory_size
+        new_memory_size = max(memory_size, (offset + 32 + 31) // 32 * 32)
+        code += Op.MSTORE(
+            offset,
+            value,
+            old_memory_size=memory_size,
+            new_memory_size=new_memory_size,
+        )
+        memory_size = new_memory_size
+
+    def store_field(
+        start: int, field: ClaimField, field_bytes: bytes | None
+    ) -> None:
+        if field_bytes is None:
+            assert isinstance(field, (int, Bytecode))
+            store(start, field)
+            return
+        for at in range(0, len(field_bytes), 32):
+            store(start + at, field_bytes[at : at + 32].ljust(32, b"\x00"))
+
+    store(0, (key_length << 248) | (msg_length << 240))
+    store_field(key_start, key, key_bytes)
+    if msg is None:
+        assert msg_length in (32, Spec.WIDE_SIG_HASH_LENGTH), msg_length
+        store(msg_start, SIG_HASH)
+        if msg_length == Spec.WIDE_SIG_HASH_LENGTH:
+            store(msg_start + 8, SIG_HASH_LAST32)
+    else:
+        store_field(msg_start, msg, msg_bytes)
+    return code, length, memory_size
+
+
+def has_claim(
+    verifier: int | Bytecode | Address,
+    key: ClaimField,
+    msg: ClaimField | None = None,
+    *,
+    msg_length: int = 32,
+) -> Bytecode:
+    """
+    Return code testing for the claim of `key` and `msg` under `verifier`
+    with `HASCLAIM`, after writing it to memory with `write_claim`, which
+    gives the meaning of each operand.
+    """
+    code, length, memory_size = write_claim(key, msg, msg_length=msg_length)
+    return code + Op.HASCLAIM(
+        verifier,
+        0,
+        length,
+        data_size=length,
+        old_memory_size=memory_size,
+        new_memory_size=memory_size,
+    )
+
 
 SECP256K1N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 """Order of the secp256k1 curve."""
@@ -47,22 +157,28 @@ P256_SIGNER = P256Signer(1)
 """The NIST P-256 key `1`, signing the P-256 proofs of the tests."""
 
 P256_CONTRACT_VERIFIER_CODE = (
-    Op.CALLDATACOPY(0, 32, 160)
+    Op.CALLDATACOPY(0, 34, 160)
     + Op.POP(Op.STATICCALL(Op.GAS, Spec7951.P256VERIFY, 0, 160, 160, 32))
     + Conditional(
         condition=Op.AND(
-            Op.AND(Op.EQ(Op.CALLDATASIZE, 192), Op.EQ(Op.MLOAD(160), 1)),
-            Op.EQ(Op.AND(Op.SHA3(96, 64), 2**160 - 1), Op.CALLDATALOAD(0)),
+            Op.AND(
+                Op.AND(
+                    Op.EQ(Op.CALLDATASIZE, 194),
+                    Op.EQ(Op.SHR(240, Op.CALLDATALOAD(0)), 0x2020),
+                ),
+                Op.EQ(Op.MLOAD(160), 1),
+            ),
+            Op.EQ(Op.AND(Op.SHA3(96, 64), 2**160 - 1), Op.CALLDATALOAD(2)),
         ),
         if_true=Op.STOP,
         if_false=Op.REVERT(0, 0),
     )
 )
 """
-A contract verifier of P-256 signatures: it accepts the proof
-`r || s || qx || qy` when the `P256VERIFY` precompile confirms it over
-`msg` and the public key hashes to `key`, within the pure context. No
-protocol verifier checks P-256 signatures.
+A contract verifier of P-256 signatures: it accepts a 32-byte `key` and
+`msg` with the proof `r || s || qx || qy` when the `P256VERIFY`
+precompile confirms it over `msg` and the public key hashes to `key`,
+within the pure context. No protocol verifier checks P-256 signatures.
 """
 
 LEANSPHINCS_KEY = LeanSphincsKey(b"\x11" * 32)
@@ -70,17 +186,12 @@ LEANSPHINCS_KEY = LeanSphincsKey(b"\x11" * 32)
 
 LEANSPHINCS_PUBLIC_KEY = LEANSPHINCS_KEY.public_key
 """
-`LEANSPHINCS_KEY`'s public key, `PK.seed || PK.root`. The key of its
-claims is its hash, the bytes of `LEANSPHINCS_KEY`.
+`LEANSPHINCS_KEY`'s public key, `PK.seed || PK.root`, which is the key of
+its claims, the bytes of `LEANSPHINCS_KEY`.
 """
 
-LEANSPHINCS_SIGNATURE = Bytes(
-    LEANSPHINCS_KEY.sign_message(DIGEST)[Spec.LEANSPHINCS_PUBLIC_KEY_LENGTH :]
-)
-"""
-The signature in `LEANSPHINCS_KEY`'s valid proof of `DIGEST`, which is
-`LEANSPHINCS_PUBLIC_KEY` followed by it.
-"""
+LEANSPHINCS_SIGNATURE = Bytes(LEANSPHINCS_KEY.sign_message(DIGEST))
+"""`LEANSPHINCS_KEY`'s signature of `DIGEST`, its valid proof."""
 
 assert len(LEANSPHINCS_PUBLIC_KEY) == Spec.LEANSPHINCS_PUBLIC_KEY_LENGTH
 assert len(LEANSPHINCS_SIGNATURE) == Spec.LEANSPHINCS_SIGNATURE_LENGTH
