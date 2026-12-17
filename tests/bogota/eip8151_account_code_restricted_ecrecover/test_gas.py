@@ -920,6 +920,12 @@ def test_bal_after_oog(
         pytest.param("ecrecover", id="prior-recovery"),
     ],
 )
+@pytest.mark.filter_combinations(
+    lambda outcome, signer_code, **_: (
+        outcome != "failed" or signer_code == "balance-only"
+    ),
+    reason="invalid v returns before the signer code is read",
+)
 @signer_code_cases
 @pytest.mark.with_all_call_opcodes
 def test_gas_charged_to_caller(
