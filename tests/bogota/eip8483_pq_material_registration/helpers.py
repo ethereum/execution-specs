@@ -31,12 +31,10 @@ PQRequestClass = (
 POP_DOMAIN = bytes(keccak256(b"leanXMSS registration proof of possession v1"))
 """Domain separator hashed into the proof-of-possession message."""
 
-VERIFY_SELECTOR = bytes(
-    keccak256(b"verify(bytes20,bytes20,bytes32,bytes8,bytes)")
-)[:4]
+VERIFY_SELECTOR = bytes(keccak256(b"verify(bytes,bytes,bytes)"))[:4]
 """Solidity ABI selector for the standalone leanXMSS verifier."""
 
-VERIFIER_CALLDATA_SIZE = 2468
+VERIFIER_CALLDATA_SIZE = 2596
 """Canonical ABI-padded calldata size sent to the standalone verifier."""
 
 PQ_REQUEST_CLASSES: tuple[PQRequestClass, ...] = (
@@ -76,7 +74,7 @@ def leanxmss_verifier_factory_deployment_path() -> Path:
 
 def verifier_calldata(request: PQRequest, *, chain_id: int = 1) -> bytes:
     """
-    Return the canonical 2,468-byte ABI payload the registration predeploys
+    Return the canonical 2,596-byte ABI payload the registration predeploys
     send to the standalone leanXMSS verifier for `request`.
     """
     assert request.signature is not None, (
@@ -85,7 +83,6 @@ def verifier_calldata(request: PQRequest, *, chain_id: int = 1) -> bytes:
     raw = request.calldata
     bls_pubkey = raw[:48]
     xmss_pubkey = raw[48:88]
-    root, parameter = xmss_pubkey[:20], xmss_pubkey[20:40]
     sig = bytes(request.signature)
     assert len(sig) == 2264
     m0 = bytes(
@@ -96,15 +93,18 @@ def verifier_calldata(request: PQRequest, *, chain_id: int = 1) -> bytes:
             + xmss_pubkey
         )
     )
+    message = m0 + bytes(8)
     payload = (
         VERIFY_SELECTOR
-        + root
-        + bytes(12)
-        + parameter
-        + bytes(12)
-        + m0
-        + bytes(32)
-        + (0xA0).to_bytes(32, "big")
+        + (0x60).to_bytes(32, "big")
+        + (0xC0).to_bytes(32, "big")
+        + (0x120).to_bytes(32, "big")
+        + len(xmss_pubkey).to_bytes(32, "big")
+        + xmss_pubkey
+        + bytes(24)
+        + len(message).to_bytes(32, "big")
+        + message
+        + bytes(24)
         + len(sig).to_bytes(32, "big")
         + sig
         + bytes(8)

@@ -29,7 +29,7 @@ class ReferenceSpec:
 
 # Blob SHA of `EIPS/eip-8483.md` at `ethereum/EIPs#12927` (`93d91e25`); the
 # contract bytecodes in this devnet-1 branch come from `ethereum/sys-asm#62`
-# (`bc5fa024`) and `ethereum/lean-xmss` (`68163947`) while the EIP's bytecode
+# (`f5e68060`) and `ethereum/lean-xmss` (`627950c6`) while the EIP's bytecode
 # appendix is still pending update.
 ref_spec_8483 = ReferenceSpec(
     git_path="EIPS/eip-8483.md",

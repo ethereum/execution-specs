@@ -30,34 +30,45 @@ def test_leanxmss_verifier_direct_call(
 ) -> None:
     """
     Call the pre-allocated standalone leanXMSS verifier directly from a state
-    test: valid padded (2,468 B) and unpadded (2,460 B) calls return 32-byte
-    1; cryptographic failures (mutated signature, big-endian leaf index, wrong
-    chain ID) return 32-byte 0; malformed ABI framing (truncated calldata,
-    wrong selector, non-zero callvalue) reverts with empty return data.
+    test: valid padded (2,596 B) and unpadded (2,588 B) calls return 32-byte
+    1; cryptographic failures (mutated signature, little-endian leaf index,
+    swapped P/root public key halves, wrong chain ID) return 32-byte 0;
+    malformed ABI framing (truncated calldata, wrong selector, non-zero
+    callvalue) reverts with empty return data.
     """
     request = ValidatorPQRegistrationRequest.from_index(1)
     valid_padded = verifier_calldata(request)
-    # Exact unpadded ABI encoding (0xc4 + 2,264 = 2,460 bytes) is accepted.
+    # Exact unpadded ABI encoding (0x144 + 2,264 = 2,588 bytes) is accepted.
     valid_unpadded = valid_padded[:-8]
-    assert len(valid_unpadded) == 2460
+    assert len(valid_unpadded) == 2588
 
     # Flip the last byte of the 2,264-byte signature (before the 8 zero
-    # ABI padding bytes at the end of the 2,468-byte payload).
+    # ABI padding bytes at the end of the 2,596-byte payload).
     sig_end = len(valid_padded) - 9
     mutated_tail = (
         valid_padded[:sig_end]
         + bytes([valid_padded[sig_end] ^ 1])
         + valid_padded[sig_end + 1 :]
     )
-    # Reverse the 4-byte little-endian leaf index at ABI signature offset 0xc4
-    # (leaf 0xa5c37e19 has four distinct bytes, pinning little-endian order).
-    sig_offset = 0xC4
-    be_leaf = (
+    # Reverse the 4-byte big-endian leaf index at ABI signature offset 0x144
+    # (leaf 0xa5c37e19 has four distinct bytes, pinning big-endian order).
+    sig_offset = 0x144
+    le_leaf = (
         valid_padded[:sig_offset]
         + valid_padded[sig_offset : sig_offset + 4][::-1]
         + valid_padded[sig_offset + 4 :]
     )
-    assert be_leaf != valid_padded
+    assert le_leaf != valid_padded
+    # Swap the two 20-byte halves of pk (P || root -> root || P) at ABI
+    # offset 0x84, pinning public key byte order.
+    pk_offset = 0x84
+    swapped_pk = (
+        valid_padded[:pk_offset]
+        + valid_padded[pk_offset + 20 : pk_offset + 40]
+        + valid_padded[pk_offset : pk_offset + 20]
+        + valid_padded[pk_offset + 40 :]
+    )
+    assert swapped_pk != valid_padded
     # Same proof verified against a different chain ID must return false.
     wrong_chain = verifier_calldata(request, chain_id=31337)
     # Malformed framing cases revert with empty return data.
@@ -74,7 +85,8 @@ def test_leanxmss_verifier_direct_call(
         (valid_padded, 0, 0, 1, 32, 1),
         (valid_unpadded, 0, 0, 1, 32, 1),
         (mutated_tail, 0, 0xFF, 1, 32, 0),
-        (be_leaf, 0, 0xFF, 1, 32, 0),
+        (le_leaf, 0, 0xFF, 1, 32, 0),
+        (swapped_pk, 0, 0xFF, 1, 32, 0),
         (wrong_chain, 0, 0xFF, 1, 32, 0),
         (truncated, 0, 0xFF, 0, 0, 0xFF),
         (wrong_selector, 0, 0xFF, 0, 0, 0xFF),

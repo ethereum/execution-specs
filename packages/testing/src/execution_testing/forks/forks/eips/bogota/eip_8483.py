@@ -37,21 +37,21 @@ from ....requests import (
 # init code changes its address, which changes both queue runtimes and their
 # CREATE2 addresses too.
 LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS = (
-    0x55A0529F56631235589839885BE55F8A40F704F8
+    0x9464A3560C62D1BC311AC0C5B83B9819A34D6EA1
 )
 LEANXMSS_VERIFIER_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "leanxmss_verifier.bin"
 )
 
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x000014ED7CE674078324D6D3EE18E90B21B0352A
+    0x000026957C14F276F531C2F768AF61E16291CBBF
 )
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "validator_pq_registration_request.bin"
 )
 
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x00008B81F8FF6AC0B35B7A431DAF335D9748A88F
+    0x0000C398098CFDFCBF35C5C83DCAD852D3CF23D3
 )
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "builder_pq_registration_request.bin"
@@ -66,7 +66,7 @@ CONSOLIDATION_PREFIX = bytes(32)
 
 
 class LeanXmssPublicKey(FixedSizeBytes[40]):  # type: ignore
-    """A leanXMSS public key: 20-byte root followed by 20-byte parameter."""
+    """A leanXMSS public key: 20-byte parameter followed by 20-byte root."""
 
     pass
 
@@ -136,7 +136,7 @@ class SweepThreshold(FixedSizeBytes[2]):  # type: ignore
 
 class LeanXmssSignature(FixedSizeBytes[2264]):  # type: ignore
     """
-    A leanXMSS signature: 4-byte little-endian leaf index followed by
+    A leanXMSS signature: 4-byte big-endian leaf index followed by
     `R (20) || 80 chains (1600) || 32 siblings (640)`.
     """
 

@@ -242,7 +242,7 @@ def test_substituted_leanxmss_verifier(
 ) -> None:
     """
     Isolate each STATICCALL check against the standalone leanXMSS verifier:
-    canonical 2,468-byte ABI delegation succeeds even on a mutated proof,
+    canonical 2,596-byte ABI delegation succeeds even on a mutated proof,
     while wrong return length, revert carrying word 1, non-canonical return
     word 2, and state writes under STATICCALL all revert cleanly.
     """

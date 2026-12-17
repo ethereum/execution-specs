@@ -153,14 +153,14 @@ def test_registrations(
     accepted_value = sum(
         request.value for block in included_requests for request in block
     )
-    # Verify the first three proof vectors span leaf 0, the little-endian
+    # Verify the first three proof vectors span leaf 0, the big-endian
     # interior leaf 0xa5c37e19, and the maximum leaf (2**32 - 1), so
-    # registrations exercise any-leaf proofs and pin little-endian decoding.
+    # registrations exercise any-leaf proofs and pin big-endian decoding.
     first_leaves = []
     for i in range(3):
         sig = request_class.from_index(i).signature
         assert sig is not None
-        first_leaves.append(int.from_bytes(bytes(sig)[:4], "little"))
+        first_leaves.append(int.from_bytes(bytes(sig)[:4], "big"))
     assert first_leaves == [0, 0xA5C37E19, 2**32 - 1]
     blockchain_test(
         pre=pre,
@@ -181,10 +181,11 @@ def test_registrations(
         "xmss_key_of_another_request",
         "proof_of_another_request",
         "bit_in_bls_key",
-        "bit_in_key_root",
         "bit_in_key_parameter",
+        "bit_in_key_root",
+        "swapped_key_halves",
         "bit_in_proof_leaf",
-        "big_endian_leaf_index",
+        "little_endian_leaf_index",
         "bit_in_proof_randomizer",
         "bit_in_first_chain_value",
         "bit_in_first_sibling",
@@ -214,10 +215,10 @@ def test_invalid_request_rejected(
     accepted = request_class.from_index(0).copy(fee=fee)
     data = accepted.calldata
     other = request_class.from_index(1).calldata
-    # BLS key, then leanXMSS key (a 20-byte root and a 20-byte parameter),
+    # BLS key, then leanXMSS key (a 20-byte parameter and a 20-byte root),
     # then for validators the 40 unsigned bytes and 2-byte sweep threshold,
     # then the 2,264-byte signature.
-    key_root, key_parameter = 48, 48 + 20
+    key_parameter, key_root = 48, 48 + 20
     assert accepted.signature is not None
     proof = len(data) - len(accepted.signature)
 
@@ -232,18 +233,27 @@ def test_invalid_request_rejected(
         rejected = data[:proof] + other[proof:]
     elif case == "bit_in_bls_key":
         rejected = flip(0)
-    elif case == "bit_in_key_root":
-        rejected = flip(key_root)
     elif case == "bit_in_key_parameter":
         rejected = flip(key_parameter)
+    elif case == "bit_in_key_root":
+        rejected = flip(key_root)
+    elif case == "swapped_key_halves":
+        # Swap the 20-byte parameter and 20-byte root halves (P || root ->
+        # root || P), pinning public key byte order.
+        rejected = (
+            data[:key_parameter]
+            + data[key_root : key_root + 20]
+            + data[key_parameter:key_root]
+            + data[key_root + 20 :]
+        )
     elif case == "bit_in_proof_leaf":
-        # The 4-byte little-endian leaf index comes first in the signature;
+        # The 4-byte big-endian leaf index comes first in the signature;
         # flipping a bit changes the digest and Merkle path so verification
         # fails.
         rejected = flip(proof)
-    elif case == "big_endian_leaf_index":
-        # Reverse the 4-byte little-endian leaf index of request 1 (leaf
-        # 0xa5c37e19 has four distinct bytes, pinning little-endian decoding).
+    elif case == "little_endian_leaf_index":
+        # Reverse the 4-byte big-endian leaf index of request 1 (leaf
+        # 0xa5c37e19 has four distinct bytes, pinning big-endian decoding).
         rejected = (
             other[:proof] + other[proof : proof + 4][::-1] + other[proof + 4 :]
         )
