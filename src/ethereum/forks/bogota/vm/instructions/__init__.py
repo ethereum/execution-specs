@@ -427,6 +427,7 @@ PURE_CONTEXT_ADMITTED_OPS = frozenset(
         *instructions_from(Ops.LOG0, Ops.LOG4),
         Ops.CREATE,
         Ops.CREATE2,
+        # Reverts in any frame transaction.
         Ops.SELFDESTRUCT,
     }
 )

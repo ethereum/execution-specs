@@ -6,9 +6,11 @@ A `VERIFY` frame runs as a `STATICCALL` (§Behavior: "Execute the frame
 as a `STATICCALL`, disallowing state manipulation. Only `APPROVE` can
 modify the state or transaction context in `VERIFY`."). Every opcode a
 `STATICCALL` forbids — `SSTORE`, `TSTORE`, `LOG0` to `LOG4`, a `CALL`
-carrying value, `CREATE`, `CREATE2` and `SELFDESTRUCT` — therefore
-halts exceptionally in a `VERIFY` frame's code, and in any call that
-code makes, since the static restriction is inherited by nested calls.
+carrying value, `CREATE` and `CREATE2` — therefore halts exceptionally
+in a `VERIFY` frame's code, and in any call that code makes, since the
+static restriction is inherited by nested calls. `SELFDESTRUCT`, which
+a `STATICCALL` forbids too, reverts in any frame transaction before
+that restriction applies, failing the frame or the call the same way.
 
 A halt at the frame's top level fails the frame, and a failed `VERIFY`
 frame makes the transaction invalid, unrolling its approvals

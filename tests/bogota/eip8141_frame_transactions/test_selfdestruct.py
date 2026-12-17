@@ -17,6 +17,7 @@ from execution_testing import (
     Address,
     Alloc,
     BlockAccessListExpectation,
+    Bytecode,
     CodeGasMeasure,
     Fork,
     Frame,
@@ -54,6 +55,9 @@ SLOT_CALL_RESULT = 0x02
 SLOT_CREATE_GAS = 0x03
 """Storage slot of the factory recording the gas its create spent."""
 
+SLOT_CALL_GAS = 0x04
+"""Storage slot of the factory recording the gas its call spent."""
+
 SLOT_EXECUTED = 0x01
 """Storage slot the last frame's target sets once it runs."""
 
@@ -74,29 +78,40 @@ def frame(mode: str, target: Address, **fields: Any) -> Frame:
 
 
 @FRAME_MODES
-@pytest.mark.parametrize("to_self", [False, True], ids=["to_other", "to_self"])
-@pytest.mark.parametrize("via_call", [False, True], ids=["frame", "call"])
+@pytest.mark.parametrize(
+    "beneficiary_source",
+    ["other", "self", "none"],
+    ids=["to_other", "to_self", "empty_stack"],
+)
+@pytest.mark.parametrize("via", ["frame", "call", "staticcall"])
 def test_selfdestruct_reverts_existing_account(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     mode: str,
-    to_self: bool,
-    via_call: bool,
+    beneficiary_source: str,
+    via: str,
 ) -> None:
     """
     Run `SELFDESTRUCT` in a contract created before the transaction, as
-    a frame's target or through a call from it.
+    a frame's target or through a call or static call from it.
 
-    It reverts before it charges gas: the contract's store right before
-    it is undone, the contract keeps its balance, the beneficiary
-    receives nothing and the call returns 0 with its unspent gas. Only
-    the reverting frame or call fails, so the last frame still runs.
+    It reverts before it reads the stack or charges gas, so an empty
+    stack, a static call and a call leaving it less than its base cost
+    all revert alike: the contract's store right before it is undone,
+    the contract keeps its balance, the beneficiary receives nothing and
+    the call returns 0 with its unspent gas and no return data. Only the
+    reverting frame or call fails, so the last frame still runs.
     """
     beneficiary = pre.fund_eoa(amount=1)
-    before_selfdestruct = Op.SSTORE(SLOT_BEFORE, 1) + (
-        Op.ADDRESS if to_self else Op.PUSH20[beneficiary]
+    # The callee of a static call skips the store, which would halt.
+    before_selfdestruct = (
+        Bytecode() if via == "staticcall" else Op.SSTORE(SLOT_BEFORE, 1)
     )
+    if beneficiary_source == "other":
+        before_selfdestruct += Op.PUSH20[beneficiary]
+    elif beneficiary_source == "self":
+        before_selfdestruct += Op.ADDRESS
     code = before_selfdestruct + Op.SELFDESTRUCT
     contract = pre.deploy_contract(
         code, balance=ENDOWMENT, storage={SLOT_STORED: 1}
@@ -111,9 +126,21 @@ def test_selfdestruct_reverts_existing_account(
         last: Account(storage={SLOT_EXECUTED: 1}),
     }
 
-    if via_call:
+    if via != "frame":
+        call_opcode = Op.STATICCALL if via == "staticcall" else Op.CALL
+        # Leaves the `SELFDESTRUCT` less gas than its base cost, and
+        # records any return data in the result.
+        call_gas = (
+            before_selfdestruct.execution_cost(fork)
+            + fork.gas_costs().OPCODE_SELFDESTRUCT_BASE
+            - 1
+        )
         caller_code = Op.SSTORE(
-            SLOT_CALL_RESULT, Op.CALL(address=contract), new_value=0
+            SLOT_CALL_RESULT,
+            call_opcode(gas=call_gas, address=contract)
+            + Op.RETURNDATASIZE
+            + Op.OR,
+            new_value=0,
         )
         caller = pre.deploy_contract(caller_code)
         post[caller] = Account(storage={SLOT_CALL_RESULT: 0})
@@ -158,6 +185,7 @@ def test_selfdestruct_reverts_existing_account(
 def test_selfdestruct_reverts_created_account(
     state_test: StateTestFiller,
     pre: Alloc,
+    fork: Fork,
     mode: str,
     create_opcode: Op,
     destruct_in: str,
@@ -168,11 +196,12 @@ def test_selfdestruct_reverts_created_account(
 
     Outside a frame transaction `SELFDESTRUCT` would delete the contract,
     since the transaction created it. Here it reverts: the contract's
-    store right before it is undone, and the contract keeps its code,
-    nonce, storage and balance.
+    store right before it is undone, a call to it gets its unspent gas
+    back, and the contract keeps its code, nonce, storage and balance.
     """
     beneficiary = pre.fund_eoa(amount=1)
-    deploy_code = Op.SSTORE(SLOT_BEFORE, 1) + Op.SELFDESTRUCT(beneficiary)
+    before_selfdestruct = Op.SSTORE(SLOT_BEFORE, 1) + Op.PUSH20[beneficiary]
+    deploy_code = before_selfdestruct + Op.SELFDESTRUCT
     initcode = Initcode(
         deploy_code=deploy_code,
         initcode_prefix=Op.SSTORE(SLOT_STORED, 1),
@@ -182,10 +211,18 @@ def test_selfdestruct_reverts_created_account(
         SLOT_CREATED,
         create_opcode(value=ENDOWMENT, offset=0, size=len(initcode)),
     )
+    # The create warms the created account, and the store recording it
+    # warms its slot.
+    call = Op.SSTORE(
+        SLOT_CALL_RESULT,
+        Op.CALL(
+            address=Op.SLOAD(SLOT_CREATED, key_warm=True),
+            address_warm=True,
+        ),
+        new_value=0,
+    )
     if in_creating_frame:
-        factory_code += Op.SSTORE(
-            SLOT_CALL_RESULT, Op.CALL(address=Op.SLOAD(SLOT_CREATED))
-        )
+        factory_code += CodeGasMeasure(code=call, sstore_key=SLOT_CALL_GAS)
     factory = pre.deploy_contract(factory_code, balance=ENDOWMENT)
     created = compute_create_address(
         address=factory,
@@ -199,6 +236,10 @@ def test_selfdestruct_reverts_created_account(
     factory_storage: Dict[int, int] = {SLOT_CREATED: int.from_bytes(created)}
     if in_creating_frame:
         factory_storage[SLOT_CALL_RESULT] = 0
+        # The revert hands the call's unspent gas back.
+        factory_storage[SLOT_CALL_GAS] = (
+            call + before_selfdestruct
+        ).execution_cost(fork)
     else:
         frames.append(frame(mode, created))
 
