@@ -146,10 +146,7 @@ def benchmark_loop_frames(
             - probe_gas
         )
         frame_gas = payload_gas - overhead
-        if frame_gas <= 0:
-            pytest.skip(
-                "the other frames alone exceed the benchmark gas value"
-            )
+        assert frame_gas > 0, "the other frames exceed the benchmark gas"
         copies = gas_benchmark_value // payload_gas
         attack_block = code_generator.attack_block
         assert isinstance(attack_block, Bytecode), "one attack block"
