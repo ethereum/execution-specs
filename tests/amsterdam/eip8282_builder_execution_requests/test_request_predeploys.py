@@ -98,24 +98,36 @@ def queued_count_changes(
     )
 
 
-def queued_tail_changes(
+def queued_storage_changes(
     request_class: Type[FeeSystemContractRequest],
     enqueued: int,
     system_call_index: int,
-) -> BalStorageSlot:
+) -> List[BalStorageSlot]:
     """
-    Return the tail slot's rise to `enqueued` and its reset by a clean
-    end-of-block system call.
+    Return the count (for dynamic-fee queues) and tail slot changes for
+    `enqueued` requests swept at `system_call_index`.
     """
-    return BalStorageSlot(
-        slot=request_class.queue_tail_slot,
-        slot_changes=[
-            BalStorageChange(block_access_index=1, post_value=enqueued),
+    changes: List[BalStorageSlot] = []
+    if issubclass(request_class, DynamicFeeSystemContractRequest):
+        changes.append(
+            queued_count_changes(request_class, enqueued, system_call_index)
+        )
+    tail_changes = [
+        BalStorageChange(block_access_index=1, post_value=enqueued)
+    ]
+    if enqueued <= request_class.max_per_block:
+        tail_changes.append(
             BalStorageChange(
                 block_access_index=system_call_index, post_value=0
-            ),
-        ],
+            )
+        )
+    changes.append(
+        BalStorageSlot(
+            slot=request_class.queue_tail_slot,
+            slot_changes=tail_changes,
+        )
     )
+    return changes
 
 
 def stored_excess(
@@ -666,9 +678,9 @@ def test_request_from_set_code_delegated_account(
                                     post_balance=request.value,
                                 )
                             ],
-                            storage_changes=[
-                                queued_tail_changes(request_class, 1, 2)
-                            ],
+                            storage_changes=queued_storage_changes(
+                                request_class, 1, 2
+                            ),
                         ),
                     }
                 ),
@@ -774,7 +786,7 @@ def test_request_from_initcode(
         balance_changes=[
             BalBalanceChange(block_access_index=1, post_balance=request.value)
         ],
-        storage_changes=[queued_tail_changes(request_class, 1, 2)],
+        storage_changes=queued_storage_changes(request_class, 1, 2),
     )
 
     blockchain_test(
@@ -832,9 +844,9 @@ def test_request_overpayment(
                                     post_balance=request.value,
                                 )
                             ],
-                            storage_changes=[
-                                queued_tail_changes(request_class, 1, 2)
-                            ],
+                            storage_changes=queued_storage_changes(
+                                request_class, 1, 2
+                            ),
                         ),
                     }
                 ),
@@ -909,24 +921,32 @@ def test_request_via_delegatecall_staticcall_callcode(
     )
 
     relay_storage = Storage()
+    relay_changes: List[BalStorageSlot] = []
     if call_type in (Op.DELEGATECALL, Op.STATICCALL):
         relay_storage[result_slot] = 1
-        relay_changes = []
     elif call_type == Op.CALLCODE:
         relay_storage[result_slot] = 2
         if issubclass(request_class, DynamicFeeSystemContractRequest):
             relay_storage[request_class.count_slot] = 1
+            relay_changes.append(
+                BalStorageSlot(
+                    slot=request_class.count_slot,
+                    slot_changes=[
+                        BalStorageChange(block_access_index=1, post_value=1)
+                    ],
+                )
+            )
         relay_storage[request_class.queue_tail_slot] = 1
         for slot in request_class.record_slots(0, 1):
             relay_storage.set_expect_any(slot)
-        relay_changes = [
+        relay_changes.append(
             BalStorageSlot(
                 slot=request_class.queue_tail_slot,
                 slot_changes=[
                     BalStorageChange(block_access_index=1, post_value=1)
                 ],
             )
-        ]
+        )
     else:
         raise ValueError(f"unhandled call type {call_type}")
     relay_changes.append(
@@ -1061,14 +1081,6 @@ def test_request_gas_boundary(
     per_block = request_class.max_per_block
     assert enqueued <= 2 * per_block, "the second block must drain the queue"
 
-    tail_changes = [
-        BalStorageChange(block_access_index=1, post_value=enqueued)
-    ]
-    if enqueued <= per_block:
-        tail_changes.append(
-            BalStorageChange(block_access_index=2, post_value=0)
-        )
-
     blockchain_test(
         pre=pre,
         blocks=[
@@ -1093,12 +1105,9 @@ def test_request_gas_boundary(
                                     post_balance=enqueued * value,
                                 )
                             ],
-                            storage_changes=[
-                                BalStorageSlot(
-                                    slot=request_class.queue_tail_slot,
-                                    slot_changes=tail_changes,
-                                )
-                            ],
+                            storage_changes=queued_storage_changes(
+                                request_class, enqueued, 2
+                            ),
                         ),
                     }
                 ),

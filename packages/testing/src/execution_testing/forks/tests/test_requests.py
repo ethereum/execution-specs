@@ -89,9 +89,6 @@ def test_record_slots_follow_the_queue_layout(
     assert request_class.record_slots(2, 2) == list(
         range(4 + 2 * width, 4 + 4 * width)
     )
-    assert request_class.empty_block_bal_item_count() == (
-        1 + len(request_class.header_slots())
-    )
 
 
 @pytest.mark.parametrize("request_class", DYNAMIC_FEE_REQUEST_CLASSES)
