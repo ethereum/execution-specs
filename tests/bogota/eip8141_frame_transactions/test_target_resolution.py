@@ -385,7 +385,10 @@ def test_delegated_to_precompile_target(
             **placed.post,
         },
         expected_block_access_list=BlockAccessListExpectation(
-            account_expectations=placed.absent_from_bal
+            account_expectations={
+                Address(precompile): BalAccountExpectation.empty(),
+                **placed.absent_from_bal,
+            }
         ),
     )
 
@@ -621,9 +624,10 @@ def test_protocol_verifier_target(
 
     The frame forfeits its whole budget. Budgeted its target's entry
     access alone, it would succeed at a codeless account that is not a
-    protocol verifier. Code at the verifier's address does not run.
+    protocol verifier. Code at the verifier's address, which would
+    succeed on any budget, does not run.
     """
-    placed = place_code_at(pre, protocol_verifier, verifier_code)
+    placed = place_code_at(pre, protocol_verifier, verifier_code, code=Op.STOP)
     sender = pre.fund_eoa()
     accepted_input = protocol_verifier_proof(
         protocol_verifier, sender, msg=DIGEST
@@ -763,6 +767,12 @@ def test_protocol_verifier_target_unrolls_batch(
 )
 @pytest.mark.with_all_delegation_designations
 @with_code_at_verifier
+@pytest.mark.filter_combinations(
+    lambda budget, verifier_code, **_: (
+        budget == "cold_delegate" or verifier_code == CodeAt.WITHOUT_CODE
+    ),
+    reason="a frame that halts at entry never reaches the verifier's code",
+)
 def test_delegated_to_protocol_verifier_target(
     state_test: StateTestFiller,
     pre: Alloc,
