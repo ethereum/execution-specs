@@ -172,8 +172,14 @@ class GasCosts:
     AUTH_TUPLE_BYTES: Final[Uint] = Uint(101)
     AUTH_SIGNATURE_RECOVERY: Final[ExecutionGas] = ExecutionGas(Uint(3000))
     """
-    Signature recovery component of an authorization's base cost. It is
-    priced apart from the `ecrecover` precompile, whose base cost is lower.
+    Signature recovery component of an authorization's base cost, the
+    term [EIP-8037] names `PRECOMPILE_ECRECOVER`. It is priced apart from
+    the [`ecrecover`][e] precompile, whose base cost,
+    [`PRECOMPILE_ECRECOVER`][p], is lower.
+
+    [EIP-8037]: https://eips.ethereum.org/EIPS/eip-8037
+    [e]: ref:ethereum.forks.bogota.vm.precompiled_contracts.ecrecover.ecrecover
+    [p]: ref:ethereum.forks.bogota.vm.gas.GasCosts.PRECOMPILE_ECRECOVER
     """
     EXECUTION_PER_AUTH_BASE_COST: Final[ExecutionGas] = ExecutionGas(
         AUTH_TUPLE_BYTES * TX_DATA_TOKEN_FLOOR
