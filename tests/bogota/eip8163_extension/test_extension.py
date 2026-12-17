@@ -168,7 +168,8 @@ def test_solo_extension_bytes(
     Execute the tested byte followed by a solo 0x5b or 0x60..0x7f
     byte (or nothing), expect it to halt exceptionally always.
 
-    EIP-8163 rules these out as single-byte extension immediates.
+    The EIP-8163 rationale presumes that none of these sequences is a
+    valid extension instruction.
     The stack is filled first, so the halt is known not to require an
     empty stack.
 
