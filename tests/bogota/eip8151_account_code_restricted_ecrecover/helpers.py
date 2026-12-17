@@ -14,6 +14,7 @@ from execution_testing import (
     Bytes,
     CodeGasMeasure,
     Fork,
+    Hash,
     Op,
     Opcode,
     Storage,
@@ -25,6 +26,13 @@ from .spec import Spec
 
 DIGEST = Bytes(b"account code restricted ecrecover").keccak256()
 """Message hash that every signer signs."""
+
+LEGACY_FIXED_GAS = 3000
+"""
+Flat fee that ecrecover charged before it read the recovered account, which
+deployed contracts forward as a fixed amount. Written out, not read from
+the fork, as those contracts cannot follow a repricing.
+"""
 
 SENTINEL = 2**256 - 1
 """Word written over the output, so that empty output leaves it in place."""
@@ -40,6 +48,11 @@ transient storage key in the first, with no authorization of its own.
 
 SECP256K1N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 """Order of the secp256k1 group."""
+
+SECP256K1_GX = (
+    0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798
+)
+"""x-coordinate of the secp256k1 generator."""
 
 # Memory layout of the callers: the 128-byte input, the output word, the
 # two words handed to a signer running `VOUCH_CODE`, then the success flag
@@ -73,6 +86,19 @@ def signed_input(signer: EOA, *, v: int | None = None) -> EcrecoverInput:
         r=r,
         s=s,
     )
+
+
+def signed_input_ending_in_zero(signer: EOA) -> EcrecoverInput:
+    """
+    Return a signature of `signer` whose last byte is zero, so that the
+    input can be passed one byte short.
+    """
+    for counter in range(1, 2**16):
+        digest = Hash(counter)
+        v, r, s = signer.sign_digest(digest)
+        if s % 256 == 0:
+            return EcrecoverInput(int.from_bytes(digest), v, r, s)
+    raise ValueError("no signature ending in a zero byte found")
 
 
 def recoverable_for_any_v(v: int) -> EcrecoverInput:
@@ -269,7 +295,8 @@ def store_metered_recovery(
     label: str,
     success: bool,
     call_opcode: Op,
-    gas: int,
+    gas: int | Bytecode,
+    args_size: int = INPUT_SIZE,
 ) -> Bytecode:
     """
     Do what `store_recovery` does, and first store the gas the precompile
@@ -278,7 +305,11 @@ def store_metered_recovery(
     """
     call = Op.MSTORE(
         SUCCESS_OFFSET,
-        recover(call_opcode.with_metadata(address_warm=True), gas=gas),
+        recover(
+            call_opcode.with_metadata(address_warm=True),
+            gas=gas,
+            args_size=args_size,
+        ),
     )
     return (
         Op.MSTORE(OUTPUT_OFFSET, SENTINEL)
