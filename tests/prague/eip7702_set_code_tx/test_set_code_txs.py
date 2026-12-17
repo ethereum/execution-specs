@@ -3204,40 +3204,76 @@ def test_set_code_to_precompile(
     """
     Test setting the code of an account to a pre-compile address and executing
     all call opcodes. The delegated code is empty whatever the precompile's
-    account holds.
+    account holds, so the call costs only its access and returns the whole
+    stipend: running the precompile or charging it cold changes the gas.
     """
     placed = place_code_at(pre, Address(precompile), precompile_code)
     auth_signer = pre.fund_eoa(auth_account_start_balance)
 
+    # The authorization warms the authority, and precompiles are always warm.
     if "value" in call_opcode.kwargs:
-        call_bytecode = call_opcode(address=auth_signer, gas=0, value=1)
+        call_bytecode = call_opcode(
+            address=auth_signer,
+            gas=0,
+            value=1,
+            address_warm=True,
+            delegated_address_warm=True,
+            value_transfer=True,
+        )
         value = 1
     else:
-        call_bytecode = call_opcode(address=auth_signer, gas=0)
+        call_bytecode = call_opcode(
+            address=auth_signer,
+            gas=0,
+            address_warm=True,
+            delegated_address_warm=True,
+        )
         value = 0
+    call_result = call_return_code(opcode=call_opcode, success=True)
     caller_code_storage = Storage()
     caller_code = (
         Op.SSTORE(
-            caller_code_storage.store_next(
-                call_return_code(opcode=call_opcode, success=True)
-            ),
+            caller_code_storage.store_next(call_result),
             call_bytecode,
+            original_value=0,
+            new_value=call_result,
         )
-        + Op.SSTORE(caller_code_storage.store_next(0), Op.RETURNDATASIZE)
+        + Op.SSTORE(
+            caller_code_storage.store_next(0),
+            Op.RETURNDATASIZE,
+            original_value=0,
+            new_value=0,
+        )
         + Op.STOP
     )
     caller_code_address = pre.deploy_contract(caller_code, balance=value)
 
+    authorization = AuthorizationTuple(
+        address=Address(precompile),
+        nonce=0,
+        signer=auth_signer,
+        creates_account=True,
+    )
+    gas_used = (
+        fork.transaction_intrinsic_cost_calculator()(
+            authorization_list_or_count=[authorization],
+            return_cost_deducted_prior_execution=True,
+        )
+        + fork.transaction_top_frame_execution_gas(
+            authorizations=[authorization]
+        )
+        + fork.transaction_top_frame_state_gas(authorizations=[authorization])
+        + caller_code.gas_cost(fork)
+    )
+    if value:
+        # The empty delegated code returns the whole stipend.
+        gas_used -= fork.call_value_stipend()
+
     tx = Transaction(
         sender=pre.fund_eoa(),
         to=caller_code_address,
-        authorization_list=[
-            AuthorizationTuple(
-                address=Address(precompile),
-                nonce=0,
-                signer=auth_signer,
-            ),
-        ],
+        authorization_list=[authorization],
+        expected_receipt=TransactionReceipt(gas_used=gas_used),
     )
 
     expected_block_access_list = None
