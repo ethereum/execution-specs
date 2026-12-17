@@ -19,7 +19,7 @@ from ethereum_types.bytes import Bytes, Bytes32
 from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U64, U256, Uint
 
-from ethereum.crypto.hash import Hash32, keccak256
+from ethereum.crypto.hash import Hash32, Hash40, keccak256
 from ethereum.exceptions import EthereumException
 from ethereum.merkle_patricia_trie import Trie
 from ethereum.state import Address
@@ -198,9 +198,10 @@ class FrameContext:
     The frame transaction being executed.
     """
 
-    signature_hash: Hash32
+    signature_hash_40: Hash40
     """
-    The transaction's canonical signature hash.
+    The transaction's 40-byte signature hash, whose first 32 bytes are its
+    canonical signature hash.
     """
 
     standard_gas_limit: Uint
