@@ -550,11 +550,15 @@ def test_default_code_entry_gas_shortfall(
     )
 
 
+@pytest.mark.with_all_precompiles
 @pytest.mark.with_all_delegation_designations
+@with_code_at_precompile
 def test_verify_frame_delegated_to_precompile_target(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    precompile: int,
+    precompile_code: CodeAt,
 ) -> None:
     """
     Follow the designation of a `VERIFY` frame's delegated target
@@ -565,10 +569,14 @@ def test_verify_frame_delegated_to_precompile_target(
 
     Deciding the default code from the resolved code hash instead would
     run it here, revert for want of a proof frame proving the target's
-    signature, and reject the transaction.
+    signature, and reject the transaction. Code at the precompile's
+    address, which would halt, does not run either.
     """
+    placed = place_code_at(
+        pre, Address(precompile), precompile_code, code=Op.INVALID
+    )
     sender = pre.fund_eoa()
-    authority = pre.fund_eoa(delegation=IDENTITY)
+    authority = pre.fund_eoa(delegation=Address(precompile))
 
     tx = Transaction(
         sender=sender,
@@ -583,7 +591,17 @@ def test_verify_frame_delegated_to_precompile_target(
         ],
     ).resolve_frames(fork)
 
-    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce=1), **placed.post},
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                Address(precompile): BalAccountExpectation.empty(),
+                **placed.absent_from_bal,
+            }
+        ),
+    )
 
 
 FRAME_BUILDERS: Dict[int, Callable[..., Frame]] = {
@@ -663,17 +681,21 @@ def test_protocol_verifier_target(
 
 @pytest.mark.exception_test
 @pytest.mark.with_all_protocol_verifiers
+@with_code_at_verifier
 def test_verify_frame_protocol_verifier_target(
     state_test: StateTestFiller,
     pre: Alloc,
     protocol_verifier: Address,
+    verifier_code: CodeAt,
 ) -> None:
     """
     Reject the transaction whose `VERIFY` frame targets a protocol
     verifier with data the verifier accepts in a proof frame: the frame
     halts as in any other mode, and a failed `VERIFY` frame invalidates
-    the transaction.
+    the transaction. Code at the verifier's address, which would
+    succeed, does not run.
     """
+    placed = place_code_at(pre, protocol_verifier, verifier_code, code=Op.STOP)
     sender = pre.fund_eoa()
 
     tx = Transaction(
@@ -692,7 +714,7 @@ def test_verify_frame_protocol_verifier_target(
     )
 
     # The rejected transaction leaves the sender's nonce untouched.
-    state_test(pre=pre, tx=tx, post={sender: Account(nonce=0)})
+    state_test(pre=pre, tx=tx, post={sender: Account(nonce=0), **placed.post})
 
 
 @pytest.mark.with_all_protocol_verifiers
