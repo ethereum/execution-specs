@@ -10,6 +10,7 @@ Supported Opcodes:
 - HASCLAIM
 """
 
+from enum import IntEnum
 from typing import Protocol, Sequence
 
 import pytest
@@ -195,65 +196,78 @@ def test_txparam(
     )
 
 
+class FrameParameter(IntEnum):
+    """`FRAMEPARAM` selectors, priced alike though their work is not."""
+
+    RESOLVED_TARGET = Spec.FRAMEPARAM_RESOLVED_TARGET
+    EXECUTION_GAS_LIMIT = Spec.FRAMEPARAM_EXECUTION_GAS_LIMIT
+    MODE = Spec.FRAMEPARAM_MODE
+    FLAGS = Spec.FRAMEPARAM_FLAGS
+    DATA_LENGTH = Spec.FRAMEPARAM_DATA_LENGTH
+    STATUS = Spec.FRAMEPARAM_STATUS
+    ALLOWED_SCOPE = Spec.FRAMEPARAM_ALLOWED_SCOPE
+    ATOMIC_BATCH = Spec.FRAMEPARAM_ATOMIC_BATCH
+    VALUE = Spec.FRAMEPARAM_VALUE
+    STATE_GAS_LIMIT = Spec.FRAMEPARAM_STATE_GAS_LIMIT
+    EXECUTION_GAS_USED = Spec.FRAMEPARAM_EXECUTION_GAS_USED
+    STATE_GAS_USED = Spec.FRAMEPARAM_STATE_GAS_USED
+
+    @property
+    def reads_receipt(self) -> bool:
+        """Return whether the selector reads only completed frames."""
+        return self in (
+            FrameParameter.STATUS,
+            FrameParameter.EXECUTION_GAS_USED,
+            FrameParameter.STATE_GAS_USED,
+        )
+
+    def __str__(self) -> str:
+        """Return the selector's name as a test id."""
+        return self.name.lower()
+
+
 @pytest.mark.repricing
-@pytest.mark.parametrize(
-    "selector",
-    [
-        # Every selector is priced alike, but the work behind each is not.
-        pytest.param(Spec.FRAMEPARAM_RESOLVED_TARGET, id="resolved_target"),
-        pytest.param(
-            Spec.FRAMEPARAM_EXECUTION_GAS_LIMIT, id="execution_gas_limit"
-        ),
-        pytest.param(Spec.FRAMEPARAM_MODE, id="mode"),
-        pytest.param(Spec.FRAMEPARAM_FLAGS, id="flags"),
-        pytest.param(Spec.FRAMEPARAM_DATA_LENGTH, id="data_length"),
-        pytest.param(Spec.FRAMEPARAM_STATUS, id="status"),
-        pytest.param(Spec.FRAMEPARAM_ALLOWED_SCOPE, id="allowed_scope"),
-        pytest.param(Spec.FRAMEPARAM_ATOMIC_BATCH, id="atomic_batch"),
-        pytest.param(Spec.FRAMEPARAM_VALUE, id="value"),
-        pytest.param(Spec.FRAMEPARAM_STATE_GAS_LIMIT, id="state_gas_limit"),
-        pytest.param(
-            Spec.FRAMEPARAM_EXECUTION_GAS_USED, id="execution_gas_used"
-        ),
-        pytest.param(Spec.FRAMEPARAM_STATE_GAS_USED, id="state_gas_used"),
-    ],
-)
+@pytest.mark.parametrize("selector", list(FrameParameter))
 def test_frameparam(
     benchmark_loop_frames: LoopFramesBenchmark,
-    selector: int,
+    selector: FrameParameter,
 ) -> None:
     """
-    Benchmark `FRAMEPARAM` reading `selector` of the executing frame.
-
-    A receipt exists only once its frame has completed, so the receipt
-    selectors sweep every frame before the loop frame instead, 62 of them
-    `SENDER` frames.
+    Benchmark `FRAMEPARAM` reading `selector` of every frame before the
+    loop frame, 62 of them `SENDER` frames.
     """
-    reads_receipt = selector in (
-        Spec.FRAMEPARAM_STATUS,
-        Spec.FRAMEPARAM_EXECUTION_GAS_USED,
-        Spec.FRAMEPARAM_STATE_GAS_USED,
-    )
-    setup = Bytecode()
-    if reads_receipt:
-        attack_block = sum(
-            (
-                Op.POP(Op.FRAMEPARAM(index, selector))
-                for index in range(Spec.MAX_FRAMES - 1)
-            ),
-            Bytecode(),
-        )
-    else:
-        # The executing frame's index, computed once and kept on the stack.
-        setup = Op.TXPARAM(Spec.TXPARAM_CURRENT_FRAME_INDEX)
-        attack_block = Op.PUSH1[selector] + Op.DUP2 + Op.FRAMEPARAM + Op.POP
-
     benchmark_loop_frames(
         opcode=Op.FRAMEPARAM,
         code_generator=JumpLoopGenerator(
-            setup=setup, attack_block=attack_block
+            attack_block=sum(
+                (
+                    Op.POP(Op.FRAMEPARAM(index, selector))
+                    for index in range(Spec.MAX_FRAMES - 1)
+                ),
+                Bytecode(),
+            ),
         ),
-        fill_sender_frames=reads_receipt,
+        fill_sender_frames=True,
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "selector",
+    [selector for selector in FrameParameter if not selector.reads_receipt],
+)
+def test_frameparam_current_frame(
+    benchmark_loop_frames: LoopFramesBenchmark,
+    selector: FrameParameter,
+) -> None:
+    """Benchmark `FRAMEPARAM` reading `selector` of the executing frame."""
+    benchmark_loop_frames(
+        opcode=Op.FRAMEPARAM,
+        code_generator=JumpLoopGenerator(
+            # The executing frame's index, kept on the stack.
+            setup=Op.TXPARAM(Spec.TXPARAM_CURRENT_FRAME_INDEX),
+            attack_block=Op.PUSH1[selector] + Op.DUP2 + Op.FRAMEPARAM + Op.POP,
+        ),
     )
 
 
