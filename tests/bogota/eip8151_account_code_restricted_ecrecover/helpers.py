@@ -14,6 +14,7 @@ from execution_testing import (
     Bytes,
     CodeGasMeasure,
     Fork,
+    Hash,
     Op,
     Opcode,
     Storage,
@@ -85,6 +86,19 @@ def signed_input(signer: EOA, *, v: int | None = None) -> EcrecoverInput:
         r=r,
         s=s,
     )
+
+
+def signed_input_ending_in_zero(signer: EOA) -> EcrecoverInput:
+    """
+    Return a signature of `signer` whose last byte is zero, so that the
+    input can be passed one byte short.
+    """
+    for counter in range(1, 2**16):
+        digest = Hash(counter)
+        v, r, s = signer.sign_digest(digest)
+        if s % 256 == 0:
+            return EcrecoverInput(int.from_bytes(digest), v, r, s)
+    raise ValueError("no signature ending in a zero byte found")
 
 
 def recoverable_for_any_v(v: int) -> EcrecoverInput:

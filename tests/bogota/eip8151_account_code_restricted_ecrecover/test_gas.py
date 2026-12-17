@@ -50,6 +50,7 @@ from .helpers import (
     fund_signer,
     recover,
     signed_input,
+    signed_input_ending_in_zero,
     store_metered_recovery,
 )
 from .spec import Spec, ref_spec_8151
@@ -261,6 +262,8 @@ def test_legacy_fixed_gas(
         pytest.param(0, False, id="empty"),
         pytest.param(64, False, id="hash-and-v"),
         pytest.param(96, False, id="no-s"),
+        # A signature ending in a zero byte recovers one byte short.
+        pytest.param(INPUT_SIZE - 1, True, id="padded-signature"),
         # Input past the fourth word is ignored.
         pytest.param(INPUT_SIZE + 32, True, id="trailing-word"),
     ],
@@ -278,8 +281,9 @@ def test_input_length_gas_boundary(
 ) -> None:
     """
     Test that the length of the input does not change the price: an input
-    cut short of a signature pays the base fee alone, and an input longer
-    than a signature pays for the access to the signer it recovers.
+    cut short of a signature pays the base fee alone, and an input that
+    recovers a signer pays for the access to it, whether the input is
+    shorter or longer than a signature.
     """
     signer = pre.fund_eoa()
     price = fork.ecrecover_gas(recovered=recovered, address_warm=False)
@@ -311,7 +315,9 @@ def test_input_length_gas_boundary(
     # The caller's memory holds the whole signature, so only the input
     # size of the call cuts it short.
     tx = Transaction(
-        to=caller, data=signed_input(signer), sender=pre.fund_eoa()
+        to=caller,
+        data=signed_input_ending_in_zero(signer),
+        sender=pre.fund_eoa(),
     )
 
     state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
