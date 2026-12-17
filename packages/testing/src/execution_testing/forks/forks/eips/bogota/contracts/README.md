@@ -4,9 +4,10 @@
 
 Bogota pre-allocates the runtime bytecode of the two EIP-8483 registration
 predeploys and the standalone leanXMSS verifier they call via `STATICCALL`.
-All three come from `ethereum/sys-asm#62` at `f5e68060` (with the verifier
-vendored verbatim from `ethereum/lean-xmss` `main` at `627950c6`, and the
-validator interface matching `ethereum/EIPs#12927` at `93d91e25`):
+All three come from `ethereum/sys-asm` `main` at `652e35fb` (`#62`), with the
+verifier vendored verbatim from `ethereum/lean-xmss` `main` at `627950c6`, and
+the validator interface matching `ethereum/EIPs` `master` at `f34250ba`
+(`#12927`):
 
 | File | Contract | Source |
 | --- | --- | --- |
@@ -63,11 +64,11 @@ deployed through the EIP-7997 factory
 
 All three addresses are provisional. Changing the verifier salt or init code
 changes its address, which changes both queue runtimes, their init code, and
-their `CREATE2` addresses. This branch targets the `sys-asm#62` (`f5e68060`)
-devnet-1 revision assuming `ethereum/EIPs#12927` (`93d91e25`) and
-`ethereum/lean-xmss` (`627950c6`); re-sync the addresses, `ref_spec_8483`, and
-`ethpandaops/ethereum-genesis-generator#359` once the EIP and `sys-asm`
-converge.
+their `CREATE2` addresses. This branch targets `ethereum/sys-asm` `main`
+(`652e35fb`, `#62`), `ethereum/EIPs` `master` (`f34250ba`, `#12927`), and
+`ethereum/lean-xmss` `main` (`627950c6`); re-sync the addresses,
+`ref_spec_8483`, and `ethpandaops/ethereum-genesis-generator#359` once final
+addresses and the EIP bytecode update converge.
 
 ## Proofs of possession
 
