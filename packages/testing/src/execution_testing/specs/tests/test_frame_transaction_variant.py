@@ -15,6 +15,7 @@ from execution_testing.test_types import (
     GasFee,
     Tip,
     Transaction,
+    TransactionReceipt,
 )
 
 from ..frame_transaction_variant import (
@@ -53,6 +54,36 @@ def test_frame_transaction_variant_preserves_block_gas_limit() -> None:
     variant = convert_to_frame_transaction_variant(test)
 
     assert variant.env.gas_limit == gas_limit
+
+
+@pytest.mark.parametrize(
+    "receipt,expected",
+    [
+        pytest.param(TransactionReceipt(status=0), None, id="status_only"),
+        pytest.param(
+            TransactionReceipt(status=1, logs=[]),
+            TransactionReceipt(logs=[]),
+            id="status_and_logs",
+        ),
+    ],
+)
+def test_frame_transaction_variant_drops_receipt_status(
+    receipt: TransactionReceipt, expected: TransactionReceipt | None
+) -> None:
+    """Drop the top-level status while preserving the original receipt."""
+    status = receipt.status
+    test = StateTest(
+        fork=Bogota,
+        pre=Alloc(),
+        post=Alloc(),
+        tx=Transaction(expected_receipt=receipt),
+    )
+
+    variant = convert_to_frame_transaction_variant(test)
+
+    assert variant.tx.expected_receipt == expected
+    assert test.tx.expected_receipt is not None
+    assert test.tx.expected_receipt.status == status
 
 
 def test_frame_transaction_variant_strips_gas_balance_terms() -> None:

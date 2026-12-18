@@ -154,8 +154,8 @@ def frame_budgets(
     return execution, state
 
 
-RECEIPT_GAS_PINS = {"cumulative_gas_used", "gas_used"}
-"""Receipt fields pinning gas usage, stripped for frame variants."""
+RECEIPT_PINS_TO_DROP = {"cumulative_gas_used", "gas_used", "status"}
+"""Frame transactions have different gas costs and report status per frame."""
 
 HEADER_GAS_PINS = {"gas_used"}
 """Header fields pinning gas usage, stripped for frame variants."""
@@ -164,21 +164,12 @@ GAS_BALANCE_TERMS = (GasFee, Tip)
 """Balance terms pinning gas usage, stripped for frame variants."""
 
 
-def without_gas_pins(pinned: Any, gas_fields: Set[str]) -> Any:
-    """
-    Return a copy of a pinned model without its gas-usage pins, or
-    ``None`` when nothing else was pinned.
-
-    Frame transactions have different intrinsic and per-frame costs,
-    so a pinned gas value can never match; the remaining pins — logs,
-    status, non-gas header fields — carry over unchanged, and the
-    fixture's post-state root still captures gas indirectly through
-    the sender and coinbase balances.
-    """
+def without_pins(pinned: Any, fields: Set[str]) -> Any:
+    """Drop the given fields, returning ``None`` if no other pins remain."""
     kept = {
         field: getattr(pinned, field)
         for field in pinned.model_fields_set
-        if field not in gas_fields
+        if field not in fields
     }
     if not kept:
         return None
@@ -281,8 +272,8 @@ def as_frame_transaction(
 
     expected_receipt = None
     if tx.expected_receipt is not None:
-        expected_receipt = without_gas_pins(
-            tx.expected_receipt, RECEIPT_GAS_PINS
+        expected_receipt = without_pins(
+            tx.expected_receipt, RECEIPT_PINS_TO_DROP
         )
 
     execution_budget, state_budget = frame_budgets(fork, tx, env_gas_limit)
@@ -325,7 +316,7 @@ def convert_to_frame_transaction_variant(test: "StateTest") -> "StateTest":
     env = test.env
 
     if test.blockchain_test_header_verify is not None:
-        update["blockchain_test_header_verify"] = without_gas_pins(
+        update["blockchain_test_header_verify"] = without_pins(
             test.blockchain_test_header_verify, HEADER_GAS_PINS
         )
 
