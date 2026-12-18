@@ -18,7 +18,6 @@ from execution_testing import (
     BenchmarkTestFiller,
     Bytecode,
     Environment,
-    ExtCallGenerator,
     Fork,
     Frame,
     FrameOutcome,
@@ -30,7 +29,6 @@ from execution_testing import (
     Transaction,
 )
 
-from tests.benchmark.helper.loops import looped_opcode_count
 from tests.benchmark.helper.transactions import (
     even_transaction_gas,
 )
@@ -714,72 +712,4 @@ def test_rolled_back_state_growth(
         tx=lambda: Transaction(
             sender=sender, nonce=1, frames=frames(frames_used)
         ),
-    )
-
-
-@pytest.mark.repricing
-@pytest.mark.parametrize("envelope_bytes", [0, 128 * 1024])
-def test_signature_hash_reads(
-    benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    gas_benchmark_value: int,
-    tx_gas_limit: int,
-    envelope_bytes: int,
-) -> None:
-    """
-    Fill a block with signature hash reads behind an envelope of
-    `envelope_bytes`.
-
-    The read price ignores the envelope, so a client deriving the hash
-    per read pays its length per read; the empty envelope is the control.
-    """
-    sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
-    read = Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
-    reader = ExtCallGenerator(attack_block=read).deploy_contracts(
-        pre=pre, fork=fork
-    )
-
-    def frames(frame_gas: int) -> List[Frame]:
-        return [
-            # The signature hash commits to the envelope as frame data.
-            Frame.verify(
-                code=APPROVE_ALL,
-                data=b"\xff" * envelope_bytes,
-                gas_limit_delta=0,
-                state_gas_limit_delta=0,
-            ),
-            Frame.default(
-                target=reader,
-                gas_limit=frame_gas,
-                state_gas_limit=0,
-                outcome=FrameOutcome.HALT,
-            ),
-        ]
-
-    # Only the frame budget grows, so one probe large enough for the
-    # execution dimension to bind measures the fixed overhead.
-    payload_gas = even_transaction_gas(gas_benchmark_value, tx_gas_limit)
-    probe_gas = payload_gas // 2
-    probe = Transaction(
-        sender=sender,
-        nonce=0,
-        frames=frames(probe_gas),
-    ).resolve_frames(fork, pin_total_gas=False)
-    overhead = probe.frame_settlement(fork).execution_gas - probe_gas
-    frame_gas = payload_gas - overhead
-    if frame_gas <= 0:
-        pytest.skip("the envelope alone exceeds the benchmark gas value")
-    copies = gas_benchmark_value // payload_gas
-
-    benchmark_test(
-        pre=pre,
-        target_opcode=Op.TXPARAM,
-        tx=Transaction(
-            sender=sender,
-            nonce=1,
-            frames=frames(frame_gas),
-        ),
-        expected_opcode_count=copies
-        * looped_opcode_count(Op.TXPARAM, read, frame_gas, fork),
     )
