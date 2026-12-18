@@ -42,6 +42,7 @@ from execution_testing import (
     compute_deterministic_create2_address,
 )
 
+from .helpers import fee_budget
 from .proof_helpers import P256_CONTRACT_VERIFIER_CODE
 from .spec import Spec, ref_spec_8141
 
@@ -386,46 +387,40 @@ def test_self_destructed_new_account_replays_its_transaction(
     )
 
 
-SLOT_PAID_RUNS = 0x01
-"""Slot counting the copies that left the payer poorer than before."""
-
-SLOT_LAST_BALANCE = 0x02
-"""Slot holding the payer's balance the previous check found."""
+SELF_DESTRUCT_POINTS = ["sender_frame", "deploy_frame", "constructor"]
 
 
-@pytest.mark.execute(
-    pytest.mark.skip(
-        reason="a node takes each transaction hash once, so not every "
-        "copy can land"
-    )
-)
-@pytest.mark.parametrize("sponsor", ["eoa", "reference_paymaster"])
-@pytest.mark.parametrize(
-    "self_destruct_in", ["sender_frame", "deploy_frame", "constructor"]
-)
-def test_self_destructed_sender_replays_sponsored_transaction(
-    blockchain_test: BlockchainTestFiller,
+@dataclass
+class SelfDestructingSender:
+    """A sender its own transaction deploys and then destroys."""
+
+    address: Address
+    deployer: Address
+    initcode: Initcode
+    self_destruct_frames: List[Frame]
+
+    def deploy_frame(self) -> Frame:
+        """Return the frame that creates the sender, at one address."""
+        return Frame.default(
+            target=self.deployer,
+            data=bytes(SALT) + bytes(self.initcode),
+            **DEPLOY_GAS,
+        )
+
+
+def self_destructing_sender(
     pre: Alloc,
     fork: Fork,
-    sponsor: str,
     self_destruct_in: str,
-) -> None:
+    approve: Bytecode,
+    beneficiary: Address | Bytecode,
+) -> SelfDestructingSender:
     """
-    Include one sponsored frame transaction three times, in two blocks:
-    it deploys its sender, and the sender then self-destructs.
-
-    The sender is created in the transaction, so `SELFDESTRUCT` deletes
-    it and its nonce returns to zero. Only the payer proves a claim, and
-    its proof and approval hold again, so the same transaction is valid
-    again, even in the same block, and the payer pays each time.
+    Return a sender whose code runs `approve` and that sends its balance
+    to `beneficiary` as it self-destructs in `self_destruct_in`.
     """
-    funding = 10**18
-    beneficiary = pre.fund_eoa(amount=1)
-    # No claim: only the payer proves one, so nobody signs for the sender.
-    approve = Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION)
     factory = fork.deterministic_factory_contract_address()
     assert factory is not None
-
     deployer = factory
     # A `VERIFY` frame calls the account without calldata.
     initcode = Initcode(
@@ -463,7 +458,56 @@ def test_self_destructed_sender_replays_sponsored_transaction(
             )
         case _:
             raise ValueError(self_destruct_in)
-    sender = compute_create2_address(deployer, SALT, initcode)
+    return SelfDestructingSender(
+        address=compute_create2_address(deployer, SALT, initcode),
+        deployer=deployer,
+        initcode=initcode,
+        self_destruct_frames=self_destruct_frames,
+    )
+
+
+SLOT_PAID_RUNS = 0x01
+"""Slot counting the copies that left the payer poorer than before."""
+
+SLOT_LAST_BALANCE = 0x02
+"""Slot holding the payer's balance the previous check found."""
+
+
+@pytest.mark.execute(
+    pytest.mark.skip(
+        reason="a node takes each transaction hash once, so not every "
+        "copy can land"
+    )
+)
+@pytest.mark.parametrize("sponsor", ["eoa", "reference_paymaster"])
+@pytest.mark.parametrize("self_destruct_in", SELF_DESTRUCT_POINTS)
+def test_self_destructed_sender_replays_sponsored_transaction(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    sponsor: str,
+    self_destruct_in: str,
+) -> None:
+    """
+    Include one sponsored frame transaction three times, in two blocks:
+    it deploys its sender, and the sender then self-destructs.
+
+    The sender is created in the transaction, so `SELFDESTRUCT` deletes
+    it and its nonce returns to zero. Only the payer proves a claim, and
+    its proof and approval hold again, so the same transaction is valid
+    again, even in the same block, and the payer pays each time.
+    """
+    funding = 10**18
+    beneficiary = pre.fund_eoa(amount=1)
+    sender = self_destructing_sender(
+        pre,
+        fork,
+        self_destruct_in,
+        # No claim: only the payer proves one, so nobody signs for the
+        # sender.
+        approve=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION),
+        beneficiary=beneficiary,
+    )
 
     payer: Address
     match sponsor:
@@ -484,20 +528,16 @@ def test_self_destructed_sender_replays_sponsored_transaction(
             raise ValueError(sponsor)
 
     tx = Transaction(
-        sender=sender,
+        sender=sender.address,
         nonce=0,
         frames=[
             payer_proof,  # The transaction's only claim.
             # Creates the sender, at the same address in every copy.
-            Frame.default(
-                target=deployer,
-                data=bytes(SALT) + bytes(initcode),
-                **DEPLOY_GAS,
-            ),
+            sender.deploy_frame(),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             # Raises the sender's nonce, which its deletion resets.
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
-            *self_destruct_frames,
+            *sender.self_destruct_frames,
         ],
     )
 
@@ -532,11 +572,144 @@ def test_self_destructed_sender_replays_sponsored_transaction(
             Block(txs=[tx, check(), tx, check()]),
         ],
         post={
-            sender: Account.NONEXISTENT,
+            sender.address: Account.NONEXISTENT,
             # Each of the three copies left the payer poorer.
             witness: Account(storage=witness_storage),
         },
     )
+
+
+@pytest.mark.execute(
+    pytest.mark.skip(
+        reason="a node takes each transaction hash once, so not every "
+        "copy can land"
+    )
+)
+@pytest.mark.parametrize(
+    "self_destruct_in,beneficiary_is_sender,short_by",
+    [
+        *[
+            pytest.param(
+                point,
+                True,
+                short_by,
+                id=f"{point}-beneficiary_is_sender-{funding}",
+                marks=pytest.mark.exception_test if short_by else (),
+            )
+            for point in SELF_DESTRUCT_POINTS
+            for short_by, funding in [(0, "exact"), (1, "one_wei_short")]
+        ],
+        # Naming another beneficiary before paying leaves even the first
+        # copy unable to pay, so only the latest point shows what stops
+        # the second.
+        pytest.param(
+            "sender_frame",
+            False,
+            0,
+            id="sender_frame-other_beneficiary",
+            marks=pytest.mark.exception_test,
+        ),
+    ],
+)
+def test_self_destructed_sender_pays_for_its_own_replay(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    self_destruct_in: str,
+    beneficiary_is_sender: bool,
+    short_by: int,
+) -> None:
+    """
+    Include one self-paid frame transaction more than once: it deploys
+    its sender, which pays for it and self-destructs.
+
+    The deleted sender's nonce returns to zero, and EIP-8246 leaves it
+    its balance. Naming itself as beneficiary it keeps what it did not
+    pay, so with no sponsor the same transaction is valid again, even in
+    the same block, for as long as that balance lasts. Naming another,
+    it is left with nothing: its balance, not its nonce, stops the
+    second copy.
+    """
+    owner = make_owner("secp256k1", pre, 1)
+    other = None if beneficiary_is_sender else pre.fund_eoa(amount=1)
+    sender = self_destructing_sender(
+        pre,
+        fork,
+        self_destruct_in,
+        approve=Conditional(
+            condition=claim_holds(owner, Op.TXPARAM(Spec.TXPARAM_SIG_HASH)),
+            if_true=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT),
+            if_false=Op.REVERT(0, 0),
+        ),
+        beneficiary=Op.ADDRESS if other is None else other,
+    )
+
+    frames = [
+        owner.proof(),  # The transaction's only claim.
+        sender.deploy_frame(),
+        Frame.verify(),
+        *sender.self_destruct_frames,
+    ]
+    # With a budget of exactly the base fee and a tip per gas as large
+    # as the budget, the tip takes all the base fee leaves: each copy
+    # costs exactly `max_cost`.
+    max_cost = fee_budget(fork, sender.address, frames).required_max_fee
+    # Three copies, or one wei short of them. The third is the second
+    # in its block.
+    funding = 3 * max_cost - short_by
+    pre.fund_address(sender.address, funding)
+
+    def signed_copy(
+        error: Optional[TransactionException] = None,
+    ) -> Transaction:
+        return Transaction(
+            sender=sender.address,
+            nonce=0,
+            frames=list(frames),
+            max_fee=max_cost,
+            max_priority_fee_per_gas=max_cost,
+            error=error,
+        )
+
+    # If the account stopped being deleted (EIP-6780 per frame, EIPs PR
+    # 12898, or a `SELFDESTRUCT` that never deletes `tx.sender`), it
+    # would keep its code and nonce, and the second copy would fail with
+    # `NONCE_MISMATCH_TOO_LOW`.
+    blocks = [Block(txs=[signed_copy()])]
+    post: dict[Address, Account | None]
+    if other is not None:
+        blocks.append(
+            Block(
+                txs=[signed_copy(INVALID_EXECUTION)],
+                exception=INVALID_EXECUTION,
+            )
+        )
+        post = {
+            sender.address: Account.NONEXISTENT,
+            other: Account(balance=1 + funding - max_cost),
+        }
+    elif short_by == 0:
+        # The second copy in a block finds the sender deleted by the
+        # first, and the last copy spends its last wei.
+        blocks.append(Block(txs=[signed_copy(), signed_copy()]))
+        post = {sender.address: Account.NONEXISTENT}
+    elif short_by == 1:
+        blocks.append(
+            Block(
+                txs=[signed_copy(), signed_copy(INVALID_EXECUTION)],
+                exception=INVALID_EXECUTION,
+            )
+        )
+        post = {
+            # Deleted, yet left with all it did not pay.
+            sender.address: Account(
+                nonce=0, code=b"", balance=funding - max_cost
+            ),
+        }
+    else:
+        raise ValueError(short_by)
+
+    blockchain_test(pre=pre, blocks=blocks, post=post)
 
 
 @pytest.mark.exception_test
