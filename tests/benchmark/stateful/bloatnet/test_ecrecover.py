@@ -28,7 +28,18 @@ from tests.benchmark.helper.account_verification import (
     AccountExpectation,
     register_target_range,
 )
+from tests.benchmark.helper.ecrecover import (
+    RecoveryMemory,
+    benchmark_recovery,
+    recovery_loop,
+    stepped,
+    stepping_input,
+    stepping_recovery,
+)
 from tests.benchmark.helper.precompile import Precompile, SignerKind
+from tests.bogota.eip8151_account_code_restricted_ecrecover.spec import (
+    Spec as AccountCodeSpec,
+)
 from tests.frontier.precompiles.spec import EcrecoverInput
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
 
@@ -183,4 +194,115 @@ def test_ecrecover_success_distinct_signers(
         blocks=[Block(txs=txs)],
         target_opcode=Precompile.ECRECOVER,
         expected_benchmark_gas_used=sum(tx.gas_cost for tx in txs),
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.valid_from("EIP8151")
+@pytest.mark.parametrize("signer_kind", list(SignerKind))
+def test_ecrecover_success_warm(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    signer_kind: SignerKind,
+) -> None:
+    """
+    Benchmark ECRECOVER recovering one signer kept warm by the access list,
+    whose code decides whether its address is returned.
+    """
+    # The signer never sends a transaction, so `execute` cannot defer its
+    # balance: fund it with an explicit amount.
+    match signer_kind:
+        case SignerKind.EMPTY_CODE_ABSENT:
+            signer = pre.fund_eoa(amount=0)
+        case SignerKind.EMPTY_CODE_EXISTING:
+            signer = pre.fund_eoa(amount=1)
+        case SignerKind.EIP7702_DELEGATION:
+            signer = pre.fund_eoa(
+                amount=1, delegation=pre.deploy_contract(code=Op.STOP)
+            )
+        case SignerKind.MAX_SIZE_CODE:
+            # The first `max_diff` signer the cold benchmark recovers: STOP
+            # and zero padding, then its own address.
+            signer = EOA(key=code_signer_base_key(b"max_diff"))
+            pre.expect_account_state(signer, code_prefix=bytes(Op.STOP * 12))
+        case _:
+            # The snapshot plants the signer: the first account of the
+            # code's known-key range.
+            signer_code = signer_kind.rejected_code(fork)
+            signer = EOA(key=code_signer_base_key(signer_code))
+            pre.expect_account_state(signer, code_prefix=signer_code)
+
+    signature, s_step = stepping_input(signer)
+    memory = RecoveryMemory()
+    code = recovery_loop(
+        body=stepping_recovery(
+            memory, returns_address=not signer_kind.is_rejected
+        ),
+        recovery_gas=fork.ecrecover_gas(recovered=True, address_warm=True),
+        memory=memory,
+    )
+    benchmark_recovery(
+        benchmark_test,
+        pre,
+        fork,
+        gas_benchmark_value,
+        code=code,
+        input_at=lambda index: stepped(signature, s_step, index),
+        s_step=s_step,
+        expected_output=0 if signer_kind.is_rejected else signer,
+        access_list=[AccessList(address=signer, storage_keys=[])],
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.valid_from("EIP8151")
+@pytest.mark.parametrize(
+    "vouch", [pytest.param(1, id="nonzero"), pytest.param(0, id="zero")]
+)
+def test_ecrecover_success_warm_vouch(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    vouch: int,
+) -> None:
+    """
+    Benchmark ECRECOVER recovering the account running the loop, which
+    writes `vouch` to the signature's vouch slot before every call.
+    """
+    # The vouch slot hashes the prefix and the input, so the input follows
+    # the prefix in memory.
+    prefix_size = len(AccountCodeSpec.VOUCH_PREFIX)
+    memory = RecoveryMemory(base=prefix_size)
+    vouch_slot = Op.SHA3(0, memory.s_step, data_size=memory.s_step)
+    # `PUSH1` even for a zero vouch, so both runs execute the same code.
+    body = Op.TSTORE(vouch_slot, Op.PUSH1(vouch)) + stepping_recovery(
+        memory, returns_address=bool(vouch)
+    )
+    code = recovery_loop(
+        setup=Op.MSTORE(
+            0, AccountCodeSpec.VOUCH_PREFIX, new_memory_size=prefix_size
+        ),
+        body=body,
+        recovery_gas=fork.ecrecover_gas(recovered=True, address_warm=True),
+        memory=memory,
+    )
+    # The snapshot plants the signer, holding this loop, at the first
+    # account of the code's known-key range.
+    signer = EOA(key=code_signer_base_key(bytes(code)))
+    pre.expect_account_state(signer, code_prefix=bytes(code))
+
+    signature, s_step = stepping_input(signer)
+    benchmark_recovery(
+        benchmark_test,
+        pre,
+        fork,
+        gas_benchmark_value,
+        code=code,
+        input_at=lambda index: stepped(signature, s_step, index),
+        s_step=s_step,
+        expected_output=signer if vouch else 0,
+        to=signer,
     )
