@@ -748,6 +748,15 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
 
     @classmethod
     @abstractmethod
+    def block_access_list_item_limit(cls, block_gas_limit: int) -> int:
+        """
+        Return the most items a block access list may hold in a block with
+        the given gas limit.
+        """
+        pass
+
+    @classmethod
+    @abstractmethod
     def header_slot_number_required(cls) -> bool:
         """Return true if the header must contain slot number (EIP-7843)."""
         pass

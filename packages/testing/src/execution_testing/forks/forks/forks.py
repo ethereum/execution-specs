@@ -346,10 +346,15 @@ class Frontier(BaseFork):
         bal_minimum_block_gas_limit = 0
         if cls.header_bal_hash_required():
             # The block gas limit is influenced by the minimum amount of
-            # block level access elements the system contracts contain.
-            bal_minimum_block_gas_limit = (
+            # block level access elements the system contracts contain,
+            # less those the item limit allows at a zero gas limit.
+            paid_items = max(
+                0,
                 cls.empty_block_bal_item_count()
-                * cls.gas_costs().BLOCK_ACCESS_LIST_ITEM
+                - cls.block_access_list_item_limit(0),
+            )
+            bal_minimum_block_gas_limit = (
+                paid_items * cls.gas_costs().BLOCK_ACCESS_LIST_ITEM
             )
         return max(minimum_block_gas_limit, bal_minimum_block_gas_limit)
 
@@ -960,6 +965,12 @@ class Frontier(BaseFork):
     @classmethod
     def empty_block_bal_item_count(cls) -> int:
         """Pre-Amsterdam forks have no block access list."""
+        return 0
+
+    @classmethod
+    def block_access_list_item_limit(cls, block_gas_limit: int) -> int:
+        """Pre-Amsterdam forks have no block access list."""
+        del block_gas_limit
         return 0
 
     @classmethod

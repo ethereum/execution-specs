@@ -169,8 +169,8 @@ def nonexistent_addresses(count: int) -> List[Address]:
 
 
 def item_budget(fork: Fork, block_gas_limit: int) -> int:
-    """Return how many items EIP-7928 allows a list at this gas limit."""
-    return block_gas_limit // fork.gas_costs().BLOCK_ACCESS_LIST_ITEM
+    """Return how many items the fork allows a list at this gas limit."""
+    return fork.block_access_list_item_limit(block_gas_limit)
 
 
 def benchmark_modified_list(
