@@ -22,9 +22,6 @@ from execution_testing import (
 from tests.bogota.eip8141_frame_transactions.helpers import APPROVE_ALL
 from tests.bogota.eip8141_frame_transactions.spec import Spec
 
-MAX_PROOF_FRAMES = Spec.MAX_FRAMES - 1
-"""The most proof frames beside the `VERIFY` frame."""
-
 
 class ProofTransactions:
     """
@@ -83,14 +80,14 @@ class ProofTransactions:
 
     def most_proofs(self, fork: Fork) -> int:
         """
-        Return the most proof frames, up to `MAX_PROOF_FRAMES`, whose
+        Return the most proof frames beside the `VERIFY` frame whose
         transaction fits the transaction gas limit cap.
         """
         # A proof frame is priced by its budget and its length alone, so
         # copies of one proof price a batch of any proofs.
         probe = self.proof()
         cap = fork.transaction_gas_limit_cap()
-        for proof_count in range(MAX_PROOF_FRAMES, 0, -1):
+        for proof_count in range(Spec.MAX_FRAMES - 1, 0, -1):
             settlement = (
                 self.build([probe.model_copy() for _ in range(proof_count)])
                 .resolve_frames(fork, pin_total_gas=False)
