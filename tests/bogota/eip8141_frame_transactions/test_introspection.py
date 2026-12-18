@@ -421,7 +421,11 @@ def test_frameparam_gas_used(
             id="state_gas_used_of_current_frame",
         ),
         pytest.param(3, Spec.FRAMEPARAM_MODE, id="frame_index_out_of_bounds"),
+        pytest.param(
+            2**64, Spec.FRAMEPARAM_MODE, id="frame_index_beyond_64_bits"
+        ),
         pytest.param(0, 0x0C, id="undefined_param"),
+        pytest.param(0, 2**64 + 1, id="param_beyond_64_bits"),
     ],
 )
 def test_frameparam_halts(
@@ -462,6 +466,10 @@ def test_frameparam_halts(
             Op.POP(Op.TXPARAM(0x0D)),
             id="txparam_undefined_param",
         ),
+        pytest.param(
+            Op.POP(Op.TXPARAM(2**64 + 1)),
+            id="txparam_param_beyond_64_bits",
+        ),
         # The per-gas and per-blob-gas fee caps and the maximum cost
         # selectors were removed with the `max_fee` budget.
         pytest.param(
@@ -489,8 +497,16 @@ def test_frameparam_halts(
             id="framedataload_frame_index_out_of_bounds",
         ),
         pytest.param(
+            Op.POP(Op.FRAMEDATALOAD(0, 2**64 + 2)),
+            id="framedataload_frame_index_beyond_64_bits",
+        ),
+        pytest.param(
             Op.FRAMEDATACOPY(0, 0, 32, 3),
             id="framedatacopy_frame_index_out_of_bounds",
+        ),
+        pytest.param(
+            Op.FRAMEDATACOPY(0, 0, 32, 2**64 + 2),
+            id="framedatacopy_frame_index_beyond_64_bits",
         ),
     ],
 )
@@ -539,6 +555,7 @@ def test_introspection_halts(
             id="tail_zero_padded",
         ),
         pytest.param(2, 64, 0, id="past_the_end"),
+        pytest.param(2, 2**64, 0, id="offset_beyond_64_bits"),
         pytest.param(1, 0, 0, id="empty_frame_data"),
     ],
 )
