@@ -287,8 +287,10 @@ def test_ether_transfers_to_precompile(
     gas_benchmark_value: int,
 ) -> None:
     """Test a block full of ether transfers to a precompile address."""
-    # A precompile already exists, so a value transfer pays the EIP-2780
-    # value-transfer charge but never the new-account state gas.
+    # Fund the precompile so it exists, as on mainnet, and a value transfer
+    # pays the EIP-2780 value-transfer charge but never the new-account
+    # state gas.
+    pre.fund_address(Address(precompile), 1, minimum_balance=True)
     iteration_cost = fork.transaction_intrinsic_cost_calculator()(
         sends_value=True,
         recipient_type=RecipientType.PRECOMPILE,
