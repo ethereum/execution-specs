@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Generator, List, Tuple
 
 import pytest
-from _pytest.mark import ParameterSet
 from execution_testing import (
     AccessList,
     Account,
@@ -129,50 +128,50 @@ def ether_transfer_case(
     return senders, receivers
 
 
-def ether_transfer_cases() -> List[ParameterSet]:
-    """Return the sender, receiver and amount combinations that differ."""
-    receiver_account_types = {
-        "empty_account": ReceiverAccountType(balance=0, delegated=False),
-        "non_empty_account": ReceiverAccountType(balance=1, delegated=False),
-        "delegated_account": ReceiverAccountType(balance=0, delegated=True),
-    }
-    cases = []
-    for case_id in [
+@pytest.mark.parametrize(
+    "case_id",
+    [
         "a_to_a",
         "a_to_b",
         "diff_acc_to_b",
         "a_to_diff_acc",
         "diff_acc_to_diff_acc",
-    ]:
-        for transfer_amount in [0, 1]:
-            for receiver_id, receiver in receiver_account_types.items():
-                if case_id == "a_to_a" and receiver_id != "non_empty_account":
-                    # Sending to self has no receiver account.
-                    continue
-                if (
-                    case_id == "a_to_b"
-                    and transfer_amount > 0
-                    and receiver_id == "empty_account"
-                ):
-                    # Only the first transfer creates the receiver, so it is
-                    # no slower than a non-empty one.
-                    continue
-                cases.append(
-                    pytest.param(
-                        case_id,
-                        transfer_amount,
-                        receiver,
-                        id=f"{receiver_id}-transfer_amount_{transfer_amount}"
-                        f"-case_id_{case_id}",
-                    )
-                )
-    return cases
-
-
+    ],
+)
+@pytest.mark.parametrize("transfer_amount", [0, 1])
 @pytest.mark.parametrize(
-    "case_id,transfer_amount,receiver_account_type", ether_transfer_cases()
+    "receiver_account_type",
+    [
+        pytest.param(
+            ReceiverAccountType(balance=0, delegated=False),
+            id="empty_account",
+        ),
+        pytest.param(
+            ReceiverAccountType(balance=1, delegated=False),
+            id="non_empty_account",
+        ),
+        pytest.param(
+            ReceiverAccountType(balance=0, delegated=True),
+            id="delegated_account",
+        ),
+    ],
 )
 @pytest.mark.parametrize("warm_access", [False, True])
+@pytest.mark.filter_combinations(
+    lambda case_id, receiver_account_type, **_: (
+        case_id != "a_to_a" or receiver_account_type.balance > 0
+    ),
+    reason="sending to self has no receiver account",
+)
+@pytest.mark.filter_combinations(
+    lambda case_id, transfer_amount, receiver_account_type, **_: not (
+        case_id == "a_to_b"
+        and transfer_amount > 0
+        and receiver_account_type.balance == 0
+        and not receiver_account_type.delegated
+    ),
+    reason="only the first transfer creates the single receiver",
+)
 def test_ether_transfers(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
