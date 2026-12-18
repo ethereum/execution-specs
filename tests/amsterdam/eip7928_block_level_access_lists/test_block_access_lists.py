@@ -630,6 +630,9 @@ def test_bal_block_rewards(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.parametrize(
     "same_tx", [False, True], ids=["pre_deploy", "same_tx"]
 )

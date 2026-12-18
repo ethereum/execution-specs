@@ -317,6 +317,12 @@ def constant_gas_opcodes(fork: Fork) -> Generator[ParameterSet, None, None]:
         yield pytest.param(
             opcode,
             id=f"{opcode}",
+            # SELFDESTRUCT reverts in a frame transaction.
+            marks=(
+                pytest.mark.frame_tx_incompatible
+                if opcode == Op.SELFDESTRUCT
+                else ()
+            ),
         )
 
 

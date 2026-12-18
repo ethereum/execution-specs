@@ -1506,7 +1506,10 @@ STATIC_CONTEXT_HALTING_OPS = [
     Op.CREATE2,
     Op.SELFDESTRUCT,
 ]
-"""State writes, which halt as in any static call."""
+"""
+State writes, which halt as in any static call, and `SELFDESTRUCT`,
+which reverts in any frame transaction. Either fails the claim.
+"""
 
 
 def run_opcode(op: Opcode) -> Bytecode:

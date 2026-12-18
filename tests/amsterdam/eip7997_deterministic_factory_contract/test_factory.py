@@ -175,7 +175,15 @@ def test_factory_deploys_contract(
     )
 
 
-@pytest.mark.parametrize("destroy_before_retry", [False, True])
+@pytest.mark.parametrize(
+    "destroy_before_retry",
+    [
+        False,
+        # SELFDESTRUCT reverts in a frame transaction, so the oracle holds
+        # only for other transaction types.
+        pytest.param(True, marks=pytest.mark.frame_tx_incompatible),
+    ],
+)
 def test_factory_address_collision_reverts(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -906,6 +914,9 @@ def test_factory_deploys_to_pre_funded_address(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 def test_factory_receives_balance_via_selfdestruct(
     state_test: StateTestFiller,
     pre: Alloc,

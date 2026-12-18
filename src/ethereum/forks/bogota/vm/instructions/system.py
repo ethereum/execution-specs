@@ -739,12 +739,19 @@ def selfdestruct(evm: Evm) -> None:
     """
     Halt execution and register account for later deletion.
 
+    `SELFDESTRUCT` is disabled in frame transactions, where it reverts
+    before it reads the stack or charges gas. Deleting a sender created in
+    the transaction would reset the nonce that binds the transaction to one
+    inclusion.
+
     Parameters
     ----------
     evm :
         The current EVM frame.
 
     """
+    if evm.tx_env.frame_context is not None:
+        raise Revert
     if evm.is_static:
         raise WriteInStaticContext
 

@@ -136,6 +136,9 @@ def revert_contract_address(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.valid_from("Paris")
 @pytest.mark.parametrize(
     "first_selfdestruct", [Op.CALL, Op.CALLCODE, Op.DELEGATECALL]

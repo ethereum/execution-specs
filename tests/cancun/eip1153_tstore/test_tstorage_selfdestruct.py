@@ -241,6 +241,9 @@ class SelfDestructCases(PytestParameterEnum):
     }
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @SelfDestructCases.parametrize()
 def test_reentrant_selfdestructing_call(
     state_test: StateTestFiller,

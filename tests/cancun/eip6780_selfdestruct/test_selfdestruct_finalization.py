@@ -87,6 +87,9 @@ def finalized_bal(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.parametrize("create_opcode", [Op.CREATE, Op.CREATE2])
 @pytest.mark.parametrize(
     "initial_balance",
@@ -231,6 +234,9 @@ def test_selfdestruct_sequences(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.parametrize(
     "beneficiary",
     [pytest.param("self", id="self"), pytest.param("other", id="other")],
@@ -335,6 +341,9 @@ def test_selfdestruct_clears_nonce_and_storage(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 def test_reinvoked_selfdestruct_create_nonce(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -432,6 +441,9 @@ def test_reinvoked_selfdestruct_create_nonce(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.parametrize("call_opcode", [Op.DELEGATECALL, Op.CALLCODE])
 @pytest.mark.parametrize(
     "beneficiary",
@@ -704,6 +716,9 @@ def test_recreate_in_later_block(
     )
 
 
+# SELFDESTRUCT reverts in a frame transaction, so the oracle holds only for
+# other transaction types.
+@pytest.mark.frame_tx_incompatible
 @pytest.mark.parametrize(
     "existing_balance",
     [pytest.param(0, id="zero_balance"), pytest.param(3, id="funded")],
