@@ -205,11 +205,10 @@ class P256Signer(Address, Signer):
         return Bytes(bytes(p256_sign(bytes(message), self.key)))
 
 
-class LeanSphincsKey(Hash, Signer):
+class LeanSphincsKey(Bytes, Signer):
     """
-    A leanSPHINCS key grown from a 32-byte seed, identified by the hash
-    of its public key, `keccak256(PK.seed || PK.root)`, which is the `key`
-    of its claims.
+    A leanSPHINCS key grown from a 32-byte seed, identified by its public
+    key, `PK.seed || PK.root`, which is the `key` of its claims.
 
     Signs the proofs of EIP-8141 proof frames for the leanSPHINCS
     verifier. A leanSPHINCS key cannot authorize a transaction through the
@@ -217,8 +216,8 @@ class LeanSphincsKey(Hash, Signer):
     """
 
     proof_verifier: ClassVar[Address] = LEANSPHINCS_VERIFIER
-    signature_length: ClassVar[int] = 5682
-    """Length of a leanSPHINCS proof: `pk || signature`."""
+    signature_length: ClassVar[int] = 5646
+    """Length of a leanSPHINCS proof: the signature."""
 
     seed: Hash
     """The seed the key is grown from, which is its secret key."""
@@ -227,12 +226,10 @@ class LeanSphincsKey(Hash, Signer):
     """The public key `PK.seed || PK.root`."""
 
     def __new__(cls, seed: FixedSizeBytesConvertible) -> "LeanSphincsKey":
-        """Derive the key's public key, and from it the key, from `seed`."""
+        """Derive the key's public key, which is the key, from `seed`."""
         secret = Hash(seed)
         public_key = Bytes(_lean_sphincs_secret_key(bytes(secret)).public_key)
-        instance = super(LeanSphincsKey, cls).__new__(
-            cls, keccak256(public_key)
-        )
+        instance = super(LeanSphincsKey, cls).__new__(cls, public_key)
         instance.seed = secret
         instance.public_key = public_key
         return instance
@@ -240,20 +237,17 @@ class LeanSphincsKey(Hash, Signer):
     def __getnewargs__(self) -> Tuple[Hash]:
         """
         Rebuild the key from its seed when copied or pickled, since its
-        bytes are the hash of the public key, not the seed `__new__`
-        expects.
+        bytes are the public key, not the seed `__new__` expects.
         """
         return (self.seed,)
 
     def sign_message(self, message: Hash) -> Bytes:
         """
-        Sign `message` and return `pk || signature`. The scheme signs a
+        Sign `message` and return the signature. The scheme signs a
         message four bytes longer than a hash, so the signature is over
         `message` followed by four zero bytes.
         """
-        return Bytes(
-            self.public_key + self.signature(bytes(message) + bytes(4))
-        )
+        return self.signature(bytes(message) + bytes(4))
 
     def signature(self, message: bytes) -> Bytes:
         """

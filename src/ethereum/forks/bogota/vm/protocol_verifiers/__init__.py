@@ -7,10 +7,12 @@ as the verifier of a [`PROOF`][p] frame. Any other message call to it,
 from EVM code or as the target of another frame, halts exceptionally.
 
 A proof frame evaluates its protocol verifier natively, without executing
-EVM code and without reading state. The verifier takes the input
-`key (32 bytes) || msg (32 bytes) || proof`, and the frame's claim holds
-if `proof` is a valid signature of `msg` under `key` and the frame's
-remaining execution gas covers the verifier's cost.
+EVM code and without reading state. The verifier takes the frame's
+resolved claim, `k || m || key || msg`, followed by its proof. If the
+frame's remaining execution gas does not cover the verifier's cost, the
+claim fails without verification. Otherwise the claim holds if and only
+if the verifier accepts its input: both verifiers require a 32-byte
+`msg`, and `proof` must be a valid signature of `msg` under `key`.
 
 [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
 [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF

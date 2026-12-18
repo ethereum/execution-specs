@@ -26,7 +26,7 @@ class ReferenceSpec:
 
 
 ref_spec_8141 = ReferenceSpec(
-    "EIPS/eip-8141.md", "a4688c54ca77b8189c0876ad53740409def40a38"
+    "EIPS/eip-8141.md", "17e50434e1fa956e166e6904da52d7d704b8ed87"
 )
 
 
@@ -74,7 +74,15 @@ class Spec:
     REMOVED_P256_VERIFIER = Address(0x81A2)
     LEANSPHINCS_PUBLIC_KEY_LENGTH = 36
     LEANSPHINCS_SIGNATURE_LENGTH = 5_646
-    PROOF_CLAIM_LENGTH = 64
+    # A claim is `k || m || key || msg`, with both lengths from 32 to 64
+    # bytes; a zero `msg` of 32 or 40 bytes stands for the signature hash
+    # of that length.
+    CLAIM_LENGTHS_SIZE = 2
+    MIN_CLAIM_FIELD_LENGTH = 32
+    MAX_CLAIM_FIELD_LENGTH = 64
+    MIN_CLAIM_LENGTH = 66
+    MAX_CLAIM_LENGTH = 130
+    WIDE_SIG_HASH_LENGTH = 40
 
     STATUS_FAILURE = FrameStatus.FAILURE
     STATUS_SUCCESS = FrameStatus.SUCCESS
@@ -91,6 +99,7 @@ class Spec:
     TXPARAM_FRAME_COUNT = 0x09
     TXPARAM_CURRENT_FRAME_INDEX = 0x0A
     TXPARAM_STATE_GAS_LEFT = 0x0B
+    TXPARAM_SIG_HASH_LAST32 = 0x10
 
     # FRAMEPARAM selectors
     FRAMEPARAM_RESOLVED_TARGET = 0x00

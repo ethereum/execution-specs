@@ -14,10 +14,21 @@ Cryptographic hashing functions.
 import hashlib
 
 from Crypto.Hash import keccak as _pycryptodome_keccak
-from ethereum_types.bytes import Bytes32, Bytes64
+from ethereum_types.bytes import Bytes32, Bytes64, FixedBytes
 
 Hash32 = Bytes32
 Hash64 = Bytes64
+
+
+class Hash40(FixedBytes):
+    """
+    Byte array of exactly forty elements.
+    """
+
+    LENGTH = 40
+    """
+    Number of bytes in each instance of this class.
+    """
 
 
 def _hashlib_has_keccak() -> bool:
@@ -93,3 +104,17 @@ def keccak512(buffer: bytes | bytearray) -> Hash64:
 
     """
     return Hash64(_keccak512_digest(buffer))
+
+
+def shake256(buffer: bytes | bytearray, length: int) -> bytes:
+    """
+    Compute the first `length` bytes of the SHAKE256 output of `buffer`,
+    an extendable-output function of [FIPS 202].
+
+    SHAKE256 runs the sponge of [`keccak256`] with a different padding,
+    so even its first 32 bytes differ from the [`keccak256`] digest.
+
+    [`keccak256`]: ref:ethereum.crypto.hash.keccak256
+    [FIPS 202]: https://csrc.nist.gov/pubs/fips/202/final
+    """
+    return hashlib.shake_256(buffer).digest(length)
