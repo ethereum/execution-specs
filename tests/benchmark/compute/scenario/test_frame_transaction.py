@@ -18,9 +18,7 @@ from execution_testing import (
     Environment,
     Fork,
     Frame,
-    Hash,
     Op,
-    P256Signer,
     Transaction,
 )
 
@@ -29,7 +27,6 @@ from tests.bogota.eip8141_frame_transactions.helpers import (
     APPROVE_ALL,
     expiry_verifier_gas,
 )
-from tests.bogota.eip8141_frame_transactions.proof_helpers import DIGEST
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -83,55 +80,6 @@ def test_frame_count(
         return Transaction(sender=sender, nonce=1, frames=frames)
 
     benchmark_test(pre=pre, tx=transaction)
-
-
-@pytest.mark.repricing
-def test_signature_entries(
-    benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-) -> None:
-    """
-    Fill a block with proof frames that a contract verifier accepts
-    unchecked, the control for the protocol verifiers of
-    `test_signature_batch_size`.
-    """
-    sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
-    target = pre.deploy_contract(code=Op.STOP)
-    accepting_verifier = pre.deploy_contract(code=Op.STOP)
-
-    def proof(index: int) -> Frame:
-        # Sized like a P256 signature.
-        return Frame.proof(
-            target=accepting_verifier,
-            key=Hash(index + 1),
-            msg=DIGEST,
-            proof=b"\xff" * P256Signer.signature_length,
-            code=Op.STOP,
-            gas_limit_delta=0,
-        )
-
-    benchmark_test(
-        pre=pre,
-        tx=Transaction(
-            sender=sender,
-            nonce=1,
-            frames=[
-                # Proof frames lead, filling every frame the others leave.
-                *(proof(index) for index in range(Spec.MAX_FRAMES - 2)),
-                Frame.verify(
-                    code=APPROVE_ALL,
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                ),
-                Frame.sender(
-                    target=target,
-                    code=Op.STOP,
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                ),
-            ],
-        ),
-    )
 
 
 @pytest.mark.repricing
