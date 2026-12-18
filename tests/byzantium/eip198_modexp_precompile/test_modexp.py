@@ -470,6 +470,22 @@ REFERENCE_SPEC_VERSION = "5c8f066acb210c704ef80c1033a941aa5374aac5"
             )
             for words in word_counts
         ],
+        # In a multiplication of 8 words in blocks of 4, the carries of the
+        # second block's rows add to a nonzero word above them.
+        pytest.param(
+            ModExpInput(
+                base="ff" * 40 + "7f" + "ff" * 23,
+                exponent="ff" * 8,
+                modulus="ff" * 63 + "fd",
+            ),
+            ModExpOutput(
+                returned_data="0xaba6e8af2f8b996cf880cba00122b0e9"
+                "771f104c0cf4844c9d45967e5d0860f7"
+                "48dadfc7f7ce30b155949587f7b5cd1f"
+                "2abcd1fc4f9f287a72a29b6d32883fcc"
+            ),
+            id="mod-all-ones-minus-two-8-words",
+        ),
     ],
     ids=lambda param: param.__repr__(),  # only required to remove parameter
     # names (input/output)
