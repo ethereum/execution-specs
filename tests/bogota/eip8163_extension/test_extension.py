@@ -4,12 +4,9 @@ Tests for [EIP-8163: Reserve EXTENSION (0xae) opcode](https://eips.ethereum.org/
 EXTENSION behaves exactly like INVALID on chains with no extensions
 defined for it, Ethereum L1 included, and the byte is neutral to
 JUMPDEST analysis everywhere. All assertions here hold on any
-EIP-8163-conformant EVM, including chains that define extensions.
-
-These tests do not assert the non-existence of extensions that would
-be conformant but are undefined today: there is no way to
-forward-guess under what conditions such an extension would succeed,
-and no point in testing it.
+EIP-8163-conformant EVM, including chains that define extensions,
+except where explicitly noted. Such chains are expected to update the
+parametrization of the noted tests to pass.
 """
 
 import pytest
@@ -40,6 +37,9 @@ value_code_untouched = 0xBA5E
     "opcode,success,all_gas_consumed",
     [
         pytest.param(Op.EXTENSION, False, True),
+        pytest.param(
+            Op.PUSH0 * 2 + Op.EXTENSION, False, True, id="EXTENSION_operands"
+        ),
         pytest.param(Op.INVALID, False, True),
         pytest.param(Op.REVERT(0, 0), False, False, id="REVERT"),
         pytest.param(Op.JUMPDEST, True, False),
@@ -54,18 +54,18 @@ def test_top_level_call(
     all_gas_consumed: bool,
 ) -> None:
     """
-    Call a contract whose whole code is the single tested byte.
+    Call a contract whose whole code is the tested bytecode.
 
     EXTENSION behaves as INVALID, JUMPDEST as sanity check.
     """
     contract_address = pre.deploy_contract(code=opcode)
 
-    # One gas more than the code needs, so a normal halt refunds exactly
-    # that gas while an exceptional halt consumes it with the rest.
+    # Twice the gas the code needs, so a normal halt or a revert refunds
+    # the spare half while an exceptional halt consumes it with the rest.
     execution_gas = (
         fork.transaction_intrinsic_cost_calculator()() + opcode.gas_cost(fork)
     )
-    gas_limit = execution_gas + 1
+    gas_limit = 2 * execution_gas
     tx = Transaction(
         gas_limit=gas_limit,
         to=contract_address,
@@ -86,6 +86,7 @@ def test_top_level_call(
     [
         pytest.param(Op.JUMPDEST, True),
         pytest.param(Op.PUSH1(0x5B), False, id="push_data_0x5b"),
+        pytest.param(Op.PUSH2 + Op.JUMPDEST, False, id="truncated_push2"),
     ],
 )
 @pytest.mark.parametrize(
@@ -95,8 +96,8 @@ def test_top_level_call(
         Op.STOP,
         Op.ADD,
         Op.JUMPDEST,
-        pytest.param(Op.PUSH1(0), id="PUSH1"),
-        pytest.param(Op.PUSH32(0), id="PUSH32"),
+        pytest.param(Op.PUSH1(0x60), id="PUSH1"),
+        pytest.param(Op.PUSH32(0x60), id="PUSH32"),
         Op.EXTENSION,
         Op.SELFDESTRUCT,
     ],
@@ -112,7 +113,7 @@ def test_jumpdest_analysis_neutrality(
     Jump over an EXTENSION byte to a destination right behind it.
 
     JUMPDEST analysis ignores EXTENSION: a JUMPDEST behind EXTENSION
-    is a valid destination and a 0x5b held as PUSH1 data behind
+    is a valid destination and a 0x5b held as PUSH data behind
     EXTENSION is not. EXTENSION is never executed. Only JUMPDEST, the
     PUSH opcodes and EXTENSION itself matter to the analysis of the
     byte behind EXTENSION; every other byte is data to it.
@@ -194,3 +195,46 @@ def test_solo_extension_bytes(
         post={contract_address: Account(storage={slot_code_worked: value})},
         tx=tx,
     )
+
+
+@pytest.mark.parametrize(
+    "following",
+    [pytest.param(bytes([b]), id=f"0x{b:02x}") for b in range(0x100)],
+)
+def test_extension_followed_by_any_byte(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    following: bytes,
+) -> None:
+    """
+    Execute EXTENSION followed by each possible byte, expect it to
+    halt exceptionally always.
+
+    Chains that define extensions need to update the parametrization
+    of this test.
+    """
+    stack_fill = Op.PUSH1(1) * 256
+    push_data_immediates = Op.STOP * 32
+    contract_address = pre.deploy_contract(
+        code=stack_fill + Op.EXTENSION + following + push_data_immediates
+    )
+
+    # Gas to spare behind EXTENSION, so only an exceptional halt
+    # consumes the whole gas limit.
+    gas_limit = (
+        fork.transaction_intrinsic_cost_calculator()()
+        + (stack_fill + Op.EXTENSION).gas_cost(fork)
+        + 100_000
+    )
+    tx = Transaction(
+        gas_limit=gas_limit,
+        to=contract_address,
+        sender=pre.fund_eoa(),
+        expected_receipt=TransactionReceipt(
+            status=0,
+            cumulative_gas_used=gas_limit,
+        ),
+    )
+
+    state_test(pre=pre, post={}, tx=tx)
