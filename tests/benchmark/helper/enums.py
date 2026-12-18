@@ -17,14 +17,6 @@ TransactionResult = TxOutcome
 """Alias for the framework outcome enum used to bill transaction gas."""
 
 
-class ReturnDataStyle(Enum):
-    """Helper enum to specify how return data is returned to the caller."""
-
-    RETURN = auto()
-    REVERT = auto()
-    IDENTITY = auto()
-
-
 class CacheStrategy(str, Enum):
     """Defines cache assumptions for benchmarked state access."""
 
