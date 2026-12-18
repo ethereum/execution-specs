@@ -157,6 +157,21 @@ def ether_transfer_case(
     ],
 )
 @pytest.mark.parametrize("warm_access", [False, True])
+@pytest.mark.filter_combinations(
+    lambda case_id, receiver_account_type, **_: (
+        case_id != "a_to_a" or receiver_account_type.balance > 0
+    ),
+    reason="sending to self has no receiver account",
+)
+@pytest.mark.filter_combinations(
+    lambda case_id, transfer_amount, receiver_account_type, **_: not (
+        case_id == "a_to_b"
+        and transfer_amount > 0
+        and receiver_account_type.balance == 0
+        and not receiver_account_type.delegated
+    ),
+    reason="only the first transfer creates the single receiver",
+)
 def test_ether_transfers(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
