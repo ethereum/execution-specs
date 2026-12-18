@@ -4982,6 +4982,9 @@ def test_bal_storage_slot_numeric_ordering(
         ),
     ],
 )
+# From Bogota the cap has a fixed allowance (EIP-8483) that no gas limit
+# this small reaches; the Bogota boundary is tested with EIP-8483.
+@pytest.mark.valid_until("Amsterdam")
 def test_bal_gas_limit_boundary(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
@@ -5102,6 +5105,9 @@ def test_bal_gas_limit_boundary(
         ),
     ],
 )
+# From Bogota the cap has a fixed allowance (EIP-8483) that no gas limit
+# this small reaches; the Bogota boundary is tested with EIP-8483.
+@pytest.mark.valid_until("Amsterdam")
 def test_bal_gas_limit_boundary_storage_keys(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,

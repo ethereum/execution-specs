@@ -54,6 +54,10 @@ BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
 EXCESS_PRE_FORK = 2**256 - 2
 PRE_FORK_PQ_REGISTRATION_REQUEST_FEE = 500_000_000_000_000
 
+# Block access list items allowed on top of those the block gas limit pays
+# for, to absorb the items of system calls.
+BAL_SYSTEM_ITEMS = 12_000
+
 
 class LeanXmssPublicKey(FixedSizeBytes[36]):  # type: ignore
     """A leanXMSS public key: 18-byte root followed by 18-byte parameter."""
@@ -271,6 +275,18 @@ class EIP8483(BaseFork):
             super(EIP8483, cls).empty_block_bal_item_count()
             + ValidatorPQRegistrationRequest.empty_block_bal_item_count()
             + BuilderPQRegistrationRequest.empty_block_bal_item_count()
+        )
+
+    @classmethod
+    def block_access_list_item_limit(cls, block_gas_limit: int) -> int:
+        """
+        Allow `BAL_SYSTEM_ITEMS` items on top of those the block gas limit
+        pays for, for the items of system calls, which pay no block gas. The
+        largest is a full dequeue of both registration queues.
+        """
+        return (
+            super(EIP8483, cls).block_access_list_item_limit(block_gas_limit)
+            + BAL_SYSTEM_ITEMS
         )
 
     @classmethod
