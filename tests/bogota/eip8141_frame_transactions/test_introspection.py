@@ -556,6 +556,7 @@ def test_introspection_halts(
             id="tail_zero_padded",
         ),
         pytest.param(2, 64, 0, id="past_the_end"),
+        pytest.param(2, 2**64, 0, id="offset_beyond_64_bits"),
         pytest.param(1, 0, 0, id="empty_frame_data"),
     ],
 )
