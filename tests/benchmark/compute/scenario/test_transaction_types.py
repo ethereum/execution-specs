@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Generator, List, Tuple
 
 import pytest
+from _pytest.mark import ParameterSet
 from execution_testing import (
     AccessList,
     Account,
@@ -128,33 +129,48 @@ def ether_transfer_case(
     return senders, receivers
 
 
-@pytest.mark.parametrize(
-    "case_id",
-    [
+def ether_transfer_cases() -> List[ParameterSet]:
+    """Return the sender, receiver and amount combinations that differ."""
+    receiver_account_types = {
+        "empty_account": ReceiverAccountType(balance=0, delegated=False),
+        "non_empty_account": ReceiverAccountType(balance=1, delegated=False),
+        "delegated_account": ReceiverAccountType(balance=0, delegated=True),
+    }
+    cases = []
+    for case_id in [
         "a_to_a",
         "a_to_b",
         "diff_acc_to_b",
         "a_to_diff_acc",
         "diff_acc_to_diff_acc",
-    ],
-)
-@pytest.mark.parametrize("transfer_amount", [0, 1])
+    ]:
+        for transfer_amount in [0, 1]:
+            for receiver_id, receiver in receiver_account_types.items():
+                if case_id == "a_to_a" and receiver_id != "non_empty_account":
+                    # Sending to self has no receiver account.
+                    continue
+                if (
+                    case_id == "a_to_b"
+                    and transfer_amount > 0
+                    and receiver_id == "empty_account"
+                ):
+                    # Only the first transfer creates the receiver, so it is
+                    # no slower than a non-empty one.
+                    continue
+                cases.append(
+                    pytest.param(
+                        case_id,
+                        transfer_amount,
+                        receiver,
+                        id=f"{receiver_id}-transfer_amount_{transfer_amount}"
+                        f"-case_id_{case_id}",
+                    )
+                )
+    return cases
+
+
 @pytest.mark.parametrize(
-    "receiver_account_type",
-    [
-        pytest.param(
-            ReceiverAccountType(balance=0, delegated=False),
-            id="empty_account",
-        ),
-        pytest.param(
-            ReceiverAccountType(balance=1, delegated=False),
-            id="non_empty_account",
-        ),
-        pytest.param(
-            ReceiverAccountType(balance=0, delegated=True),
-            id="delegated_account",
-        ),
-    ],
+    "case_id,transfer_amount,receiver_account_type", ether_transfer_cases()
 )
 @pytest.mark.parametrize("warm_access", [False, True])
 def test_ether_transfers(
