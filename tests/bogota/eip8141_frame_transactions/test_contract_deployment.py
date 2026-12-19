@@ -242,50 +242,72 @@ def test_deploy_sender_code_after_failed_deploy(
 
 
 @pytest.mark.parametrize(
-    "failed_deploy_ending",
+    "deploy_ending,deploy_stands",
     [
-        pytest.param(Op.REVERT(0, 0), id="reverts_after_deploy"),
-        pytest.param(Om.OOG, id="out_of_gas_after_deploy"),
+        pytest.param(
+            Op.REVERT(0, 0),
+            False,
+            id="reverts_after_deploy",
+            marks=pytest.mark.exception_test,
+        ),
+        pytest.param(
+            Om.OOG,
+            False,
+            id="out_of_gas_after_deploy",
+            marks=pytest.mark.exception_test,
+        ),
+        pytest.param(Op.STOP, True, id="deploy_stands"),
     ],
 )
-@pytest.mark.exception_test
 @pytest.mark.valid_from("Bogota")
 def test_verify_after_failed_deploy_runs_default_code(
     state_test: StateTestFiller,
     pre: Alloc,
     factory: Address,
-    failed_deploy_ending: Bytecode,
+    deploy_ending: Bytecode,
+    deploy_stands: bool,
 ) -> None:
     """
     Reject a transaction whose sender's `VERIFY` frame follows a failed
     deploy of its code: the frame runs the default code, which cannot
     prove a claim for a sender without a key.
+
+    The `deploy_stands` control keeps the same deploy and accepts the
+    transaction, so a rejection can only come from the rollback.
     """
-    initcode = Initcode(deploy_code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION))
+    runtime = Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION)
+    initcode = Initcode(deploy_code=runtime)
     sponsor = pre.fund_eoa()
     salt = Hash(sponsor, left_padding=True)
     sender = compute_create2_address(factory, salt, initcode)
-    failed_deploy = pre.deploy_contract(
-        code=factory_call_then(factory, failed_deploy_ending)
+    deploy = pre.deploy_contract(
+        code=factory_call_then(factory, deploy_ending)
     )
 
     tx = Transaction(
         sender=sender,
         frames=[
             Frame.proof(sponsor),
-            Frame.default(
-                target=failed_deploy, data=bytes(salt) + bytes(initcode)
-            ),
+            Frame.default(target=deploy, data=bytes(salt) + bytes(initcode)),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=sponsor),
         ],
-        # Only the sender's `VERIFY` frame fails: had the deploy stood,
-        # its code would approve execution, the sponsor would approve
-        # payment, and the transaction would be valid.
-        error=TransactionException.TYPE_6_INVALID_FRAME_EXECUTION,
+        # Only the sender's `VERIFY` frame can fail: with the deploy
+        # standing, its code approves execution and the sponsor approves
+        # payment.
+        error=(
+            None
+            if deploy_stands
+            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
+        ),
     )
 
-    state_test(pre=pre, tx=tx, post={})
+    post: dict[Address, Account] = {}
+    if deploy_stands:
+        # The deployment sets the new account's nonce to one, and the
+        # payment approval increments it.
+        post[sender] = Account(code=runtime, nonce=2)
+    state_test(pre=pre, tx=tx, post=post)
 
 
 @pytest.mark.with_all_create_opcodes

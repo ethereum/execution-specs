@@ -189,6 +189,7 @@ def test_same_frame_refill(
         "initcode_halts",
         "code_deposit_unaffordable",
         "initcode_reverts_at_funded_address",
+        "account_creation_exact",
         "account_creation_unaffordable",
     ],
 )
@@ -210,6 +211,7 @@ def test_failed_create_refill(
     if child_outcome in (
         "created",
         "code_deposit_unaffordable",
+        "account_creation_exact",
         "account_creation_unaffordable",
     ):
         initcode = Initcode(deploy_code=runtime)
@@ -236,12 +238,15 @@ def test_failed_create_refill(
     )
     # The pool covers the create's state gas exactly, or falls one unit
     # short of the code deposit or of the account creation charged
-    # before it.
+    # before it. Covering the account creation exactly pays it, leaving
+    # nothing for the code deposit.
     deploy_state_gas = create.state_cost(fork) + Initcode(
         deploy_code=runtime
     ).state_cost(fork)
     if child_outcome == "code_deposit_unaffordable":
         pool = deploy_state_gas - 1
+    elif child_outcome == "account_creation_exact":
+        pool = create.state_cost(fork)
     elif child_outcome == "account_creation_unaffordable":
         pool = create.state_cost(fork) - 1
     else:
@@ -308,7 +313,9 @@ def test_failed_create_refill(
                 outcome=(
                     FrameOutcome.HALT if frame_halts else FrameOutcome.SUCCESS
                 ),
-                pin_gas=False,
+                # A halting frame forfeits its whole execution budget,
+                # which is all that tells a halt from a revert here.
+                pin_gas=frame_halts,
             ),
         ],
     ).resolve_frames(fork)
@@ -317,7 +324,9 @@ def test_failed_create_refill(
         pre=pre,
         tx=tx,
         post={
-            creator: Account(storage=storage),
+            # A create that starts bumps the creator's nonce even when
+            # the child fails; the halted frame never starts one.
+            creator: Account(nonce=1 if frame_halts else 2, storage=storage),
             created: created_account,
         },
     )
