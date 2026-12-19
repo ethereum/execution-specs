@@ -21,6 +21,7 @@ from execution_testing import (
     BlockException,
     EIPChecklist,
     Environment,
+    Header,
     RefundTypes,
     Transaction,
     TransactionException,
@@ -105,9 +106,6 @@ def test_trailing_tx_admission_at_fork_transition(
         to=stop_address,
         gas_limit=trailing_tx_gas_limit,
         sender=pre.fund_eoa(),
-        error=TransactionException.GAS_ALLOWANCE_EXCEEDED
-        if block_is_invalid
-        else None,
     )
 
     # Sized against the post-refund accumulator, which only the
@@ -117,6 +115,11 @@ def test_trailing_tx_admission_at_fork_transition(
         + trailing_tx_gas_limit
         + block_gas_limit_delta
     )
+    # A rejected block must carry the header a client without the rule
+    # would build, or a header mismatch rejects it for any client. Build
+    # the block under a gas limit that admits the trailing tx, then ship
+    # it under the real, smaller gas limit.
+    fill_gas_limit = block_gas_limit - min(block_gas_limit_delta, 0)
 
     blockchain_test(
         pre=pre,
@@ -124,7 +127,10 @@ def test_trailing_tx_admission_at_fork_transition(
             Block(
                 timestamp=timestamp,
                 txs=[refund_tx, trailing_tx],
-                gas_limit=block_gas_limit,
+                gas_limit=fill_gas_limit,
+                rlp_modifier=Header(gas_limit=block_gas_limit)
+                if block_is_invalid
+                else None,
                 exception=[
                     BlockException.GAS_USED_OVERFLOW,
                     TransactionException.GAS_ALLOWANCE_EXCEEDED,
