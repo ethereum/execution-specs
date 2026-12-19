@@ -281,7 +281,7 @@ def test_empty_account_read_where_one_is_expected_fills(
         client_backend,
         statuses_per_block=[[1]],
         phases=[TestPhase.EXECUTION],
-        post=Alloc({Address(0x0A): Account(balance=0)}),
+        post=Alloc({Address(0x0A): Account.EMPTY}),
     )
     assert isinstance(result.fixture, BlockchainEngineStatefulFixture)
 

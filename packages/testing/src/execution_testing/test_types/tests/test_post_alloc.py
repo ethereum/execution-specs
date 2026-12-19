@@ -4,6 +4,7 @@ from typing import Type
 
 import pytest
 
+from execution_testing.base_types import Storage
 from execution_testing.test_types import Account, Alloc, EmptyPostStateContext
 
 
@@ -132,6 +133,46 @@ def alloc(request: pytest.FixtureRequest) -> Alloc:
                 }
             },
             Account.NonceMismatchError,
+        ),
+        # Account should be empty and is in alloc with nothing in it
+        (
+            {"0x000000000000000000000000000000000000000a": Account.EMPTY},
+            {"0x000000000000000000000000000000000000000A": {}},
+            None,
+        ),
+        # Account should be empty but is not in alloc
+        (
+            {"0x000000000000000000000000000000000000000a": Account.EMPTY},
+            {"0x000000000000000000000000000000000000000B": {}},
+            Alloc.MissingAccountError,
+        ),
+        # Account should be empty but has a nonce
+        (
+            {"0x000000000000000000000000000000000000000a": Account.EMPTY},
+            {"0x000000000000000000000000000000000000000A": {"nonce": "1"}},
+            Account.NonceMismatchError,
+        ),
+        # Account should be empty but has a balance
+        (
+            {"0x000000000000000000000000000000000000000a": Account.EMPTY},
+            {"0x000000000000000000000000000000000000000A": {"balance": "1"}},
+            Account.BalanceMismatchError,
+        ),
+        # Account should be empty but has code
+        (
+            {"0x000000000000000000000000000000000000000a": Account.EMPTY},
+            {"0x000000000000000000000000000000000000000A": {"code": "0x00"}},
+            Account.CodeMismatchError,
+        ),
+        # Account should be empty but has storage
+        (
+            {"0x000000000000000000000000000000000000000a": Account.EMPTY},
+            {
+                "0x000000000000000000000000000000000000000A": {
+                    "storage": {0: 1}
+                }
+            },
+            Storage.KeyValueMismatchError,
         ),
     ],
     indirect=["post", "alloc"],
