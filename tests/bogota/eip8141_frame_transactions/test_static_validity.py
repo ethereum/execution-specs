@@ -31,6 +31,7 @@ from execution_testing import (
     Address,
     Alloc,
     Bytes,
+    Environment,
     Fork,
     Frame,
     Hash,
@@ -401,20 +402,16 @@ FRAME_CASES = [
         id="approval_scope_after_batch_terminator",
     ),
     pytest.param(
-        # Each frame's gas limit fits into 64 bits, but the total
-        # frame gas must as well.
-        # Execution gas this large also exceeds the EIP-7825 cap, which
-        # a client may check first. The budgets also exceed the block's
-        # gas capacity, but that check depends on the block, so it
-        # follows static validity.
+        # Each frame's gas limit fits into 64 bits, but their total does
+        # not, so a client summing in 64 bits must not wrap it below the
+        # EIP-7825 cap. The budgets also exceed the block's gas capacity,
+        # but that check depends on the block, so it follows static
+        # validity.
         [
             Frame.verify(),
             Frame.default(gas_limit=2**64 - 1),
         ],
-        [
-            TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-            TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM,
-        ],
+        TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM,
         id="frame_gas_sum_overflows",
         marks=[
             pytest.mark.exception_test,
@@ -427,15 +424,15 @@ FRAME_CASES = [
         ],
     ),
     pytest.param(
-        # The total sums both dimensions, so a state budget drives
-        # the same overflow. The budgets also exceed the block's gas
+        # As above with a state budget, whose total the EIP-8037 cap
+        # bounds instead. The budgets also exceed the block's gas
         # capacity, but that check depends on the block, so it follows
         # static validity.
         [
             Frame.verify(),
             Frame.default(state_gas_limit=2**64 - 1),
         ],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM,
         id="frame_state_gas_sum_overflows",
         marks=[
             pytest.mark.exception_test,
@@ -449,18 +446,15 @@ FRAME_CASES = [
     ),
     pytest.param(
         # Each dimension's budget fits into 64 bits on its own; only
-        # their cross-dimension sum overflows. The execution total also
-        # exceeds the EIP-7825 cap, which a client may check first. The
-        # budgets also exceed the block's gas capacity, but that check
-        # depends on the block, so it follows static validity.
+        # their cross-dimension sum overflows. The execution total alone
+        # exceeds the EIP-7825 cap. The budgets also exceed the block's
+        # gas capacity, but that check depends on the block, so it
+        # follows static validity.
         [
             Frame.verify(),
             Frame.default(gas_limit=2**63, state_gas_limit=2**63),
         ],
-        [
-            TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-            TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM,
-        ],
+        TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM,
         id="frame_gas_cross_dimension_sum_overflows",
         marks=[
             pytest.mark.exception_test,
@@ -474,17 +468,16 @@ FRAME_CASES = [
     ),
     pytest.param(
         # As above, but the execution total stays within the EIP-7825
-        # cap, which state gas is exempt from, so the sum overflow is
-        # the only static rule broken. Each frame's budgets fit into 64
-        # bits on their own; only the running total across both frames
-        # reaches exactly 2**64, one past the largest 64-bit value.
+        # cap, which state gas is exempt from. The running total across
+        # both frames reaches exactly 2**64, which a client summing in 64
+        # bits wraps to zero, below the EIP-8037 cap the total breaks.
         # The budgets also exceed the block's gas capacity, but that check
         # depends on the block, so it follows static validity.
         [
             Frame.verify(gas_limit=2**20, state_gas_limit=0),
             Frame.default(gas_limit=0, state_gas_limit=2**64 - 2**20),
         ],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM,
         id="frame_gas_cross_dimension_sum_overflows_within_gas_cap",
         marks=[
             pytest.mark.exception_test,
@@ -596,10 +589,9 @@ FRAME_CASES = [
     ),
     pytest.param(
         # A client that decodes the gas limits to 64 bits cannot decode
-        # this one, nor read a block body holding it. The EIP bounds
-        # only the total frame gas, so a client that decodes to a wider
-        # type rejects the total instead, or the EIP-7825 cap, which
-        # this execution gas also exceeds.
+        # this one, nor read a block body holding it. A client that
+        # decodes to a wider type rejects it by the EIP-7825 cap
+        # instead.
         [Frame.verify(), Frame.default(gas_limit=2**64)],
         [
             TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
@@ -618,12 +610,13 @@ FRAME_CASES = [
         ],
     ),
     pytest.param(
-        # As above: too wide to decode to 64 bits, and over the total
-        # frame gas bound for a client that decodes to a wider type.
+        # As above: too wide to decode to 64 bits, and over the EIP-8037
+        # cap for a client that decodes to a wider type.
         [Frame.verify(), Frame.default(state_gas_limit=2**64)],
         [
             TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
             TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED,
+            TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM,
         ],
         id="frame_state_gas_above_64_bits",
         marks=[
@@ -644,7 +637,9 @@ the nearest-valid counterpart of a rejected case.
 """
 
 
-def covering_max_fee(fork: Fork, sender: EOA, frames: List[Frame]) -> int:
+def covering_max_fee(
+    fork: Fork, sender: EOA | Address, frames: List[Frame]
+) -> int:
     """
     Return the default `max_fee`, raised to the fee the frames' declared
     budgets require, so the fee budget check never adds a second reason
@@ -1023,6 +1018,140 @@ def test_gas_limit_cap_exempts_state_gas_transaction(
         sender=sender,
         nonce=1,
         frames=[Frame.verify(gas_limit=cap - intrinsic, state_gas_limit=cap)],
+    )
+
+    transaction_test(pre=pre, tx=tx)
+
+
+def total_gas_cap_frames(
+    fork: Fork, anchor: str, cap_excess: int
+) -> List[Frame]:
+    """
+    Return frames whose state budget lifts the transaction's total gas
+    limit exactly onto the EIP-8037 cap, or `cap_excess` past it, with
+    the execution dimension set by the standard side or by a binding
+    calldata floor.
+    """
+    total_cap = fork.transaction_total_gas_limit_cap()
+    assert total_cap is not None
+    intrinsic = fork.frame_transaction_intrinsic_cost_calculator()
+    floor = fork.frame_transaction_data_floor_cost_calculator()
+
+    def frames(state_gas_limit: int) -> List[Frame]:
+        frames = [Frame.verify(state_gas_limit=state_gas_limit)]
+        if anchor == "calldata_floor":
+            frames.append(Frame.default(gas_limit=0, data=bytes(10_000)))
+        return frames
+
+    # A placeholder budget as wide when encoded as the final one, so the
+    # floor, which prices the encoding, stays the same.
+    placeholder = 2**31
+    sized = frames(placeholder)
+    # The premise of each anchor: whether the floor binds.
+    standard = intrinsic(
+        frames=sized, return_cost_deducted_prior_execution=True
+    ) + sum(int(frame.gas_limit) for frame in sized)
+    assert (floor(frames=sized) > standard) == (anchor == "calldata_floor")
+    # The state budget adds to the total gas limit as it is.
+    state_gas_limit = (
+        total_cap - (intrinsic(frames=sized) - placeholder) + cap_excess
+    )
+    capped = frames(state_gas_limit)
+    assert intrinsic(frames=capped) == total_cap + cap_excess
+    return capped
+
+
+TOTAL_GAS_CAP_CASES = [
+    pytest.param(anchor, cap_excess, error, id=f"{anchor}_{case}", marks=marks)
+    for anchor in ("standard", "calldata_floor")
+    for cap_excess, error, case, marks in (
+        (0, None, "at_cap", ()),
+        (
+            1,
+            TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM,
+            "above_cap",
+            pytest.mark.exception_test,
+        ),
+    )
+]
+"""
+The side setting the execution dimension, the gas in excess of the
+EIP-8037 cap that the state budget adds to it, and the exception the
+excess must be rejected with.
+"""
+
+
+@pytest.mark.execute(
+    pytest.mark.skip(
+        reason="Requires block gas limit above TX_MAX_TOTAL_GAS_LIMIT"
+    )
+)
+@pytest.mark.parametrize("anchor,cap_excess,error", TOTAL_GAS_CAP_CASES)
+def test_total_gas_limit_cap_from_state_gas(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    anchor: str,
+    cap_excess: int,
+    error: Optional[TransactionException],
+) -> None:
+    """
+    Size a state gas budget so the transaction's total gas limit, its
+    execution dimension plus its state budgets, lands exactly on the
+    EIP-8037 cap, or one above it, while the execution dimension stays
+    within the EIP-7825 cap.
+    """
+    total_cap = fork.transaction_total_gas_limit_cap()
+    assert total_cap is not None
+    sender = pre.deploy_contract(
+        code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT),
+        balance=10**18,
+    )
+    frames = total_gas_cap_frames(fork, anchor, cap_excess)
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=frames,
+        max_fee=covering_max_fee(fork, sender, frames),
+        error=error,
+    )
+
+    state_test(
+        # The block has room for the above-cap transaction, so only the
+        # cap rejects it.
+        env=Environment(gas_limit=2 * total_cap),
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce=1 if error else 2)},
+    )
+
+
+@pytest.mark.parametrize("anchor,cap_excess,error", TOTAL_GAS_CAP_CASES)
+def test_total_gas_limit_cap_from_state_gas_transaction(
+    transaction_test: TransactionTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    anchor: str,
+    cap_excess: int,
+    error: Optional[TransactionException],
+) -> None:
+    """
+    Assert the same total gas cap rule as
+    `test_total_gas_limit_cap_from_state_gas` on the transaction itself
+    rather than on a block containing it; see the module docstring for
+    why every static case fills both formats.
+    """
+    sender = pre.deploy_contract(
+        code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT),
+        balance=10**18,
+    )
+    frames = total_gas_cap_frames(fork, anchor, cap_excess)
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        frames=frames,
+        max_fee=covering_max_fee(fork, sender, frames),
+        error=error,
     )
 
     transaction_test(pre=pre, tx=tx)
