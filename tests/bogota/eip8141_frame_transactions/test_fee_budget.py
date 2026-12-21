@@ -430,19 +430,19 @@ def test_gasprice(
 @pytest.mark.parametrize(
     "wrapping_product",
     [
-        # 2**255 times even gas is 0 mod 2**w, w <= 256: catches truncation.
+        # 2**127 times even gas is 0 mod 2**w, w <= 128: catches truncation.
         pytest.param("both_products", id="both_products"),
         pytest.param("max_gas_product", id="max_gas_product"),
         pytest.param("gas_used_product", id="gas_used_product"),
     ],
 )
-def test_tip_products_beyond_256_bits(
+def test_tip_products_beyond_128_bits(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     wrapping_product: str,
 ) -> None:
-    """Cap tip products past 256 bits by budget and escrow, never wrap them."""
+    """Cap tip products past 128 bits by budget and escrow, never wrap them."""
     sender = pre.fund_eoa(amount=FUNDS)
     # Store the sender's escrow (the sender starts warm) and `GASPRICE`.
     probe_code = (
@@ -483,15 +483,15 @@ def test_tip_products_beyond_256_bits(
     fees = fee_budget(fork, sender, resolved.frames)
     max_gas, required_max_fee = fees.max_gas, fees.required_max_fee
     gas_used = resolved.frame_settlement(fork).payer_gas_used()
-    # A single case takes the least tip per gas lifting its product to 2**256.
+    # A single case takes the least tip per gas lifting its product to 2**128.
     if wrapping_product == "both_products":
-        # `2**255` times an even gas amount is 0 mod `2**256`.
+        # `2**127` times an even gas amount is 0 mod `2**128`.
         assert max_gas % 2 == 0 and gas_used % 2 == 0
-        priority_fee = 2**255
+        priority_fee = 2**127
     elif wrapping_product == "max_gas_product":
-        priority_fee = -(-(2**256) // max_gas)
+        priority_fee = -(-(2**128) // max_gas)
     elif wrapping_product == "gas_used_product":
-        priority_fee = -(-(2**256) // gas_used)
+        priority_fee = -(-(2**128) // gas_used)
     else:
         raise ValueError(f"unknown wrapping_product: {wrapping_product}")
     max_fee = required_max_fee + PRIORITY_FEE * max_gas
@@ -511,9 +511,9 @@ def test_tip_products_beyond_256_bits(
     assert priority_fee * gas_used >= tip
     # Premise: each case's named products wrap below their caps.
     assert (
-        (priority_fee * max_gas) % 2**256 < max_fee - required_max_fee
+        (priority_fee * max_gas) % 2**128 < max_fee - required_max_fee
     ) == (wrapping_product in ("both_products", "max_gas_product"))
-    assert ((priority_fee * gas_used) % 2**256 < tip) == (
+    assert ((priority_fee * gas_used) % 2**128 < tip) == (
         wrapping_product in ("both_products", "gas_used_product")
     )
 

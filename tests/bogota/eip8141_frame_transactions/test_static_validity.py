@@ -96,6 +96,14 @@ TX_FIELD_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
+        # Both fee fields must fit 128 bits, so no fee product overflows
+        # 256 bits.
+        dict(max_fee=2**128),
+        TransactionException.GASPRICE_OVERFLOW,
+        id="max_fee_above_128_bits",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
         # Clients decode both fee fields to 256 bits, so a wider value
         # is a decoding error there, not a validity one.
         dict(max_fee=2**256),
@@ -107,11 +115,17 @@ TX_FIELD_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # Only the `max_fee` budget caps the tip, so no tip per gas is
-        # too high for it.
-        dict(max_priority_fee_per_gas=2**256 - 1),
+        # Only the `max_fee` budget caps the tip, so no tip per gas that
+        # fits 128 bits is too high for it.
+        dict(max_priority_fee_per_gas=2**128 - 1),
         None,
         id="priority_fee_at_max",
+    ),
+    pytest.param(
+        dict(max_priority_fee_per_gas=2**128),
+        TransactionException.PRIORITY_OVERFLOW,
+        id="priority_fee_above_128_bits",
+        marks=pytest.mark.exception_test,
     ),
     pytest.param(
         dict(max_priority_fee_per_gas=2**256),

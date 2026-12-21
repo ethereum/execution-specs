@@ -718,9 +718,10 @@ def validate_frame_transaction(
     if tx.nonce >= U256(U64.MAX_VALUE):
         raise NonceOverflowError("Nonce too high")
 
-    if tx.fees.max_fee > Uint(U256.MAX_VALUE):
+    # Both fee fields fit 128 bits, so no fee product overflows 256.
+    if tx.fees.max_fee >= Uint(2**128):
         raise FeeOverflowError("Max fee too high")
-    if tx.fees.max_priority_fee_per_gas > Uint(U256.MAX_VALUE):
+    if tx.fees.max_priority_fee_per_gas >= Uint(2**128):
         raise FeeOverflowError("Max priority fee per gas too high")
 
     blob_count = len(tx.blob_versioned_hashes)
