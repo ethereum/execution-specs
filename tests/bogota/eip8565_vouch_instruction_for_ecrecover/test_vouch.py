@@ -14,6 +14,7 @@ from execution_testing import (
     Address,
     Alloc,
     Bytecode,
+    Conditional,
     Fork,
     Hash,
     Op,
@@ -699,3 +700,64 @@ def test_vouch_clear_no_refund(
     )
 
     state_test(pre=pre, post={contract: Account(storage={})}, tx=tx)
+
+
+@pytest.mark.parametrize(
+    "vouch_first",
+    [
+        pytest.param(True, id="vouch-then-selfdestruct"),
+        pytest.param(False, id="selfdestruct-then-vouch"),
+    ],
+)
+@pytest.mark.pre_alloc_mutable
+def test_vouch_with_selfdestruct(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    vouch_first: bool,
+) -> None:
+    """
+    Test that a signer which executes `SELFDESTRUCT` in the transaction,
+    before or after it vouches, is still returned: the account existed
+    before the transaction, so it keeps its code, and its vouch storage is
+    neither cleared nor closed to later writes.
+    """
+    # Without call data the signer self-destructs, with it it vouches.
+    signer_code = Conditional(
+        condition=Op.CALLDATASIZE,
+        if_true=VOUCH_CODE,
+        if_false=Op.SELFDESTRUCT(Op.CALLER),
+    )
+    signer = pre.fund_eoa(code=signer_code)
+    key = vouch_key(signed_input(signer))
+
+    storage = Storage()
+    steps = [
+        Op.SSTORE(
+            storage.store_next(1, "vouch_call"), write_vouch(signer, key)
+        ),
+        Op.SSTORE(
+            storage.store_next(1, "selfdestruct_call"),
+            Op.CALL(gas=Op.GAS, address=signer),
+        ),
+    ]
+    if not vouch_first:
+        steps.reverse()
+    caller = pre.deploy_contract(
+        LOAD_INPUT
+        + sum(steps, Bytecode())
+        + store_recovery(storage, signer, label="recovery"),
+        storage=storage.canary(),
+    )
+
+    tx = Transaction(
+        to=caller, data=signed_input(signer), sender=pre.fund_eoa()
+    )
+
+    state_test(
+        pre=pre,
+        post={
+            caller: Account(storage=storage),
+            signer: Account(code=signer_code),
+        },
+        tx=tx,
+    )
