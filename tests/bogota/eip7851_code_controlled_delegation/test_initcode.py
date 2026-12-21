@@ -17,6 +17,7 @@ from execution_testing import (
     Conditional,
     DelegationDesignation,
     Fork,
+    Frame,
     Op,
     StateTestFiller,
     Storage,
@@ -262,7 +263,8 @@ def test_gas_cost_in_initcode(
     being created, whether or not it changes the pending indicator, and
     the deposit of the 23-byte indicator once, when the creation
     completes. A creation transaction given exactly that gas creates the
-    account, and one given one less fails at the deposit, its last charge.
+    account, and one given one less fails at the deposit, its last charge,
+    which burns all its gas.
     """
     delegate = pre.deploy_contract(code=Op.STOP)
     other = pre.deploy_contract(code=Op.STOP)
@@ -324,6 +326,7 @@ def test_gas_cost_in_initcode(
         receipt = TransactionReceipt(gas_used=gas_used)
     elif gas == "one_less":
         gas_limit = gas_used - 1
+        receipt = TransactionReceipt(gas_used=gas_limit)
     else:
         raise ValueError(gas)
     tx = Transaction(
@@ -362,7 +365,8 @@ def test_only_code_in_the_context_of_the_created_account_runs_it(
     runs_for_the_account = call_opcode in (Op.DELEGATECALL, Op.CALLCODE)
     initcode = (
         Op.SSTORE(1, run_library(library, delegate, call_opcode))
-        + Op.SSTORE(3, 1)
+        # The code stays empty until the creation completes.
+        + Op.SSTORE(3, Op.ISZERO(Op.EXTCODESIZE(Op.ADDRESS)))
         + Op.STOP
     )
     storage = Storage()
@@ -689,7 +693,14 @@ def test_the_created_account_redelegates_in_the_same_transaction(
 
 @pytest.mark.with_all_create_opcodes
 @pytest.mark.parametrize(
-    "shape", ["both", "inner_only", "outer_only", "outer_then_inner_fails"]
+    "shape",
+    [
+        "both",
+        "inner_only",
+        "outer_only",
+        "outer_then_inner",
+        "outer_then_inner_fails",
+    ],
 )
 def test_a_nested_creation_deposits_its_own_indicator(
     state_test: StateTestFiller,
@@ -707,7 +718,7 @@ def test_a_nested_creation_deposits_its_own_indicator(
     outer_delegate = pre.deploy_contract(code=Op.STOP)
     inner_delegate = pre.deploy_contract(code=Op.STOP)
     library = pre.deploy_contract(code=LIBRARY)
-    inner_sets = shape in ("both", "inner_only")
+    inner_sets = shape in ("both", "inner_only", "outer_then_inner")
     outer_sets = shape != "inner_only"
     inner_fails = shape == "outer_then_inner_fails"
     if inner_sets:
@@ -747,7 +758,7 @@ def test_a_nested_creation_deposits_its_own_indicator(
     outer_storage: dict[int, int | Address] = {}
     if not inner_fails:
         outer_storage[2] = inner
-    if shape in ("outer_only", "outer_then_inner_fails"):
+    if shape.startswith("outer"):
         outer_storage[1] = 1
     inner_account: Account | None
     if inner_fails:
@@ -881,7 +892,7 @@ def test_a_failed_creation_transaction_creates_no_account(
     """
     Create no account, and write no indicator when the top-level frame
     ends, in a creation transaction whose initcode records an indicator
-    and then returns data or reverts.
+    and then returns data, which burns all the gas, or reverts.
     """
     delegate = pre.deploy_contract(code=Op.STOP)
     library = pre.deploy_contract(code=LIBRARY)
@@ -893,12 +904,19 @@ def test_a_failed_creation_transaction_creates_no_account(
     else:
         raise ValueError(returned)
     sender = pre.fund_eoa()
+    gas_limit = 1_000_000
     tx = Transaction(
         ty=tx_type,
         sender=sender,
         to=None,
         data=initcode,
-        gas_limit=1_000_000,
+        gas_limit=gas_limit,
+        # The exceptional halt burns all the gas, the revert does not.
+        expected_receipt=(
+            TransactionReceipt(gas_used=gas_limit)
+            if returned == "regular_code"
+            else None
+        ),
     )
     state_test(
         pre=pre,
@@ -912,4 +930,248 @@ def test_a_failed_creation_transaction_creates_no_account(
                 tx.created_contract: BalAccountExpectation(code_changes=[])
             }
         ),
+    )
+
+
+@pytest.mark.with_all_create_opcodes
+def test_code_stays_empty_until_the_creation_completes(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    create_opcode: Op,
+) -> None:
+    """
+    Keep the code of an account that is being created empty while an
+    indicator is pending for it: the initcode and a contract it calls
+    read no code, and a call to the account runs no delegate. The
+    creation deposits the indicator only when it completes.
+    """
+    delegate = pre.deploy_contract(code=RECORDS_ITS_RUN)
+    library = pre.deploy_contract(code=LIBRARY)
+    checker_storage = Storage()
+    checker = pre.deploy_contract(
+        code=Op.SSTORE(
+            checker_storage.store_next(1, "code size, plus one"),
+            Op.ADD(1, Op.EXTCODESIZE(Op.CALLER)),
+        )
+        + Op.SSTORE(
+            checker_storage.store_next(
+                Bytes(b"").keccak256(), "empty code hash"
+            ),
+            Op.EXTCODEHASH(Op.CALLER),
+        )
+        + Op.SSTORE(
+            checker_storage.store_next(1, "call succeeds"),
+            Op.CALL(address=Op.CALLER),
+        )
+    )
+    initcode = (
+        Op.SSTORE(1, run_library(library, delegate))
+        + Op.SSTORE(3, Op.ADD(1, Op.EXTCODESIZE(Op.ADDRESS)))
+        + Op.SSTORE(4, Op.CALL(gas=500_000, address=checker))
+        + Op.SSTORE(5, Op.CALL(gas=100_000, address=Op.ADDRESS))
+        + Op.STOP
+    )
+    storage = Storage()
+    caller, factory = creating_caller(
+        pre,
+        create_opcode,
+        storage,
+        created=Address(0),
+        burns_its_gas=False,
+    )
+    created = created_by(factory, create_opcode, initcode)
+    storage[1] = created
+    state_test(
+        pre=pre,
+        tx=Transaction(sender=pre.fund_eoa(), to=caller, data=initcode),
+        post={
+            caller: Account(storage=storage),
+            # Slot 2 stays unset: no call ran the delegate.
+            created: Account(
+                nonce=1,
+                code=disabled(delegate),
+                storage={1: 1, 3: 1, 4: 1, 5: 1},
+            ),
+            checker: Account(storage=checker_storage),
+        },
+    )
+
+
+@pytest.mark.with_all_create_opcodes
+def test_create_opcode_charges_the_deposit(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    create_opcode: Op,
+) -> None:
+    """
+    Charge a creation that deposits an indicator what one that returns 23
+    bytes of regular code is charged, up to the difference of the two
+    initcodes: the deposit of the indicator costs what a code deposit of
+    its length costs, state gas included.
+    """
+    delegate = pre.deploy_contract(code=Op.STOP)
+    with_indicator = Op.SETSELFDELEGATE(delegate, authority_being_created=True)
+    with_code = Op.RETURN(0, len(disabled(delegate)), new_memory_size=32)
+    difference = with_indicator.gas_cost(fork) - with_code.gas_cost(fork)
+    assert difference > 0
+    # Memory is expanded first, so that no measurement includes it.
+    factory = pre.deploy_contract(
+        code=Op.MSTORE(0xA0, 0)
+        + in_memory(with_indicator)
+        + Op.MSTORE(0x40, Op.GAS)
+        + Op.POP(create_opcode(value=0, offset=0, size=len(with_indicator)))
+        + Op.MSTORE(0x60, Op.GAS)
+        + in_memory(with_code)
+        + Op.MSTORE(0x80, Op.GAS)
+        + Op.POP(create_opcode(value=0, offset=0, size=len(with_code)))
+        + Op.MSTORE(0xA0, Op.GAS)
+        + Op.SSTORE(
+            0,
+            Op.SUB(
+                Op.SUB(Op.MLOAD(0x40), Op.MLOAD(0x60)),
+                Op.SUB(Op.MLOAD(0x80), Op.MLOAD(0xA0)),
+            ),
+        )
+        + Op.SSTORE(1, 1)
+    )
+    state_test(
+        pre=pre,
+        tx=Transaction(
+            sender=pre.fund_eoa(), to=factory, gas_limit=CREATION_GAS
+        ),
+        post={
+            factory: Account(storage={0: difference, 1: 1}),
+            compute_create_address(
+                address=factory,
+                nonce=1,
+                initcode=with_indicator,
+                opcode=create_opcode,
+            ): Account(nonce=1, code=disabled(delegate)),
+            compute_create_address(
+                address=factory,
+                nonce=2,
+                initcode=with_code,
+                opcode=create_opcode,
+            ): Account(nonce=1, code=b"\0" * len(disabled(delegate))),
+        },
+    )
+
+
+@pytest.mark.with_all_create_opcodes
+def test_the_created_account_redelegates_then_self_destructs(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    create_opcode: Op,
+) -> None:
+    """
+    Delete an account that is created with an indicator and whose
+    delegate then redelegates and self-destructs in the same transaction:
+    the end of the top-level frame writes the new indicator before
+    EIP-6780 deletes the account.
+    """
+    heir = pre.fund_eoa(amount=0)
+    # Redelegates to the first word of its calldata, and self-destructs
+    # if that word is zero.
+    wallet = pre.deploy_contract(
+        code=Conditional(
+            condition=Op.CALLDATALOAD(0),
+            if_true=Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)),
+            if_false=Op.SELFDESTRUCT(heir),
+        )
+    )
+    new_delegate = pre.deploy_contract(code=Op.STOP)
+    initcode = Op.SETSELFDELEGATE(wallet)
+    storage = Storage()
+    factory_code = Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE) + Op.SSTORE(
+        0, create_opcode(value=7, offset=0, size=Op.CALLDATASIZE)
+    )
+    storage.store_next(0, "created")
+    factory_code += (
+        Op.MSTORE(0, new_delegate)
+        + Op.SSTORE(
+            storage.store_next(1, "redelegates"),
+            Op.CALL(gas=100_000, address=Op.SLOAD(0), args_size=32),
+        )
+        + Op.MSTORE(0, 0)
+        + Op.SSTORE(
+            storage.store_next(1, "self-destructs"),
+            # Enough for the state gas of the heir's new account.
+            Op.CALL(gas=2_000_000, address=Op.SLOAD(0), args_size=32),
+        )
+    )
+    factory = pre.deploy_contract(code=factory_code, balance=7)
+    created = compute_create_address(
+        address=factory, nonce=1, initcode=initcode, opcode=create_opcode
+    )
+    storage[0] = created
+    state_test(
+        pre=pre,
+        tx=Transaction(
+            sender=pre.fund_eoa(),
+            to=factory,
+            data=initcode,
+            gas_limit=CREATION_GAS,
+        ),
+        post={
+            factory: Account(storage=storage),
+            created: Account.NONEXISTENT,
+            heir: Account(balance=7),
+        },
+    )
+
+
+@pytest.mark.parametrize("second_frame", ["calls_it", "redelegates"])
+def test_a_frame_creates_a_disabled_account(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    second_frame: str,
+) -> None:
+    """
+    Create an account with an indicator through a factory in one frame of
+    a frame transaction, and run the account's delegate in the next: the
+    creation deposited the indicator, so the account is delegated by
+    then, and an indicator that the delegate records is written when that
+    frame ends.
+    """
+    new_delegate = pre.deploy_contract(code=Op.STOP)
+    if second_frame == "calls_it":
+        wallet = pre.deploy_contract(code=RECORDS_ITS_RUN)
+        code = disabled(wallet)
+    elif second_frame == "redelegates":
+        wallet = pre.deploy_contract(
+            code=RECORDS_ITS_RUN + Op.SETSELFDELEGATE(new_delegate)
+        )
+        code = disabled(new_delegate)
+    else:
+        raise ValueError(second_frame)
+    initcode = Op.SETSELFDELEGATE(wallet)
+    factory = pre.deploy_contract(
+        code=Op.MSTORE(0, Op.CALLDATALOAD(0))
+        + Op.SSTORE(0, Op.CREATE(value=0, offset=0, size=len(initcode)))
+        + Op.SSTORE(1, Op.EXTCODESIZE(Op.SLOAD(0)))
+    )
+    created = compute_create_address(address=factory, nonce=1)
+    relayer = pre.fund_eoa()
+    budget = {"gas_limit": 500_000, "state_gas_limit": 500_000}
+    tx = Transaction(
+        sender=relayer,
+        frames=[
+            Frame.proof(relayer),
+            Frame.verify(gas_limit=60_000),
+            Frame.sender(
+                target=factory,
+                data=bytes(initcode).ljust(32, b"\0"),
+                **budget,
+            ),
+            Frame.sender(target=created, data=b"", **budget),
+        ],
+    )
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            factory: Account(storage={0: created, 1: len(disabled(wallet))}),
+            created: Account(nonce=1, code=code, storage={2: 1}),
+        },
     )
