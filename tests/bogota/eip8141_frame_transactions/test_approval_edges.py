@@ -118,7 +118,7 @@ def test_approve_reached_through_another_contract(
 
 
 @pytest.mark.with_all_call_opcodes(
-    # `CALL` and `STATICCALL` run the library at its own `ADDRESS`, so
+    # `CALL` and `STATICCALL` run the callee at its own `ADDRESS`, so
     # its `APPROVE` is refused and the transaction is invalid.
     marks=lambda call_opcode: (
         pytest.mark.exception_test
@@ -126,15 +126,16 @@ def test_approve_reached_through_another_contract(
         else None
     ),
 )
-def test_approve_in_library_code(
+def test_approve_in_subcall(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     call_opcode: Opcode,
 ) -> None:
     """
-    Test that a library's `APPROVE` succeeds through `DELEGATECALL` and
-    `CALLCODE`, which keep the caller's `ADDRESS`, and is refused
+    Test that `APPROVE` in another contract's code, run in a subcall of
+    the frame's resolved target, succeeds only while `ADDRESS` is still
+    the resolved target: through `DELEGATECALL` and `CALLCODE`, and not
     through `CALL` and `STATICCALL`, which reverts the `VERIFY` frame.
     """
     if call_opcode in (Op.DELEGATECALL, Op.CALLCODE):
@@ -143,9 +144,9 @@ def test_approve_in_library_code(
         approves = False
     else:
         raise ValueError(f"unknown call_opcode: {call_opcode!r}")
-    library = pre.deploy_contract(code=APPROVE_ALL, balance=FUNDS)
+    callee = pre.deploy_contract(code=APPROVE_ALL, balance=FUNDS)
     sender_code = Conditional(
-        condition=call_opcode(gas=Op.GAS, address=library),
+        condition=call_opcode(gas=Op.GAS, address=callee),
         if_true=Op.STOP,
         if_false=Op.REVERT(0, 0),
     )

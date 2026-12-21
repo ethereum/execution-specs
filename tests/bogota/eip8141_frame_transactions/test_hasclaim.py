@@ -998,11 +998,11 @@ def test_hasclaim_in_nested_call(
     frame's top-level call.
     """
     verifier = pre.deploy_contract(code=Op.STOP)
-    library = pre.deploy_contract(
+    callee = pre.deploy_contract(
         code=Op.MSTORE(0, explicit_claim(verifier)) + Op.RETURN(0, 32)
     )
     result = Op.POP(
-        call_opcode(gas=Op.GAS, address=library, ret_offset=0, ret_size=32)
+        call_opcode(gas=Op.GAS, address=callee, ret_offset=0, ret_size=32)
     ) + Op.MLOAD(0)
     claim_context_test(state_test, pre, mode, verifier, result)
 
