@@ -25,6 +25,10 @@ from execution_testing import (
     Transaction,
 )
 
+from ..eip7851_code_controlled_delegation.test_default_code import (
+    set_delegate,
+    set_delegate_frame,
+)
 from ..eip7851_code_controlled_delegation.test_keyed_accounts import (
     BUDGET,
     KEYED,
@@ -137,6 +141,7 @@ def keyed_sender(pre: Alloc, fork: Fork) -> tuple[EOA, List[Frame], int]:
     [
         pytest.param([1], id="vouch"),
         pytest.param([2**256 - 1], id="vouch_max_value"),
+        pytest.param([2**255], id="vouch_top_bit_only"),
         pytest.param([1, 0], id="vouch_then_clear"),
     ],
 )
@@ -187,11 +192,12 @@ def test_vouch_of_an_account_without_code(
 ) -> None:
     """
     Run the vouch operation for an account without code, whose key is its
-    ECDSA key and which reads no storage.
+    ECDSA key and which reads no storage. A set-delegate frame then gives
+    it code, so `ecRecover` returns it only through the vouch.
     """
     account = pre.fund_eoa()
+    delegate = pre.deploy_contract(code=Op.STOP)
     signed = bytes(signed_input(account))
-    # `ecRecover` returns an account without code with or without a vouch.
     after = Probe(pre, account, "after")
     tx = Transaction(
         sender=account,
@@ -202,6 +208,9 @@ def test_vouch_of_an_account_without_code(
                 vouch_data(vouch_key(signed)),
                 execution_gas=VOUCH.gas_cost(fork),
             ),
+            set_delegate_frame(
+                fork, set_delegate(delegate), flags=FrameFlag(0)
+            ),
             after.frame(signed),
         ],
     ).resolve_frames(fork, pin_total_gas=False)
@@ -209,7 +218,10 @@ def test_vouch_of_an_account_without_code(
         pre=pre,
         tx=tx,
         post={
-            account: Account(code=b"", nonce=1),
+            account: Account(
+                code=DelegationDesignation.ECDSA_DISABLED.designate(delegate),
+                nonce=1,
+            ),
             after.address: after.account,
         },
     )
@@ -404,24 +416,27 @@ def test_vouch_is_undone_with_its_batch(
     state_test(pre=pre, tx=tx, post={after.address: after.account})
 
 
-def test_a_default_frame_runs_no_vouch_operation(
-    state_test: StateTestFiller, pre: Alloc, fork: Fork
+@pytest.mark.parametrize("shape", ["default_frame", "another_account"])
+def test_only_a_sender_frame_at_the_sender_vouches(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, shape: str
 ) -> None:
     """
     Run no vouch operation for vouch data in a `DEFAULT` frame at the
-    sender, which runs no code: only a `SENDER` frame runs the operation.
+    sender, or in a `SENDER` frame at another account, which run no code.
     """
     account, sender_frames, _ = keyed_sender(pre, fork)
     signed = bytes(signed_input(account))
+    data = vouch_data(vouch_key(signed))
+    if shape == "default_frame":
+        frame = Frame.default(data=data, logs=[], execution_gas=0)
+    elif shape == "another_account":
+        other = pre.fund_eoa(amount=0)
+        frame = vouch_frame(data, execution_gas=0, target=other)
+    else:
+        raise ValueError(shape)
     after = Probe(pre, SENTINEL, "after")
     tx = Transaction(
         sender=account,
-        frames=[
-            *sender_frames,
-            Frame.default(
-                data=vouch_data(vouch_key(signed)), logs=[], execution_gas=0
-            ),
-            after.frame(signed),
-        ],
+        frames=[*sender_frames, frame, after.frame(signed)],
     ).resolve_frames(fork, pin_total_gas=False)
     state_test(pre=pre, tx=tx, post={after.address: after.account})
