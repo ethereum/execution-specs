@@ -102,6 +102,20 @@ its `msg`, one byte each (see [`claim_length`][cl]).
 [cl]: ref:ethereum.forks.bogota.transactions.frame_transaction.claim_length
 """  # noqa: E501
 
+SIGNATURE_HASH_LENGTHS: Final[Tuple[int, ...]] = (
+    Hash32.LENGTH,
+    Hash40.LENGTH,
+)
+"""
+Lengths, in bytes, of the signature hashes: the canonical signature hash
+and the [40-byte signature hash][sh] it is the start of. A claim's `msg`
+of one of these lengths, all zero, stands for the signature hash of that
+length (see [`resolve_claim`][rc]).
+
+[sh]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_signature_hash_40
+[rc]: ref:ethereum.forks.bogota.transactions.frame_transaction.resolve_claim
+"""  # noqa: E501
+
 
 @final
 class FrameMode(UintEnum, boundary=STRICT):
@@ -460,20 +474,25 @@ def resolve_claim(data: Bytes, signature_hash_40: Hash40) -> Bytes:
     Return the claim leading a [`PROOF`][p] frame's `data`, with the
     signature hash in place of a zero `msg` of a signature hash's length.
 
-    A `msg` of exactly 32 or 40 zero bytes stands for the signature hash
-    of the same length: that many leading bytes of the 40-byte hash (see
+    A `msg` of zero bytes whose length is one of the
+    [`SIGNATURE_HASH_LENGTHS`][shl] stands for the signature hash of the
+    same length: that many leading bytes of the 40-byte hash (see
     [`compute_frame_signature_hash_40`][sh]). Every other `msg` is
     literal, including an all-zero `msg` of another length. Both length
     bytes stay in the claim, which is what the verifier receives and what
     `HASCLAIM` compares.
 
+    The resolved claim is exactly as long as the encoded one, so the
+    proof still starts where the resolved claim ends.
+
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [shl]: ref:ethereum.forks.bogota.transactions.frame_transaction.SIGNATURE_HASH_LENGTHS
     [sh]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_signature_hash_40
     """  # noqa: E501
     end = claim_length(data)
     msg_start = CLAIM_LENGTHS_SIZE + data[0]
     msg_length = data[1]
-    is_signature_hash_length = msg_length in (Hash32.LENGTH, Hash40.LENGTH)
+    is_signature_hash_length = msg_length in SIGNATURE_HASH_LENGTHS
     if is_signature_hash_length and data[msg_start:end] == bytes(msg_length):
         return data[:msg_start] + signature_hash_40[:msg_length]
     return data[:end]
