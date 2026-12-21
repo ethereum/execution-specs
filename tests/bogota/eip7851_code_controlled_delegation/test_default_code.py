@@ -330,8 +330,9 @@ def test_sets_the_first_delegation(
         "one_byte_short",
         "one_byte_long",
         "selector_alone",
-        "abi_encoded",
+        "padded_delegate",
         "zero_delegate",
+        "default_account_delegate",
     ],
 )
 @pytest.mark.parametrize("sender", ["exists", "does_not_exist"])
@@ -345,8 +346,9 @@ def test_reverts_for_a_malformed_input(
 ) -> None:
     """
     Revert, for the frame's entry cost alone, when the input is not
-    exactly the selector and one non-zero 20-byte address, before any
-    charge for a sender that does not exist yet.
+    exactly the selector and one 20-byte address other than zero and the
+    default account, before any charge for a sender that does not exist
+    yet.
     """
     data = set_delegate(recorder)
     if shape == "one_byte_short":
@@ -355,14 +357,17 @@ def test_reverts_for_a_malformed_input(
         data = data + b"\0"
     elif shape == "selector_alone":
         data = FrameSpec.SET_DELEGATE_SELECTOR
-    elif shape == "abi_encoded":
-        # The address left-padded to 32 bytes, as `setDelegate(address)`
-        # takes it under the ABI.
+    elif shape == "padded_delegate":
+        # The address left-padded to 32 bytes, as the ABI encodes it.
         data = FrameSpec.SET_DELEGATE_SELECTOR + Hash(
             recorder, left_padding=True
         )
     elif shape == "zero_delegate":
         data = set_delegate(Address(0))
+    elif shape == "default_account_delegate":
+        # Only the set-key operation writes a delegation to the default
+        # code, together with a key.
+        data = set_delegate(FrameSpec.DEFAULT_ACCOUNT)
     else:
         raise ValueError(shape)
     # No state gas: a check made after a state charge would halt the frame
@@ -408,8 +413,9 @@ def test_reverts_for_a_malformed_input(
 @pytest.mark.parametrize(
     "shape",
     [
-        "three_selector_bytes",
+        "no_data",
         "another_selector",
+        "four_byte_selector",
         "default_frame",
         "another_account",
     ],
@@ -429,11 +435,15 @@ def test_other_frames_at_an_account_without_code_do_nothing(
     data = set_delegate(recorder)
     target: Address = account
     build = Frame.sender
-    if shape == "three_selector_bytes":
-        data = FrameSpec.SET_DELEGATE_SELECTOR[:3]
+    if shape == "no_data":
+        data = b""
     elif shape == "another_selector":
-        last = (data[3] + 1) % 256
-        data = data[:3] + bytes([last]) + data[4:]
+        # A selector that no operation of the default code takes.
+        data = b"\xff" + data[1:]
+    elif shape == "four_byte_selector":
+        # The selector of `setDelegate(address)` that the operation took
+        # before it had a one-byte selector.
+        data = bytes.fromhex("ca5eb5e1") + recorder
     elif shape == "default_frame":
         build = Frame.default
     elif shape == "another_account":

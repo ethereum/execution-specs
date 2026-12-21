@@ -102,9 +102,7 @@ MIGRATE = (
     + Op.MSTORE(128, Op.ADDRESS)
     + Op.MSTORE(160, Op.CALLDATALOAD(0))
     + require(
-        pq_claim(
-            Op.CALLDATALOAD(32), Op.CALLDATALOAD(64), Op.SHA3(128, 64)
-        )
+        pq_claim(Op.CALLDATALOAD(32), Op.CALLDATALOAD(64), Op.SHA3(128, 64))
     )
     + Op.SSTORE(PQ_SLOT, Op.CALLDATALOAD(32))
     + Op.SSTORE(PQ_SLOT + 1, Op.CALLDATALOAD(64))

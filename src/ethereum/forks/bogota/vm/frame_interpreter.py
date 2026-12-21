@@ -12,12 +12,12 @@ the approval context that the `APPROVE` instruction advances.
 """
 
 from dataclasses import dataclass, replace
-from typing import Optional, Set, Tuple, final
+from typing import Callable, Optional, Set, Tuple, final
 
 from ethereum_types.bytes import Bytes, Bytes32
 from ethereum_types.numeric import U256, Uint
 
-from ethereum.crypto.hash import Hash32
+from ethereum.crypto.hash import Hash32, Hash40
 from ethereum.state import EMPTY_CODE_HASH, Address
 
 from ..blocks import FrameReceipt, GasUsed, Log
@@ -35,8 +35,13 @@ from ..state_tracker import (
 )
 from ..transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
+    DEFAULT_ACCOUNT,
+    KEY_SLOT,
+    MAX_CLAIM_FIELD_LENGTH,
+    MIN_CLAIM_FIELD_LENGTH,
     SET_DELEGATE_DATA_LENGTH,
     SET_DELEGATE_SELECTOR,
+    SET_KEY_SELECTOR,
     Frame,
     FrameFlag,
     FrameMode,
@@ -68,13 +73,28 @@ from .gas import (
     GasMeter,
     StateGasCosts,
     charge_frame_state_gas,
+    charge_gas,
     charge_gas_from_meter,
 )
+from .instructions.storage import sload, sstore
 from .interpreter import TransactionOutput, process_call
 from .precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
 from .protocol_verifiers import SECP256K1_VERIFIER_ADDRESS, address_key
 from .protocol_verifiers.mapping import PROTOCOL_VERIFIERS
 from .runtime import get_valid_jump_destinations
+from .stack import pop, push
+
+KEY_HEADER_LENGTH = 21
+"""
+Length, in bytes, of what leads a keyed account's key in its storage: the
+verifier's 20-byte address and the key's length byte.
+"""
+
+DefaultCodeOperation = Callable[[Evm, Frame], FrameStatus]
+"""
+A part of the protocol default code: it runs for a frame on the frame's
+top-level EVM, which has no code, and returns the frame's status.
+"""
 
 
 @final
@@ -276,6 +296,10 @@ def create_evm_from_frame(
     dead account — after the caller's balance check and before the
     frame's code executes. A charge exceeding either budget raises
     instead of building the EVM, failing the frame.
+
+    A keyed account's indicator is not followed (see
+    `is_keyed_account`): its frame runs the default code, so its EVM has
+    no code, as for an account without code.
     """
     frame_context = tx_env.frame_context
     assert frame_context is not None
@@ -285,14 +309,20 @@ def create_evm_from_frame(
     ):
         charge_frame_state_gas(frame_context, StateGasCosts.NEW_ACCOUNT)
 
-    code_address, disable_precompiles = resolve_delegated_code_address(
-        tx_env.state, gas_meter, accessed_addresses, resolved_target
-    )
-
-    code = get_code(
-        tx_env.state,
-        get_account(tx_env.state, code_address).code_hash,
-    )
+    if is_keyed_account(tx_env.state, resolved_target):
+        # The frame runs the default code, which follows no indicator:
+        # nothing is loaded from `DEFAULT_ACCOUNT`, so it is not accessed.
+        code_address = resolved_target
+        disable_precompiles = False
+        code = Bytes(b"")
+    else:
+        code_address, disable_precompiles = resolve_delegated_code_address(
+            tx_env.state, gas_meter, accessed_addresses, resolved_target
+        )
+        code = get_code(
+            tx_env.state,
+            get_account(tx_env.state, code_address).code_hash,
+        )
 
     ## Build the frame
     return Evm(
@@ -331,133 +361,359 @@ def create_evm_from_frame(
     )
 
 
-def proves_secp256k1_signature(
-    tx_env: TransactionEnvironment, address: Address
+def is_keyed_account(tx_state: TransactionState, address: Address) -> bool:
+    """
+    Check whether `address` is a _keyed account_: its code is the
+    ECDSA-disabled delegation indicator naming [`DEFAULT_ACCOUNT`][da].
+
+    A frame other than a proof frame that targets a keyed account runs the
+    protocol default code, as for an account without code, and the default
+    code authenticates it against the key in its storage (see
+    `account_key`).
+
+    [da]: ref:ethereum.forks.bogota.transactions.frame_transaction.DEFAULT_ACCOUNT
+    """  # noqa: E501
+    code = get_code(tx_state, get_account(tx_state, address).code_hash)
+    return code == ECDSA_DISABLED_DELEGATION_MARKER + DEFAULT_ACCOUNT
+
+
+def runs_default_code(
+    tx_state: TransactionState, resolved_target: Address
 ) -> bool:
     """
-    Check whether the transaction proves the secp256k1 signature of
-    `address` over the canonical signature hash: the claim of the
-    secp256k1 protocol verifier, for `address`, left-padded, as `key` and
-    the canonical signature hash as `msg`, as `HASCLAIM` tests it (see
-    `proves_claim`). The default code checks the 32-byte signature hash,
-    not the 40-byte one.
+    Check whether a frame other than a proof frame runs the protocol
+    default code at `resolved_target`: a target that is neither a protocol
+    verifier nor a precompile, and that has no code or is a keyed account
+    (see `is_keyed_account`).
+
+    The target's account is read in every case, as the frame's access to
+    its target reads it.
     """
-    frame_context = tx_env.frame_context
-    assert frame_context is not None
-
-    signature_hash = frame_context.signature_hash_40[: Hash32.LENGTH]
-    return proves_claim(
-        frame_context.tx,
-        frame_context.signature_hash_40,
-        verifier=Bytes32(address_key(SECP256K1_VERIFIER_ADDRESS)),
-        claim=encode_claim(address_key(address), signature_hash),
-    )
-
-
-def proves_default_code_signature(
-    tx_env: TransactionEnvironment,
-    frame: Frame,
-) -> bool:
-    """
-    Check whether the transaction proves the secp256k1 signature of a
-    `VERIFY` frame's resolved target over the canonical signature hash.
-
-    The frame's data must be empty, and the transaction must prove
-    that signature (see `proves_secp256k1_signature`).
-    """
-    frame_context = tx_env.frame_context
-    assert frame_context is not None
-
-    if len(frame.data) != 0:
+    target_account = get_account(tx_state, resolved_target)
+    if resolved_target in PROTOCOL_VERIFIERS:
         return False
+    if resolved_target in PRE_COMPILED_CONTRACTS:
+        return False
+    if target_account.code_hash == EMPTY_CODE_HASH:
+        return True
+    return is_keyed_account(tx_state, resolved_target)
 
-    return proves_secp256k1_signature(
-        tx_env, resolve_frame_target(frame_context.tx, frame)
-    )
 
-
-def execute_default_verify_code(
-    tx_env: TransactionEnvironment,
-    frame: Frame,
-) -> FrameStatus:
+def read_key_word(evm: Evm, index: int) -> Bytes:
     """
-    Execute the protocol default code of a `VERIFY` frame whose
-    resolved target has no code, returning the frame's status.
+    Read word `index` of the current account's key from its storage, as an
+    `SLOAD` that the account executes reads it: charging the slot's warm or
+    cold access to the frame and warming the slot.
+    """
+    push(evm.stack, KEY_SLOT + U256(index))
+    sload(evm)
+    return pop(evm.stack).to_be_bytes32()
 
-    The default code draws no execution gas of its own: the frame's
-    only execution charge is the resolved target's access, taken by
-    `execute_frame` at frame entry. It can consume state gas through
-    `APPROVE`, when incrementing the nonce creates the sender
-    account; a pool that cannot cover that charge raises, halting the
-    frame exceptionally.
+
+def write_key_word(evm: Evm, index: int, word: Bytes) -> None:
+    """
+    Write `word` as word `index` of the current account's key, as an
+    `SSTORE` that the account executes writes it, with that instruction's
+    checks, charges, refunds and journaling.
+    """
+    push(evm.stack, U256.from_be_bytes(word))
+    push(evm.stack, KEY_SLOT + U256(index))
+    sstore(evm)
+
+
+def account_key(evm: Evm) -> Optional[Tuple[Address, Bytes]]:
+    """
+    Return the key the default code authenticates the current account
+    with: a verifier, and the `key` of a claim under that verifier.
+
+    A keyed account holds `verifier || k || key` in its storage, from
+    [`KEY_SLOT`][ks] on, right-padded with zero bytes to whole words: two
+    words for a short key, three for a long one (see `read_key_word`). A
+    stored length outside the bounds of a claim's `key` gives no key, and
+    the default code reverts. Any other account is authenticated by its
+    secp256k1 signature: the verifier is the secp256k1 protocol verifier,
+    and the key is the account's address, left-padded.
+
+    [ks]: ref:ethereum.forks.bogota.transactions.frame_transaction.KEY_SLOT
+    """  # noqa: E501
+    account = evm.current_target
+    if not is_keyed_account(evm.tx_env.state, account):
+        return SECP256K1_VERIFIER_ADDRESS, address_key(account)
+
+    stored = read_key_word(evm, 0) + read_key_word(evm, 1)
+    verifier = Address(stored[: KEY_HEADER_LENGTH - 1])
+    key_length = stored[KEY_HEADER_LENGTH - 1]
+    if not MIN_CLAIM_FIELD_LENGTH <= key_length <= MAX_CLAIM_FIELD_LENGTH:
+        return None
+    if KEY_HEADER_LENGTH + key_length > len(stored):
+        stored += read_key_word(evm, 2)
+    key = stored[KEY_HEADER_LENGTH : KEY_HEADER_LENGTH + key_length]
+    return verifier, Bytes(key)
+
+
+def proves_key(
+    tx_env: TransactionEnvironment, verifier: Address, key: Bytes
+) -> bool:
+    """
+    Check whether the transaction proves `key` under `verifier`: some proof
+    frame proves, under `verifier`, the claim of `key` over the signature
+    hash of 32 or of 40 bytes, as `HASCLAIM` tests each (see
+    `proves_claim`). The verifier decides which of the two lengths it
+    accepts.
+    """
+    frame_context = tx_env.frame_context
+    assert frame_context is not None
+
+    signature_hash_40 = frame_context.signature_hash_40
+    for msg_length in (Hash32.LENGTH, Hash40.LENGTH):
+        claim = encode_claim(key, signature_hash_40[:msg_length])
+        if proves_claim(
+            frame_context.tx,
+            signature_hash_40,
+            verifier=Bytes32(address_key(verifier)),
+            claim=claim,
+        ):
+            return True
+    return False
+
+
+def proves_account_key(evm: Evm) -> bool:
+    """
+    Check whether the transaction proves the key of the current account
+    (see `account_key` and `proves_key`). Reading a keyed account's key
+    charges the frame, and raises if the frame cannot cover it.
+    """
+    stored_key = account_key(evm)
+    if stored_key is None:
+        return False
+    verifier, key = stored_key
+    return proves_key(evm.tx_env, verifier, key)
+
+
+def execute_default_verify_code(evm: Evm, frame: Frame) -> FrameStatus:
+    """
+    Execute the protocol default code of a `VERIFY` frame, returning the
+    frame's status.
 
     The default code approves the scope allowed by the frame's flags,
-    provided the transaction proves the resolved target's secp256k1
-    signature over the canonical signature hash (see
-    `proves_default_code_signature`). Anything else reverts the frame —
-    which, for a `VERIFY` frame, invalidates the transaction.
+    provided the frame carries no data and the transaction proves the
+    key of the frame's resolved target (see `proves_account_key`).
+    Anything else reverts the frame — which, for a `VERIFY` frame,
+    invalidates the transaction.
+
+    Besides reading a keyed account's key, the default code draws no
+    execution gas of its own: the frame's only other execution charge is
+    the resolved target's access, taken by `execute_frame` at frame
+    entry. It can consume state gas through `APPROVE`, when incrementing
+    the nonce creates the sender account. A charge that its pool cannot
+    cover raises, halting the frame exceptionally.
     """
     allowed_scope = frame.flags & APPROVE_SCOPE_MASK
     # The frame is not allowed to approve anything.
     if not allowed_scope:
         return FrameStatus.FAILURE
 
-    if not proves_default_code_signature(tx_env, frame):
+    if len(frame.data) != 0:
         return FrameStatus.FAILURE
 
-    if not attempt_approval(tx_env, allowed_scope):
+    if not proves_account_key(evm):
+        return FrameStatus.FAILURE
+
+    if not attempt_approval(evm.tx_env, allowed_scope):
         return FrameStatus.FAILURE
 
     return FrameStatus.SUCCESS
 
 
-def execute_default_set_delegate_code(
-    tx_env: TransactionEnvironment,
-    frame: Frame,
-    gas_meter: GasMeter,
-) -> FrameStatus:
+def delegate_to_default_code(evm: Evm) -> None:
+    """
+    Give the current account, which has no code, the ECDSA-disabled
+    delegation indicator naming `DEFAULT_ACCOUNT`, making it a keyed
+    account. The write is charged as the set-delegate operation charges its
+    own first delegation.
+    """
+    frame_context = evm.tx_env.frame_context
+    assert frame_context is not None
+    tx_state = evm.tx_env.state
+    account = evm.current_target
+
+    if not is_account_alive(tx_state, account):
+        charge_frame_state_gas(frame_context, StateGasCosts.NEW_ACCOUNT)
+    charge_gas(evm, GasCosts.OPCODE_SETSELFDELEGATE_WRITE)
+    charge_frame_state_gas(frame_context, StateGasCosts.AUTH_BASE)
+    set_code(
+        tx_state, account, ECDSA_DISABLED_DELEGATION_MARKER + DEFAULT_ACCOUNT
+    )
+
+
+def execute_default_set_key_code(evm: Evm, frame: Frame) -> FrameStatus:
+    """
+    Execute the set-key operation of the protocol default code, returning
+    the frame's status: set the sender's key, and make the sender a keyed
+    account if it is not one yet (see `is_keyed_account`).
+
+    The frame's data is the selector, a verifier's 20-byte address and the
+    new key, of a claim key's length. Malformed data, a transaction that
+    does not prove the sender's current key (see `proves_account_key`), or
+    one that does not prove the new key under the new verifier (see
+    `proves_key`), reverts the frame.
+
+    A sender without code first gets the indicator, written and charged as
+    by `delegate_to_default_code`. The operation then stores
+    `verifier || k || key`, right-padded to whole words, from
+    [`KEY_SLOT`][ks] on, each word as an `SSTORE` that the sender executes
+    (see `write_key_word`). A word that the new key does not use is neither
+    read nor cleared. A charge that its pool cannot cover raises, halting
+    the frame exceptionally.
+
+    [ks]: ref:ethereum.forks.bogota.transactions.frame_transaction.KEY_SLOT
+    """  # noqa: E501
+    # The selector, the verifier, then the key.
+    data = frame.data
+    verifier_start = len(SET_KEY_SELECTOR)
+    key_start = verifier_start + KEY_HEADER_LENGTH - 1
+    key_length = len(data) - key_start
+    if not MIN_CLAIM_FIELD_LENGTH <= key_length <= MAX_CLAIM_FIELD_LENGTH:
+        return FrameStatus.FAILURE
+
+    if not proves_account_key(evm):
+        return FrameStatus.FAILURE
+
+    verifier = Address(data[verifier_start:key_start])
+    key = Bytes(data[key_start:])
+    if not proves_key(evm.tx_env, verifier, key):
+        return FrameStatus.FAILURE
+
+    if not is_keyed_account(evm.tx_env.state, evm.current_target):
+        delegate_to_default_code(evm)
+
+    stored = verifier + bytes([key_length]) + key
+    stored += bytes(-len(stored) % 32)
+    for index in range(len(stored) // 32):
+        write_key_word(evm, index, stored[index * 32 : (index + 1) * 32])
+    return FrameStatus.SUCCESS
+
+
+def execute_default_set_delegate_code(evm: Evm, frame: Frame) -> FrameStatus:
     """
     Execute the set-delegate operation of the protocol default code,
-    returning the frame's status: give a sender without code an
-    ECDSA-disabled delegation ([EIP-7851]) to the address in the
-    frame's data.
+    returning the frame's status: give the sender, which has no code or is
+    a keyed account, an ECDSA-disabled delegation ([EIP-7851]) to the
+    address in the frame's data.
 
-    Malformed data, a zero delegate, or a transaction that does not prove
-    the sender's secp256k1 signature over the canonical signature hash,
-    reverts the frame. Otherwise the operation writes the indicator for
-    the sender at the write cost of `SETSELFDELEGATE`, and pays, as state
-    gas, for the new indicator and for the sender's account if it does
-    not exist yet.
+    Malformed data, a zero delegate, a delegate that is `DEFAULT_ACCOUNT`,
+    which only the set-key operation writes, or a transaction that does
+    not prove the sender's key (see `proves_account_key`), reverts the
+    frame. Otherwise the operation writes the indicator for the sender at
+    the write cost of `SETSELFDELEGATE`, and pays, as state gas, for the
+    sender's account if it does not exist yet, and for the indicator if the
+    sender had no code.
 
     [EIP-7851]: https://eips.ethereum.org/EIPS/eip-7851
     """
-    frame_context = tx_env.frame_context
+    frame_context = evm.tx_env.frame_context
     assert frame_context is not None
-    tx = frame_context.tx
-    tx_state = tx_env.state
+    tx_state = evm.tx_env.state
+    sender = evm.current_target
 
     # The selector, then the address.
     data = frame.data
     if len(data) != SET_DELEGATE_DATA_LENGTH:
         return FrameStatus.FAILURE
-    delegate_address = Address(data[4:])
-    if delegate_address == NULL_ADDRESS:
+    delegate_address = Address(data[len(SET_DELEGATE_SELECTOR) :])
+    if delegate_address in (NULL_ADDRESS, DEFAULT_ACCOUNT):
         return FrameStatus.FAILURE
 
-    if not proves_secp256k1_signature(tx_env, tx.sender):
+    if not proves_account_key(evm):
         return FrameStatus.FAILURE
 
-    if not is_account_alive(tx_state, tx.sender):
+    if not is_account_alive(tx_state, sender):
         charge_frame_state_gas(frame_context, StateGasCosts.NEW_ACCOUNT)
 
-    charge_gas_from_meter(gas_meter, GasCosts.OPCODE_SETSELFDELEGATE_WRITE)
-    charge_frame_state_gas(frame_context, StateGasCosts.AUTH_BASE)
+    charge_gas(evm, GasCosts.OPCODE_SETSELFDELEGATE_WRITE)
+    if not is_keyed_account(tx_state, sender):
+        charge_frame_state_gas(frame_context, StateGasCosts.AUTH_BASE)
     set_code(
         tx_state,
-        tx.sender,
+        sender,
         ECDSA_DISABLED_DELEGATION_MARKER + delegate_address,
     )
     return FrameStatus.SUCCESS
+
+
+def execute_default_code(
+    block_env: BlockEnvironment,
+    tx_env: TransactionEnvironment,
+    frame: Frame,
+    journal: FrameJournal,
+    operation: DefaultCodeOperation,
+    resolved_target: Address,
+    gas_meter: GasMeter,
+    accessed_addresses: Set[Address],
+    accessed_storage_keys: Set[Tuple[Address, Bytes32]],
+    entry_snapshot: Optional[FrameContext],
+) -> FrameOutcome:
+    """
+    Run `operation` of the protocol default code for a frame, and reduce
+    its outcome.
+
+    The default code is evaluated natively: it is not EVM code, and no
+    account holds it. It runs on the frame's top-level EVM, which has no
+    code (see `create_evm_from_frame`), so the storage reads and writes it
+    makes are those of `SLOAD` and `SSTORE` executed by the frame's
+    resolved target, charged to the frame's meter.
+
+    A frame whose operation reverts or halts keeps none of its state
+    changes or charges, and a halted frame consumes its execution budget.
+    On success the frame's accesses are committed back to the journal's
+    warm sets, and its refunds are kept.
+    """
+    frame_context = tx_env.frame_context
+    assert frame_context is not None
+    state_budget = Uint(frame.gas_limits.state)
+    execution_budget = Uint(frame.gas_limits.execution)
+    state_snapshot = copy_tx_state(tx_env.state)
+
+    halted = False
+    try:
+        evm = create_evm_from_frame(
+            block_env,
+            tx_env,
+            frame,
+            resolved_target,
+            gas_meter,
+            accessed_addresses,
+            accessed_storage_keys,
+        )
+        status = operation(evm, frame)
+    except ExceptionalHalt:
+        halted = True
+        status = FrameStatus.FAILURE
+
+    refund_counter = 0
+    if status == FrameStatus.SUCCESS:
+        journal.warm_addresses.update(accessed_addresses)
+        journal.warm_storage_keys.update(accessed_storage_keys)
+        refund_counter = gas_meter.refund_counter
+    else:
+        restore_tx_state(tx_env.state, state_snapshot)
+        restore_frame_context(tx_env, entry_snapshot)
+
+    execution_used = execution_budget - Uint(gas_meter.gas_left)
+    if halted:
+        execution_used = execution_budget
+    return FrameOutcome(
+        receipt=FrameReceipt(
+            status=status,
+            gas_used=GasUsed(
+                execution=execution_used,
+                state=state_budget - Uint(frame_context.state_gas_left),
+            ),
+            logs=(),
+        ),
+        refund_counter=refund_counter,
+        accounts_to_delete=set(),
+    )
 
 
 def verify_claim(
@@ -575,14 +831,17 @@ def execute_frame(
     Every frame is charged its resolved target's warm or cold access
     at frame entry, from its own execution gas budget, before
     anything else: resolving the target's code is how the protocol
-    dispatches the frame. A `VERIFY` frame whose resolved target has
-    no code then runs the protocol default code instead of an EVM,
-    unless that target is a precompile, which dispatches in every
-    mode, or a protocol verifier, which halts the frame exceptionally
-    in every mode: only a proof frame, which `verify_claim` evaluates
-    instead, may target one. As with an ordinary `CALL`, a caller that
-    cannot cover the transferred value reverts the frame, consuming the
-    gas charged so far.
+    dispatches the frame. A `VERIFY` frame whose resolved target runs
+    the protocol default code (see `runs_default_code`) then runs it
+    instead of an EVM. A precompile target dispatches in every mode, and
+    a protocol verifier target halts the frame exceptionally in every
+    mode: only a proof frame, which `verify_claim` evaluates instead, may
+    target one. As with an ordinary `CALL`, a caller that cannot cover
+    the transferred value reverts the frame, consuming the gas charged
+    so far. A `SENDER` frame at a sender that runs the default code, whose
+    data starts with the selector of the set-delegate or the set-key
+    operation, then runs that operation. Any other frame at an account
+    that runs the default code executes no code.
 
     The frame's receipt reports its usage of both gas dimensions at
     frame exit: the execution gas its meter consumed — the whole
@@ -642,45 +901,19 @@ def execute_frame(
             accounts_to_delete=set(),
         )
 
-    target_account = get_account(tx_state, resolved_target)
-    if (
-        frame.mode == FrameMode.VERIFY
-        and resolved_target not in PROTOCOL_VERIFIERS
-        and resolved_target not in PRE_COMPILED_CONTRACTS
-        and target_account.code_hash == EMPTY_CODE_HASH
-    ):
-        try:
-            status = execute_default_verify_code(tx_env, frame)
-        except ExceptionalHalt:
-            # `APPROVE` could not cover the sender-creation state
-            # charge: the frame halts exceptionally with no approval
-            # effects, consuming its execution budget.
-            restore_frame_context(tx_env, entry_snapshot)
-            return FrameOutcome(
-                receipt=FrameReceipt(
-                    status=FrameStatus.FAILURE,
-                    gas_used=GasUsed(
-                        execution=execution_budget,
-                        state=Uint(0),
-                    ),
-                    logs=(),
-                ),
-                refund_counter=0,
-                accounts_to_delete=set(),
-            )
-        if status == FrameStatus.SUCCESS:
-            journal.warm_addresses.update(accessed_addresses)
-        return FrameOutcome(
-            receipt=FrameReceipt(
-                status=status,
-                gas_used=GasUsed(
-                    execution=execution_budget - Uint(gas_meter.gas_left),
-                    state=state_budget - Uint(frame_context.state_gas_left),
-                ),
-                logs=(),
-            ),
-            refund_counter=0,
-            accounts_to_delete=set(),
+    target_runs_default_code = runs_default_code(tx_state, resolved_target)
+    if frame.mode == FrameMode.VERIFY and target_runs_default_code:
+        return execute_default_code(
+            block_env,
+            tx_env,
+            frame,
+            journal,
+            execute_default_verify_code,
+            resolved_target,
+            gas_meter,
+            accessed_addresses,
+            accessed_storage_keys,
+            entry_snapshot,
         )
 
     if frame.value != U256(0):
@@ -702,45 +935,26 @@ def execute_frame(
     if (
         frame.mode == FrameMode.SENDER
         and resolved_target == tx.sender
-        and target_account.code_hash == EMPTY_CODE_HASH
-        and frame.data[:4] == SET_DELEGATE_SELECTOR
+        and target_runs_default_code
     ):
-        try:
-            status = execute_default_set_delegate_code(
-                tx_env, frame, gas_meter
+        operation: Optional[DefaultCodeOperation] = None
+        if frame.data[:1] == SET_DELEGATE_SELECTOR:
+            operation = execute_default_set_delegate_code
+        elif frame.data[:1] == SET_KEY_SELECTOR:
+            operation = execute_default_set_key_code
+        if operation is not None:
+            return execute_default_code(
+                block_env,
+                tx_env,
+                frame,
+                journal,
+                operation,
+                resolved_target,
+                gas_meter,
+                accessed_addresses,
+                accessed_storage_keys,
+                entry_snapshot,
             )
-        except ExceptionalHalt:
-            # A charge its pool could not cover: the frame halts
-            # exceptionally, consuming its execution budget.
-            # The state needs no rollback: the write, the operation's only
-            # state change, is its last step.
-            restore_frame_context(tx_env, entry_snapshot)
-            return FrameOutcome(
-                receipt=FrameReceipt(
-                    status=FrameStatus.FAILURE,
-                    gas_used=GasUsed(
-                        execution=execution_budget,
-                        state=Uint(0),
-                    ),
-                    logs=(),
-                ),
-                refund_counter=0,
-                accounts_to_delete=set(),
-            )
-        if status == FrameStatus.SUCCESS:
-            journal.warm_addresses.update(accessed_addresses)
-        return FrameOutcome(
-            receipt=FrameReceipt(
-                status=status,
-                gas_used=GasUsed(
-                    execution=execution_budget - Uint(gas_meter.gas_left),
-                    state=state_budget - Uint(frame_context.state_gas_left),
-                ),
-                logs=(),
-            ),
-            refund_counter=0,
-            accounts_to_delete=set(),
-        )
 
     try:
         evm = create_evm_from_frame(

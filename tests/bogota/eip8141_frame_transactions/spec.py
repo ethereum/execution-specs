@@ -104,8 +104,16 @@ class Spec:
     TXPARAM_STATE_GAS_LEFT = 0x0B
 
     # Default code
-    SET_DELEGATE_SELECTOR = bytes.fromhex("ca5eb5e1")
-    """The selector of `setDelegate(address)`."""
+    SET_DELEGATE_SELECTOR = b"\x00"
+    """The byte leading the data of the set-delegate operation."""
+    SET_KEY_SELECTOR = b"\x01"
+    """The byte leading the data of the set-key operation."""
+    DEFAULT_ACCOUNT = Address(0x8141)
+    """The address an account delegates to, to run the default code."""
+    KEY_SLOT = (
+        0x4CF110AF0614B7ABFDF5BFD60516D2AF6541BC1D8BEA938B4179B8D8C495C500
+    )
+    """The first storage slot of a keyed account's key."""
 
     # FRAMEPARAM selectors
     FRAMEPARAM_RESOLVED_TARGET = 0x00
