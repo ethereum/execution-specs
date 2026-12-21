@@ -197,6 +197,22 @@ class GasCosts:
     [`Frame`]: ref:ethereum.forks.bogota.transactions.frame_transaction.Frame
     """  # noqa: E501
 
+    TX_FRAME_PROOF_FLOOR_PER_BYTE: Final[ExecutionGas] = ExecutionGas(Uint(48))
+    """
+    Calldata floor gas per byte of the proof of a [`PROOF`][p] frame that
+    targets a protocol verifier. [EIP-8141] calls it
+    `PROOF_FLOOR_GAS_PER_BYTE`.
+
+    Such a verifier accepts only a valid proof of one length, so the proof
+    cannot carry arbitrary data, and its floor only bounds the bytes of a
+    block. The rest of the frame, and the proof of a contract verifier,
+    stay at [`TX_FRAME_FLOOR_PER_BYTE`][fpb].
+
+    [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [fpb]: ref:ethereum.forks.bogota.vm.gas.GasCosts.TX_FRAME_FLOOR_PER_BYTE
+    """  # noqa: E501
+
     # Frames
     PROTOCOL_VERIFIER_SECP256K1: Final[ExecutionGas] = ExecutionGas(Uint(3000))
     """

@@ -104,6 +104,7 @@ class EIP8141(BaseFork):
             super(EIP8141, cls).gas_costs(),
             TX_FRAME_INTRINSIC=12_000,
             TX_PER_FRAME=475,
+            TX_FRAME_PROOF_FLOOR_PER_BYTE=48,
             PROTOCOL_VERIFIER_SECP256K1=3_000,
             PROTOCOL_VERIFIER_LEANSPHINCS=23_500,
         )
@@ -233,6 +234,21 @@ class EIP8141(BaseFork):
         )
 
     @classmethod
+    def _frame_protocol_proof_size(cls, frame: FrameGasInfo) -> int:
+        """
+        Return the length of the proof a `PROOF` frame hands its own
+        target when that target is a protocol verifier, and zero for any
+        other frame.
+        """
+        if int(frame.mode) != PROOF_FRAME_MODE or frame.target is None:
+            return 0
+        protocol_verifiers = {bytes(v) for v in cls.protocol_verifiers()}
+        if bytes(Address(frame.target)) not in protocol_verifiers:
+            return 0
+        data = Bytes(frame.data)
+        return len(data) - claim_length(data)
+
+    @classmethod
     def frame_transaction_data_floor_cost_calculator(
         cls,
     ) -> FrameTransactionDataFloorCostCalculator:
@@ -240,18 +256,26 @@ class EIP8141(BaseFork):
         Frame transaction data floor cost is introduced.
 
         Every byte of every encoded frame counts at the floor price of
-        a non-zero byte, on top of the base cost. The per-frame and
-        value transfer costs stay out of the floor.
+        a non-zero byte, on top of the base cost, except the proof a
+        `PROOF` frame hands a protocol verifier it names, which counts
+        at the proof floor price. The per-frame and value transfer costs
+        stay out of the floor.
         """
         gas_costs = cls.gas_costs()
         floor_per_byte = 4 * gas_costs.TX_DATA_TOKEN_FLOOR
+        proof_floor_per_byte = gas_costs.TX_FRAME_PROOF_FLOOR_PER_BYTE
 
         def fn(*, frames: Sequence[FrameGasInfo]) -> int:
             content_bytes = sum(
                 cls._frame_encoded_size(frame) for frame in frames
             )
+            proof_bytes = sum(
+                cls._frame_protocol_proof_size(frame) for frame in frames
+            )
             return (
-                gas_costs.TX_FRAME_INTRINSIC + content_bytes * floor_per_byte
+                gas_costs.TX_FRAME_INTRINSIC
+                + (content_bytes - proof_bytes) * floor_per_byte
+                + proof_bytes * proof_floor_per_byte
             )
 
         return fn

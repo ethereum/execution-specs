@@ -37,6 +37,7 @@ from execution_testing import (
 from tests.amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
 
 from .helpers import (
+    APPROVE_ALL,
     blob_versioned_hashes,
     floor_binding_padding,
     floor_boundary_tx,
@@ -486,12 +487,15 @@ def test_calldata_floor_prices_frame_list_edges(
     settlement = tx.frame_settlement(fork)
     assert settlement.floor_binds()
     if container == "frames":
-        # The frame list's payload is exactly what the floor prices.
+        # The frame list's payload is exactly what the floor prices: the
+        # sender's proof frame, whose proof costs the proof floor rate,
+        # and every byte past it at the full rate.
         floor = fork.frame_transaction_data_floor_cost_calculator()
+        sender_proof = tx.frames[0]
         assert settlement.calldata_floor == floor(
-            frames=[]
+            frames=[sender_proof]
         ) + fork.calldata_gas_calculator()(
-            data=bytes(payload_length), floor=True
+            data=bytes(payload_length - len(sender_proof.rlp())), floor=True
         )
 
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
@@ -632,6 +636,84 @@ def test_calldata_floor_prices_proof_frames(
         pre=pre,
         tx=floor_boundary_tx(fork, floor_bound, build),
         post={sender: Account(nonce=nonce + 1)},
+    )
+
+
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.parametrize(
+    "floor_bound", [True, False], ids=["floor", "below_floor"]
+)
+@pytest.mark.parametrize(
+    "contract_target",
+    [
+        pytest.param(True, id="contract_verifier"),
+        pytest.param(False, id="null_target"),
+    ],
+)
+def test_calldata_floor_prices_contract_verifier_proofs(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    contract_target: bool,
+    floor_bound: bool,
+) -> None:
+    """
+    Bind the calldata floor by its last byte, or fall one byte short, on
+    a transaction handing a protocol verifier's proof to a contract
+    verifier, named or left to the empty target. Only the proof of a
+    frame naming a protocol verifier is priced at the proof floor rate,
+    so this one costs the full floor rate.
+    """
+    # Called with the claim, the sender accepts it, and called without
+    # calldata, from its `VERIFY` frame, it approves.
+    approve_path_length = len(
+        Op.JUMPI(Op.PUSH1[0], Op.CALLDATASIZE) + APPROVE_ALL
+    )
+    approve_path = (
+        Op.JUMPI(Op.PUSH1[approve_path_length], Op.CALLDATASIZE) + APPROVE_ALL
+    )
+    sender = pre.deploy_contract(
+        code=approve_path + Op.JUMPDEST + Op.STOP, balance=10**18
+    )
+    target = pre.deploy_contract(code=Op.STOP) if contract_target else None
+    signer = pre.fund_eoa(amount=0)
+
+    def frames(
+        worker: Address, worker_code: Bytecode, data_length: int
+    ) -> List[Frame]:
+        return [
+            # A proof frame is charged its whole budget.
+            protocol_verifier_proof(
+                protocol_verifier, signer, target=target, gas_limit=100_000
+            ),
+            Frame.verify(
+                code=approve_path, gas_limit_delta=0, state_gas_limit_delta=0
+            ),
+            Frame.default(
+                target=worker,
+                code=worker_code,
+                gas_limit_delta=0,
+                state_gas_limit_delta=0,
+                data=bytes(data_length),
+            ),
+        ]
+
+    # Any address stands in for the worker: all encode to the same size.
+    worker_code = floor_padding_code(fork, frames(sender, Bytecode(), 0))
+    worker = pre.deploy_contract(code=worker_code)
+
+    def build(data_length: int) -> Transaction:
+        return Transaction(
+            sender=sender,
+            nonce=1,
+            frames=frames(worker, worker_code, data_length),
+        ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=floor_boundary_tx(fork, floor_bound, build),
+        post={sender: Account(nonce=2)},
     )
 
 
