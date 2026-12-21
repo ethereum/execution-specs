@@ -26,6 +26,7 @@ from execution_testing import (
     StateTestFiller,
     Transaction,
     TransactionException,
+    compute_create_address,
 )
 
 from .helpers import (
@@ -1163,3 +1164,85 @@ def test_sender_creation_shortfall_halts_payment_approval(
             ),
         },
     )
+
+
+# Deploying the sender with a custom nonce mutates the shared pre-alloc.
+@pytest.mark.pre_alloc_mutable
+@pytest.mark.parametrize(
+    "nonce_room",
+    [
+        pytest.param(1, id="nonce_below_max"),
+        pytest.param(0, id="nonce_at_max", marks=pytest.mark.exception_test),
+    ],
+)
+@pytest.mark.parametrize(
+    "sponsored",
+    [
+        pytest.param(False, id="sender_pays"),
+        pytest.param(True, id="sponsor_pays"),
+    ],
+)
+def test_payment_approval_at_max_sender_nonce(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    sponsored: bool,
+    nonce_room: int,
+) -> None:
+    """
+    Test that a payment approval halts once the sender's nonce is
+    `2**64 - 1`, which the sender reaches by creating a contract in an
+    earlier frame. One nonce lower, the approval takes the nonce to that
+    bound.
+    """
+    nonce = 2**64 - 2 - nonce_room
+    sender_scope = (
+        Spec.APPROVE_EXECUTION
+        if sponsored
+        else Spec.APPROVE_EXECUTION_AND_PAYMENT
+    )
+    # Called with data, the sender creates a contract, which increments
+    # its own nonce, and called without, it approves.
+    sender = pre.deploy_contract(
+        code=Conditional(
+            condition=Op.CALLDATASIZE,
+            if_true=Op.POP(Op.CREATE(0, 0, 0)) + Op.STOP,
+            if_false=Op.APPROVE(0, 0, sender_scope),
+        ),
+        balance=FUNDS,
+        nonce=nonce,
+    )
+    created = compute_create_address(address=sender, nonce=nonce)
+    sponsor = pre.deploy_contract(
+        code=Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT), balance=FUNDS
+    )
+    if sponsored:
+        frames = [
+            Frame.verify(flags=Spec.APPROVE_EXECUTION),
+            Frame.sender(data=Bytes(b"\x01")),
+            Frame.verify(target=sponsor, flags=Spec.APPROVE_PAYMENT),
+        ]
+    else:
+        frames = [
+            Frame.default(data=Bytes(b"\x01")),
+            Frame.verify(flags=Spec.APPROVE_EXECUTION_AND_PAYMENT),
+        ]
+    tx = Transaction(
+        sender=sender,
+        nonce=nonce,
+        frames=frames,
+        error=(
+            None
+            if nonce_room
+            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
+        ),
+    )
+
+    post = {
+        sender: Account(nonce=2**64 - 1 if nonce_room else nonce),
+        created: Account(nonce=1) if nonce_room else Account.NONEXISTENT,
+    }
+    if not (sponsored and nonce_room):
+        # The sponsor approves nothing, so it pays nothing.
+        post[sponsor] = Account(balance=FUNDS)
+
+    state_test(pre=pre, tx=tx, post=post)
