@@ -164,6 +164,7 @@ def benchmark_recovery(
     input_at: Callable[[int], EcrecoverInput],
     s_step: int = 0,
     expected_output: Address | int = 0,
+    to: Address | None = None,
     **tx_kwargs: Any,
 ) -> None:
     """
@@ -180,7 +181,8 @@ def benchmark_recovery(
             + Hash(expected_output, left_padding=True)
         )
 
-    to = pre.deploy_contract(code=code)
+    if to is None:
+        to = pre.deploy_contract(code=code)
     txs = list(
         code.transactions_by_gas_limit(
             fork=fork,
@@ -413,4 +415,50 @@ def test_ecrecover_success_warm(
         s_step=s_step,
         expected_output=0 if signer_kind.is_rejected else signer,
         access_list=[AccessList(address=signer, storage_keys=[])],
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.valid_from("EIP8565")
+@pytest.mark.pre_alloc_mutable
+@pytest.mark.parametrize(
+    "vouch", [pytest.param(1, id="nonzero"), pytest.param(0, id="zero")]
+)
+def test_ecrecover_success_warm_vouch(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    vouch: int,
+) -> None:
+    """
+    Benchmark ECRECOVER recovering the account running the loop, which
+    writes `vouch` to the signature's EIP-8565 vouch key before every
+    call.
+    """
+    memory = RecoveryMemory()
+    # The vouch key is the hash of the input, which starts the memory.
+    vouch_key = Op.SHA3(0, memory.s_step, data_size=memory.s_step)
+    # `PUSH1` even for a zero vouch, so both runs execute the same code.
+    body = Op.VOUCH(vouch_key, Op.PUSH1(vouch)) + stepping_recovery(
+        memory, returns_address=bool(vouch)
+    )
+    code = recovery_loop(
+        body=body,
+        recovery_gas=fork.ecrecover_gas(recovered=True, address_warm=True),
+        memory=memory,
+    )
+    signer = pre.fund_eoa(code=code)
+
+    signature, s_step = stepping_input(signer)
+    benchmark_recovery(
+        benchmark_test,
+        pre,
+        fork,
+        gas_benchmark_value,
+        code=code,
+        input_at=lambda index: stepped(signature, s_step, index),
+        s_step=s_step,
+        expected_output=signer if vouch else 0,
+        to=signer,
     )
