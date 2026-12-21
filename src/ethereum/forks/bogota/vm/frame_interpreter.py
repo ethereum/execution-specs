@@ -692,7 +692,7 @@ def process_frames(
     context's state gas pool for the state dimension. Unused gas is
     not available to later frames. Between frames the transient
     storage is discarded and the environment's origin is rebound to
-    the caller of the frame about to run.
+    the caller of the frame about to run. The vouch storage is kept.
 
     A failing frame of an atomic batch unrolls the batch, and the
     remaining batch frames are skipped.
@@ -766,7 +766,8 @@ def process_frames(
                 "SENDER frame before execution approval"
             )
 
-        # Transient storage is discarded between frames.
+        # Transient storage is discarded between frames. Vouch storage
+        # lasts until the end of the transaction.
         tx_state.transient_storage.clear()
 
         # The ORIGIN opcode returns the frame's caller at every call
