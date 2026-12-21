@@ -9,6 +9,7 @@ write the claim with `has_claim` and have a contract store the result over
 a sentinel, so a 0 is told apart from an instruction that never ran.
 """
 
+from enum import StrEnum
 from typing import Dict, List, Tuple
 
 import pytest
@@ -42,6 +43,7 @@ from .proof_helpers import (
     LEANSPHINCS_PUBLIC_KEY,
     WIDE_DIGEST,
     has_claim,
+    write_claim,
 )
 from .spec import Spec, ref_spec_8141
 
@@ -187,32 +189,133 @@ def test_hasclaim_operands(
 
 
 SLOT_SIG_HASH = 1
-"""Slot an earlier block stores the signature hash in."""
+"""Slot an earlier block stores the 32-byte signature hash in."""
+
+SLOT_WIDE_SIG_HASH_LAST_32 = 2
+"""Slot an earlier block stores the last 32 of the 40 hash bytes in."""
 
 
+class WrittenSigHash(StrEnum):
+    """The signature hash bytes a claim's `msg` spells out in memory."""
+
+    SIG_HASH = "sig_hash"
+    """The 32-byte hash, as a 32-byte `msg`."""
+
+    PADDED_SIG_HASH = "padded_sig_hash"
+    """The 32-byte hash followed by eight zero bytes, as a 40-byte `msg`."""
+
+    WIDE_SIG_HASH = "wide_sig_hash"
+    """The 40-byte hash, as a 40-byte `msg`."""
+
+
+@pytest.mark.parametrize(
+    "verifier,written,proven",
+    [
+        pytest.param(
+            Spec.SECP256K1_VERIFIER,
+            WrittenSigHash.SIG_HASH,
+            True,
+            id="secp256k1-sig_hash",
+        ),
+        pytest.param(
+            Spec.SECP256K1_VERIFIER,
+            WrittenSigHash.PADDED_SIG_HASH,
+            False,
+            id="secp256k1-padded_sig_hash",
+        ),
+        pytest.param(
+            Spec.SECP256K1_VERIFIER,
+            WrittenSigHash.WIDE_SIG_HASH,
+            False,
+            id="secp256k1-wide_sig_hash",
+        ),
+        pytest.param(
+            Spec.LEANSPHINCS_VERIFIER,
+            WrittenSigHash.WIDE_SIG_HASH,
+            True,
+            id="leansphincs-wide_sig_hash",
+        ),
+        pytest.param(
+            Spec.LEANSPHINCS_VERIFIER,
+            WrittenSigHash.SIG_HASH,
+            False,
+            id="leansphincs-sig_hash",
+        ),
+        pytest.param(
+            Spec.LEANSPHINCS_VERIFIER,
+            WrittenSigHash.PADDED_SIG_HASH,
+            False,
+            id="leansphincs-padded_sig_hash",
+        ),
+    ],
+)
 def test_hasclaim_literal_sig_hash(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
+    verifier: Address,
+    written: WrittenSigHash,
+    proven: bool,
 ) -> None:
     """
-    Test for the sender's claim with the signature hash written out as its
-    `msg`: the zero `msg` of the proof frame stands for that hash, so the
-    claim is found over it.
+    Test for a protocol verifier's claim over the signature hash, proven
+    with a zero `msg`, with the hash written out as the `msg`: it is found
+    only over the hash of the claim's own length, not over the other
+    hash, nor over the 32-byte hash padded to 40 bytes.
     """
     sender = pre.fund_eoa()
+    proofs = [Frame.proof(sender)]
+    if verifier == Spec.SECP256K1_VERIFIER:
+        key: bytes = bytes(sender)
+    elif verifier == Spec.LEANSPHINCS_VERIFIER:
+        key = bytes(LEANSPHINCS_PUBLIC_KEY)
+        proofs.append(Frame.proof(LEANSPHINCS_KEY))
+    else:
+        raise ValueError(verifier)
+
+    if written == WrittenSigHash.SIG_HASH:
+        msg_length = 32
+    elif written in (
+        WrittenSigHash.PADDED_SIG_HASH,
+        WrittenSigHash.WIDE_SIG_HASH,
+    ):
+        msg_length = Spec.WIDE_SIG_HASH_LENGTH
+    else:
+        raise ValueError(written)
+    # The first 32 hash bytes, followed by zero bytes up to `msg_length`.
+    claim_code, length, memory_size = write_claim(
+        key, Op.SLOAD(SLOT_SIG_HASH), msg_length=msg_length
+    )
+    if written == WrittenSigHash.WIDE_SIG_HASH:
+        # The last 32 of the 40 hash bytes, over the first 24 again.
+        msg_start = length - msg_length
+        claim_code += Op.MSTORE(
+            msg_start + msg_length - 32,
+            Op.SLOAD(SLOT_WIDE_SIG_HASH_LAST_32),
+            old_memory_size=memory_size,
+            new_memory_size=memory_size,
+        )
+
     storage = Storage()
     # A transaction cannot read its own signature hash, so an earlier
     # block stores it.
     recorder = pre.deploy_contract(
         code=Conditional(
             condition=Op.CALLDATASIZE,
-            if_true=Op.SSTORE(SLOT_SIG_HASH, Op.CALLDATALOAD(0)),
-            if_false=Op.SSTORE(
-                storage.store_next(1, "proven"),
-                has_claim(
-                    Spec.SECP256K1_VERIFIER,
-                    sender,
-                    Op.SLOAD(SLOT_SIG_HASH),
+            if_true=Op.SSTORE(SLOT_SIG_HASH, Op.CALLDATALOAD(0))
+            + Op.SSTORE(
+                SLOT_WIDE_SIG_HASH_LAST_32,
+                Op.CALLDATALOAD(Spec.WIDE_SIG_HASH_LENGTH - 32),
+            ),
+            if_false=claim_code
+            + Op.SSTORE(
+                storage.store_next(int(proven), "proven"),
+                Op.HASCLAIM(
+                    verifier,
+                    0,
+                    length,
+                    data_size=length,
+                    old_memory_size=memory_size,
+                    new_memory_size=memory_size,
                 ),
             ),
         )
@@ -222,15 +325,15 @@ def test_hasclaim_literal_sig_hash(
     tx = Transaction(
         sender=sender,
         frames=[
-            Frame.proof(sender),
+            *proofs,
             Frame.verify(),
             Frame.sender(target=recorder),
         ],
     )
-    store = Transaction(
-        sender=pre.fund_eoa(), to=recorder, data=tx.signature_hash
-    )
-    storage[SLOT_SIG_HASH] = tx.signature_hash
+    wide_sig_hash = bytes(tx.signature_hash_40)
+    store = Transaction(sender=pre.fund_eoa(), to=recorder, data=wide_sig_hash)
+    storage[SLOT_SIG_HASH] = wide_sig_hash[:32]
+    storage[SLOT_WIDE_SIG_HASH_LAST_32] = wide_sig_hash[-32:]
     blockchain_test(
         pre=pre,
         blocks=[Block(txs=[store]), Block(txs=[tx])],
@@ -299,6 +402,12 @@ LONG_KEY = bytes(range(1, 34))
 MAX_KEY = b"\x0c" * Spec.MAX_CLAIM_FIELD_LENGTH
 MAX_MSG = b"\x0d" * Spec.MAX_CLAIM_FIELD_LENGTH
 
+SIG_HASH_KEY = Hash(0xC1A2)
+"""Key of the only claim proven over the 32-byte signature hash."""
+
+LITERAL_ZERO_KEY = Hash(0xC1A3)
+"""Key of the only claim proven over a literal 41-byte zero `msg`."""
+
 
 @pytest.mark.parametrize(
     "key,msg,msg_length,proven",
@@ -323,6 +432,38 @@ MAX_MSG = b"\x0d" * Spec.MAX_CLAIM_FIELD_LENGTH
         pytest.param(KEY, bytes(33), 33, True, id="zero_33_byte_msg"),
         pytest.param(KEY, bytes(64), 64, True, id="zero_64_byte_msg"),
         pytest.param(KEY, bytes(39), 39, False, id="zero_39_byte_msg"),
+        # A zero `msg` of another length is not cut or padded to a
+        # signature hash's length, on either side of the comparison.
+        pytest.param(
+            KEY, None, 41, False, id="zero_41_byte_msg_not_wide_sig_hash"
+        ),
+        pytest.param(LITERAL_ZERO_KEY, None, 41, True, id="zero_41_byte_msg"),
+        pytest.param(
+            LITERAL_ZERO_KEY,
+            None,
+            40,
+            False,
+            id="wide_sig_hash_not_zero_41_byte_msg",
+        ),
+        # The two signature hashes share a prefix, but a claim over one
+        # does not stand for a claim over the other.
+        pytest.param(
+            SIG_HASH_KEY, None, 32, True, id="sig_hash_of_32_byte_claim"
+        ),
+        pytest.param(
+            SIG_HASH_KEY,
+            None,
+            40,
+            False,
+            id="wide_sig_hash_not_sig_hash",
+        ),
+        pytest.param(
+            SIG_HASH_KEY,
+            None,
+            33,
+            False,
+            id="zero_33_byte_msg_not_sig_hash",
+        ),
         # A key longer than a word, and the same bytes split otherwise.
         pytest.param(LONG_KEY, DIGEST, 32, True, id="long_key"),
         pytest.param(
@@ -377,6 +518,8 @@ def test_hasclaim_claim_forms(
             (KEY, bytes(64)),
             (LONG_KEY, DIGEST),
             (MAX_KEY, MAX_MSG),
+            (SIG_HASH_KEY, bytes(32)),
+            (LITERAL_ZERO_KEY, bytes(41)),
         ]
     ]
     storage = Storage()
