@@ -27,14 +27,21 @@ from ...state_tracker import (
     get_code,
     increment_nonce,
     is_account_alive,
+    is_account_being_created,
     move_ether,
+    set_pending_delegation,
 )
 from ...utils.address import (
     compute_contract_address,
     compute_create2_contract_address,
     to_address_masked,
 )
-from ...vm.eoa_delegation import calculate_delegation_cost
+from ...vm.eoa_delegation import (
+    ECDSA_DISABLED_DELEGATION_MARKER,
+    NULL_ADDRESS,
+    calculate_delegation_cost,
+    get_delegated_code_address,
+)
 from .. import (
     CALL_SUCCESS,
     Evm,
@@ -46,6 +53,8 @@ from ..exceptions import (
     InvalidInPureContext,
     OutOfGasError,
     Revert,
+    SelfDelegateToZeroAddress,
+    SelfDelegateWithoutDelegation,
     WriteInStaticContext,
 )
 from ..gas import (
@@ -65,7 +74,10 @@ from ..gas import (
     withhold_create_gas,
 )
 from ..memory import memory_read_bytes, memory_write
-from ..precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
+from ..precompiled_contracts.mapping import (
+    PRE_COMPILED_CONTRACTS,
+    STATE_READING_PRE_COMPILED_CONTRACTS,
+)
 from ..stack import pop, push
 
 
@@ -923,9 +935,13 @@ def staticcall(evm: Evm) -> None:
     memory_output_start_position = pop(evm.stack)
     memory_output_size = pop(evm.stack)
 
-    # A verifier in the pure context may call nothing but a precompile.
-    if to not in PRE_COMPILED_CONTRACTS and is_pure_context(evm.tx_env):
-        raise InvalidInPureContext("call to a non-precompile")
+    # A verifier in the pure context may call nothing but a precompile,
+    # and no precompile that reads state.
+    if is_pure_context(evm.tx_env):
+        if to not in PRE_COMPILED_CONTRACTS:
+            raise InvalidInPureContext("call to a non-precompile")
+        if to in STATE_READING_PRE_COMPILED_CONTRACTS:
+            raise InvalidInPureContext("call to a state-reading precompile")
 
     # GAS (STATE-INDEPENDENT)
     # Price what is computable without touching state, and check it is
@@ -1039,3 +1055,66 @@ def revert(evm: Evm) -> None:
 
     # PROGRAM COUNTER
     # no-op
+
+
+def setselfdelegate(evm: Evm) -> None:
+    """
+    Record an ECDSA-disabled delegation of the current account to
+    `delegate_address` as pending and end the frame, as `RETURN` with no
+    data would.
+
+    Halts exceptionally in a static context, when the current account's
+    raw code is not a delegation indicator and the account is not being
+    created, or when `delegate_address` is zero. The write is charged when
+    the indicator differs from the account's pending one, or from its code
+    if none is pending. Pending indicators are undone with a failed frame,
+    and written when the top-level frame ends successfully.
+
+    An account is being created while its initcode runs, where the
+    instruction is reached in the initcode frame or in a frame it enters
+    with `DELEGATECALL` or `CALLCODE`. The write is then never charged:
+    the creation deposits the pending indicator as the account's code and
+    charges that deposit, see [`process_create`].
+
+    [`process_create`]: ref:ethereum.forks.bogota.vm.interpreter.process_create
+
+    See [EIP-7851].
+
+    [EIP-7851]: https://eips.ethereum.org/EIPS/eip-7851
+    """
+    if evm.is_static:
+        raise WriteInStaticContext
+
+    # STACK
+    delegate_address = to_address_masked(pop(evm.stack))
+
+    # GAS
+    tx_state = evm.tx_env.state
+    current_code = get_code(
+        tx_state, get_account(tx_state, evm.current_target).code_hash
+    )
+    being_created = is_account_being_created(tx_state, evm.current_target)
+    if not being_created and get_delegated_code_address(current_code) is None:
+        raise SelfDelegateWithoutDelegation
+
+    if delegate_address == NULL_ADDRESS:
+        raise SelfDelegateToZeroAddress
+
+    # Every failure above halts and consumes the frame's gas, so the
+    # access is charged once with the write.
+    gas_cost = GasCosts.OPCODE_SETSELFDELEGATE_ACCESS
+    indicator = ECDSA_DISABLED_DELEGATION_MARKER + delegate_address
+    pending = tx_state.pending_delegations.get(
+        evm.current_target, current_code
+    )
+    if not being_created and indicator != pending:
+        gas_cost += GasCosts.OPCODE_SETSELFDELEGATE_WRITE
+    charge_gas(evm, gas_cost)
+
+    # OPERATION
+    set_pending_delegation(tx_state, evm.current_target, indicator)
+    evm.output = Bytes(b"")
+    evm.running = False
+
+    # PROGRAM COUNTER
+    pass

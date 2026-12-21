@@ -28,6 +28,7 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
+    DelegationDesignation,
     Environment,
     StateTestFiller,
     Transaction,
@@ -168,6 +169,8 @@ class Case:
     """Contracts the init code creates, which raise its own nonce."""
     extra: Callable[[Context], dict] | None = None
     """Further post-state entries, given the runtime context."""
+    deposited: Callable[[Context], bytes] | None = None
+    """Code the creation deposits in place of the `expected` word."""
 
 
 def _stack(depth: int) -> tuple[Bytecode, int]:
@@ -359,6 +362,10 @@ CASES: dict[Opcodes, Case] = {
         STORE_MARKER,
         prefix=Op.TSTORE(key=0x2, value=STORE_MARKER),
     ),
+    # EIP-8565's vouch storage is read by ecrecover alone, and no key
+    # recovers to a created address, so only the creation succeeding with
+    # empty code shows that `VOUCH` ran.
+    Op.VOUCH: Case(Op.VOUCH(key=0x2, value=STORE_MARKER)),
     # A creation frame has no calldata, so the copy must clear the
     # marker already sitting at the destination.
     Op.CALLDATACOPY: Case(
@@ -401,6 +408,16 @@ CASES: dict[Opcodes, Case] = {
         Op.BLOBBASEFEE,
         lambda c: c.fork.blob_gas_price_calculator()(
             excess_blob_gas=EXCESS_BLOB_GAS
+        ),
+    ),
+    # --- EIP-7851. For the account being created the instruction
+    # records an ECDSA-disabled delegation and ends the frame, and the
+    # creation deposits that indicator as the account's code.
+    Op.SETSELFDELEGATE: Case(
+        Op.SETSELFDELEGATE(delegate_address=Op.ORIGIN),
+        terminates=True,
+        deposited=lambda c: DelegationDesignation.ECDSA_DISABLED.designate(
+            c.sender
         ),
     ),
     # --- EIP-8024 immediate-operand stack ops. DUPN[n] copies the
@@ -592,7 +609,9 @@ def test_opcodes_transaction_init(
         env=env,
     )
     deployed_code = b""
-    if case.expected is not None:
+    if case.deposited is not None:
+        deployed_code = case.deposited(context)
+    elif case.expected is not None:
         value = (
             case.expected(context)
             if callable(case.expected)

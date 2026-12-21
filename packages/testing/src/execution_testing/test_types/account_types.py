@@ -155,6 +155,22 @@ class EOA(Address, Signer):
         """Return copy of the EOA."""
         return self.__class__(Address(self), key=self.key, nonce=self.nonce)
 
+    def sign_digest(
+        self, digest: FixedSizeBytesConvertible
+    ) -> Tuple[int, int, int]:
+        """
+        Sign a 32-byte digest as is, without hashing it again, and return
+        the `(v, r, s)` that the ecrecover precompile takes, with `v` being
+        the recovery id plus 27.
+        """
+        if self.key is None:
+            raise ValueError("cannot sign a digest without a private key")
+        signature = PrivateKey(self.key).sign_recoverable(Hash(digest))
+        v = signature[64] + 27
+        r = int.from_bytes(signature[0:32], byteorder="big")
+        s = int.from_bytes(signature[32:64], byteorder="big")
+        return v, r, s
+
 
 class P256Signer(Address, Signer):
     """
@@ -163,9 +179,9 @@ class P256Signer(Address, Signer):
 
     Signs the proofs of EIP-8141 proof frames for a contract verifier: no
     protocol verifier checks P-256 signatures, so a proof frame for this
-    signer must name its verifier as `target`. A P256 key cannot
-    authorize a transaction through the default code, so an account using
-    it needs code of its own.
+    signer must name its verifier as `target`. An account it authorizes
+    needs code of its own, or is a keyed account whose stored key names
+    that verifier.
     """
 
     proof_verifier: ClassVar[Optional[Address]] = None
@@ -217,8 +233,8 @@ class LeanSphincsKey(Bytes, Signer):
     key, `PK.seed || PK.root`, which is the `key` of its claims.
 
     Signs the proofs of EIP-8141 proof frames for the leanSPHINCS
-    verifier. A leanSPHINCS key cannot authorize a transaction through the
-    default code, so an account using it needs code of its own.
+    verifier. An account it authorizes needs code of its own, or is a
+    keyed account whose stored key it is.
     """
 
     proof_verifier: ClassVar[Address] = LEANSPHINCS_VERIFIER

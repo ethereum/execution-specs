@@ -78,6 +78,59 @@ Exact length, in bytes, of an expiry verifier frame's data: an unsigned
 big-endian expiry timestamp.
 """
 
+SET_DELEGATE_SELECTOR: Final[bytes] = b"\x00"
+"""
+Byte that leads the data of a frame that runs the set-delegate operation
+of the protocol default code.
+"""
+
+SET_DELEGATE_DATA_LENGTH: Final[int] = 21
+"""
+Exact length, in bytes, of a set-delegate frame's data: the selector
+followed by the delegate's 20-byte address.
+"""
+
+SET_KEY_SELECTOR: Final[bytes] = b"\x01"
+"""
+Byte that leads the data of a frame that runs the set-key operation of
+the protocol default code: the selector, a verifier's 20-byte address and
+the new key.
+"""
+
+VOUCH_SELECTOR: Final[bytes] = b"\x02"
+"""
+Byte that leads the data of a frame that runs the vouch operation of the
+protocol default code.
+"""
+
+VOUCH_DATA_LENGTH: Final[int] = 65
+"""
+Exact length, in bytes, of a vouch frame's data: the selector followed by
+the 32-byte vouch key and the 32-byte value.
+"""
+
+DEFAULT_ACCOUNT: Final[Address] = Address(
+    bytes.fromhex("0000000000000000000000000000000000008141")
+)
+"""
+Reserved address that stands for the protocol default code. It holds no
+code. An account whose code is the ECDSA-disabled delegation indicator
+naming it is a _keyed account_: frames other than proof frames that
+target it run the default code, which authenticates it against the key in
+its storage at [`KEY_SLOT`][ks].
+
+[ks]: ref:ethereum.forks.bogota.transactions.frame_transaction.KEY_SLOT
+"""  # noqa: E501
+
+KEY_SLOT: Final[U256] = U256(
+    0x4CF110AF0614B7ABFDF5BFD60516D2AF6541BC1D8BEA938B4179B8D8C495C500
+)
+"""
+First storage slot of a keyed account's key: `verifier || k || key`,
+right-padded with zero bytes to whole words, in this slot and the ones
+after it.
+"""
+
 MIN_CLAIM_FIELD_LENGTH: Final[int] = 32
 """
 Minimum length, in bytes, of the `key` and of the `msg` of a claim (see

@@ -165,6 +165,12 @@ def test_calldata_floor_with_state_gas(
 RLP_PREFIXED_BYTE_MIN = 0x80
 """The smallest byte RLP encodes behind a prefix rather than as itself."""
 
+FILLER_BYTE = b"\xff"
+"""
+The byte that pads frame data to a length: non-zero, and leading no
+operation of the default code in a `SENDER` frame at the sender.
+"""
+
 RLP_PREFIX_EDGES = (55, 255, 65535)
 """
 The longest payloads, of a string or a list, that RLP encodes behind a
@@ -320,7 +326,7 @@ def test_calldata_floor_prices_encoded_frames(
     elif shape == "data_one_high_byte":
         probe = {"data": bytes([RLP_PREFIXED_BYTE_MIN])}
     elif shape == "data":
-        probe = {"data": b"\x01" * size}
+        probe = {"data": FILLER_BYTE * size}
     elif shape == "frame_payload":
         # The longest data that fills the frame's payload to that length.
         data_length = next(
@@ -328,7 +334,7 @@ def test_calldata_floor_prices_encoded_frames(
             for length in range(size, 0, -1)
             if PROBE_FIELDS_LENGTH + length + rlp_prefix_length(length) == size
         )
-        probe = {"data": b"\x01" * data_length}
+        probe = {"data": FILLER_BYTE * data_length}
         frame_length = size + rlp_prefix_length(size)
     elif shape == "blob_hashes":
         blob_hashes = blob_versioned_hashes(fork.max_blobs_per_tx())
@@ -444,7 +450,7 @@ def test_calldata_floor_prices_frame_list_edges(
             Frame.verify(
                 code=Bytecode(), gas_limit_delta=0, state_gas_limit_delta=0
             ),
-            Frame.sender(data=b"" if pads_proof else bytes(padding)),
+            Frame.sender(data=b"" if pads_proof else FILLER_BYTE * padding),
         ]
         # Every candidate transaction is built with the same nonce.
         return Transaction(

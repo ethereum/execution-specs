@@ -70,6 +70,7 @@ the opcode can send value to or name as a beneficiary.
 STATE_CHANGES = [
     pytest.param(lambda _: Op.SSTORE(0, 1), id="SSTORE"),
     pytest.param(lambda _: Op.TSTORE(0, 1), id="TSTORE"),
+    pytest.param(lambda _: Op.VOUCH(0, 1), id="VOUCH"),
     pytest.param(lambda _: Op.LOG0(0, 0), id="LOG0"),
     pytest.param(lambda _: Op.LOG1(0, 0, 1), id="LOG1"),
     pytest.param(lambda _: Op.LOG2(0, 0, 1, 2), id="LOG2"),

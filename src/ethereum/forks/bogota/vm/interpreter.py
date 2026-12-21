@@ -36,6 +36,7 @@ from ..fork_types import ExecutionGas, StateGas
 from ..state_tracker import (
     TransactionState,
     account_deployable,
+    commit_pending_delegations,
     copy_tx_state,
     destroy_storage,
     get_account,
@@ -43,10 +44,13 @@ from ..state_tracker import (
     get_pre_state_account,
     increment_nonce,
     is_account_alive,
+    mark_account_being_created,
     mark_account_created,
     move_ether,
     restore_tx_state,
     set_code,
+    take_pending_delegation,
+    unmark_account_being_created,
 )
 from ..vm.gas import (
     GasCosts,
@@ -83,6 +87,7 @@ from .exceptions import (
     InvalidInPureContext,
     InvalidOpcode,
     OutOfGasError,
+    ReturnedCodeWithPendingDelegation,
     Revert,
     StackDepthLimitError,
 )
@@ -326,6 +331,7 @@ def process_top_level(
     if evm.error:
         logs: Tuple[Log, ...] = ()
     else:
+        commit_pending_delegations(tx_env.state)
         logs = evm.logs
 
     tx_end = TransactionEnd(
@@ -351,6 +357,16 @@ def process_top_level(
 def process_create(evm: Evm) -> Evm:
     """
     Executes a call to create a smart contract.
+
+    The account is being created while its initcode runs. If
+    `SETSELFDELEGATE` recorded a delegation indicator for it by the time
+    the initcode completes successfully, the creation deposits that
+    indicator as the account's code in place of the returned data, which
+    must then be empty, and charges it as any code deposit of its 23
+    bytes. The indicator is not rejected for starting with `0xEF`, and it
+    is no longer pending afterwards ([EIP-7851]).
+
+    [EIP-7851]: https://eips.ethereum.org/EIPS/eip-7851
 
     Parameters
     ----------
@@ -384,11 +400,21 @@ def process_create(evm: Evm) -> Evm:
 
     increment_nonce(tx_state, evm.current_target)
 
+    mark_account_being_created(tx_state, evm.current_target)
     evm = process_call(evm)
+    unmark_account_being_created(tx_state, evm.current_target)
+
     if not evm.error:
         contract_code = evm.output
         try:
-            if len(contract_code) > 0:
+            pending_indicator = take_pending_delegation(
+                tx_state, evm.current_target
+            )
+            if pending_indicator is not None:
+                if len(contract_code) > 0:
+                    raise ReturnedCodeWithPendingDelegation
+                contract_code = pending_indicator
+            elif len(contract_code) > 0:
                 if contract_code[0] == 0xEF:
                     raise InvalidContractPrefix
             if len(contract_code) > MAX_CODE_SIZE:

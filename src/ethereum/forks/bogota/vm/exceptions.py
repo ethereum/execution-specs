@@ -98,6 +98,35 @@ class WriteInStaticContext(ExceptionalHalt):
     pass
 
 
+class SelfDelegateWithoutDelegation(ExceptionalHalt):
+    """
+    Raised when `SETSELFDELEGATE` executes for an account whose code is not
+    a delegation indicator and that is not being created (EIP-7851).
+    """
+
+    pass
+
+
+class SelfDelegateToZeroAddress(ExceptionalHalt):
+    """
+    Raised when `SETSELFDELEGATE` names the zero address as the delegate
+    (EIP-7851), which would otherwise clear the delegation and restore
+    the ECDSA key.
+    """
+
+    pass
+
+
+class ReturnedCodeWithPendingDelegation(ExceptionalHalt):
+    """
+    Raised when initcode returns data although `SETSELFDELEGATE` recorded
+    a delegation indicator for the account being created (EIP-7851): the
+    creation deposits the indicator and cannot deposit the data as well.
+    """
+
+    pass
+
+
 class OutOfBoundsRead(ExceptionalHalt):
     """
     Raised when an attempt was made to read data beyond the
@@ -162,7 +191,8 @@ class InvalidInPureContext(ExceptionalHalt):
     """
     Raised when a proof frame's verifier, running in the pure context,
     executes an instruction the pure context does not admit, or calls an
-    account other than an active precompile.
+    account other than an active precompile, or a precompile that reads
+    state.
     """
 
     pass

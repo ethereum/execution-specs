@@ -34,6 +34,9 @@ class GasCosts:
     OPCODE_SLOAD: int
     # Introduced by EIP-1052, zero before Constantinople.
     OPCODE_EXTCODEHASH: int = 0
+    # Introduced by EIP-7851, zero before it.
+    OPCODE_SETSELFDELEGATE_ACCESS: int = 0
+    OPCODE_SETSELFDELEGATE_WRITE: int = 0
 
     # Storage
     STORAGE_SET: int
@@ -176,3 +179,4 @@ class GasCosts:
     OPCODE_CLZ: int = 0
     OPCODE_TLOAD: int = 0
     OPCODE_TSTORE: int = 0
+    OPCODE_VOUCH: int = 0
