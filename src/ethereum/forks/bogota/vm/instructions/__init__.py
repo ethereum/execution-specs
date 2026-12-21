@@ -209,6 +209,9 @@ class Ops(enum.Enum):
     LOG3 = 0xA3
     LOG4 = 0xA4
 
+    # Vouch Operations
+    VOUCH = 0xA5
+
     # Frame Transaction Operations
     APPROVE = 0xAA
     TXPARAM = 0xB0
@@ -295,6 +298,7 @@ op_implementation: Dict[Ops, Callable] = {
     Ops.SSTORE: storage_instructions.sstore,
     Ops.TLOAD: storage_instructions.tload,
     Ops.TSTORE: storage_instructions.tstore,
+    Ops.VOUCH: storage_instructions.vouch,
     Ops.JUMP: control_flow_instructions.jump,
     Ops.JUMPI: control_flow_instructions.jumpi,
     Ops.PC: control_flow_instructions.pc,
@@ -437,8 +441,9 @@ Any other instruction halts exceptionally there: those that read the
 call's context, other accounts, the chain, the block, storage, or the
 transaction, calls to code other than a precompile, and any instruction a
 later EIP introduces without admitting it. `STATICCALL` is admitted only
-to an active precompile, and the restrictions of a static call apply on
-top.
+to an active precompile outside the [state-reading ones][s], and the
+restrictions of a static call apply on top.
 
 [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+[s]: ref:ethereum.forks.bogota.vm.precompiled_contracts.mapping.STATE_READING_PRE_COMPILED_CONTRACTS
 """  # noqa: E501

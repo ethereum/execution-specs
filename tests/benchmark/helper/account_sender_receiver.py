@@ -41,6 +41,17 @@ BITTREX_CONTROLLER_ADDRESS = Address(
 )
 
 
+def code_signer_base_key(code: bytes) -> int:
+    """
+    Return the key base of the deterministic accounts that hold `code`, or
+    the code a state-actor pattern name such as `max_diff` builds, under a
+    known key, one key range per code.
+    """
+    return int.from_bytes(
+        keccak256(b"gas-repricings-code-signer" + keccak256(code)), "big"
+    )
+
+
 def yield_distinct_sender() -> Generator[EOA, None, None]:
     """Yield deterministic sender EOAs pre-funded on-chain."""
     for i in itertools.count(0):
