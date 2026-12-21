@@ -1156,13 +1156,22 @@ def test_bal_invalid_extraneous_entries(
     for exceeding the cap.
     """
     transfer_value = 100
-    # Small enough to keep the padding short, with room for the transfer.
-    block_gas_limit = 2 * fork.minimum_block_gas_limit()
-    item_cap = block_gas_limit // fork.gas_costs().BLOCK_ACCESS_LIST_ITEM
-
     alice = pre.fund_eoa()
     oracle = pre.deploy_contract(code=Op.SLOAD(0), storage={0: 42})
     charlie = pre.fund_eoa(amount=0)
+    tx = Transaction(
+        sender=alice,
+        to=oracle,
+        value=transfer_value,
+    )
+
+    # Small enough to keep the padding short, with room for the transfer.
+    block_gas_limit = 2 * max(
+        fork.minimum_block_gas_limit(), int(tx.gas_limit)
+    )
+    item_cap = fork.block_access_list_item_limit(block_gas_limit)
+    if padding != "none" and fork.block_access_list_item_limit(0) > 0:
+        pytest.skip("The cap's fixed allowance makes the padding too long")
     untouched = [pre.fund_eoa(amount=0) for _ in range(item_cap)]
 
     if padding == "none":
@@ -1192,12 +1201,6 @@ def test_bal_invalid_extraneous_entries(
         ]
     else:
         raise ValueError(f"Unknown padding: {padding}")
-
-    tx = Transaction(
-        sender=alice,
-        to=oracle,
-        value=transfer_value,
-    )
 
     blockchain_test(
         pre=pre,

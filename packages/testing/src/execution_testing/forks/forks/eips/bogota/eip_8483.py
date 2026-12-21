@@ -63,6 +63,10 @@ PQ_REGISTRATION_REQUEST_FEE = 500_000_000_000_000
 # 32 zero bytes at the start of `pq_data` mark a validator consolidation.
 CONSOLIDATION_PREFIX = bytes(32)
 
+# Block access list items allowed on top of those the block gas limit pays
+# for, to absorb the items of system calls.
+BAL_SYSTEM_ITEMS = 12_000
+
 
 class LeanXmssPublicKey(FixedSizeBytes[40]):  # type: ignore
     """A leanXMSS public key: 20-byte parameter followed by 20-byte root."""
@@ -435,6 +439,18 @@ class EIP8483(BaseFork):
             super(EIP8483, cls).empty_block_bal_item_count()
             + ValidatorPQRegistrationRequest.empty_block_bal_item_count()
             + BuilderPQRegistrationRequest.empty_block_bal_item_count()
+        )
+
+    @classmethod
+    def block_access_list_item_limit(cls, block_gas_limit: int) -> int:
+        """
+        Allow `BAL_SYSTEM_ITEMS` items on top of those the block gas limit
+        pays for, for the items of system calls, which pay no block gas. The
+        largest is a full dequeue of both registration queues.
+        """
+        return (
+            super(EIP8483, cls).block_access_list_item_limit(block_gas_limit)
+            + BAL_SYSTEM_ITEMS
         )
 
     @classmethod

@@ -40,6 +40,14 @@ class EIP7928(
         )
 
     @classmethod
+    def block_access_list_item_limit(cls, block_gas_limit: int) -> int:
+        """
+        The block gas limit pays for each block access list item at
+        `BLOCK_ACCESS_LIST_ITEM` gas.
+        """
+        return block_gas_limit // cls.gas_costs().BLOCK_ACCESS_LIST_ITEM
+
+    @classmethod
     def engine_execution_payload_block_access_list(cls) -> bool:
         """
         From EIP-7928, engine execution payload includes `block_access_list`

@@ -4959,6 +4959,25 @@ def test_bal_storage_slot_numeric_ordering(
     )
 
 
+def item_allowance_withdrawals(
+    pre: Alloc, fork: Fork, first_index: int
+) -> list[Withdrawal]:
+    """
+    Return a zero-amount withdrawal to a fresh address for each item the
+    cap allows on top of those the gas limit pays for, so a block sized to
+    the gas limit sits at the boundary on forks with such an allowance.
+    """
+    return [
+        Withdrawal(
+            index=first_index + i,
+            validator_index=0,
+            address=pre.nonexistent_account(),
+            amount=0,
+        )
+        for i in range(fork.block_access_list_item_limit(0))
+    ]
+
+
 @EIPChecklist.BlockLevelConstraint.Test.Boundary.Under()
 @EIPChecklist.BlockLevelConstraint.Test.Boundary.Exact()
 @EIPChecklist.BlockLevelConstraint.Test.Boundary.Over()
@@ -5004,6 +5023,13 @@ def test_bal_gas_limit_boundary(
       work. Together they catch clients that validate the cap before
       `process_withdrawals` runs.
     """
+    # The allowance's padding makes each fixture large, and the other axes
+    # do not involve the allowance.
+    if fork.block_access_list_item_limit(0) and (
+        with_tx or with_cl_withdrawal
+    ):
+        pytest.skip("Only the base case runs with the item allowance")
+
     # Match framework's DEFAULT_BASE_FEE so gas_price == base_fee
     # cancels the priority fee (no coinbase balance_change to absorb
     # into the expected counts).
@@ -5062,6 +5088,7 @@ def test_bal_gas_limit_boundary(
         )
         post[charlie] = Account(balance=withdrawal_amount_wei)
 
+    withdrawals += item_allowance_withdrawals(pre, fork, len(withdrawals))
     total_items = fork.empty_block_bal_item_count() + extra_items
     gas_limit = (
         total_items * fork.gas_costs().BLOCK_ACCESS_LIST_ITEM + boundary_offset
@@ -5156,6 +5183,7 @@ def test_bal_gas_limit_boundary_storage_keys(
     at_boundary = boundary_offset == 0
     block = Block(
         txs=txs,
+        withdrawals=item_allowance_withdrawals(pre, fork, 0),
         exception=(
             None
             if at_boundary
