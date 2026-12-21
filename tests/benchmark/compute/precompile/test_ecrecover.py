@@ -21,9 +21,6 @@ from execution_testing import (
 )
 
 from tests.benchmark.helper.precompile import Precompile, SignerKind
-from tests.bogota.eip8151_account_code_restricted_ecrecover.spec import (
-    Spec as AccountCodeSpec,
-)
 from tests.frontier.precompiles.spec import EcrecoverInput
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
 
@@ -34,22 +31,20 @@ DIGEST = Bytes(b"ecrecover benchmark").keccak256()
 @dataclass(frozen=True)
 class RecoveryMemory:
     """
-    Memory of a recovery loop from `base`: the input, the step added to its
-    `s`, the hash that ends the loop, the output the last call must leave,
-    and the output.
+    Memory of a recovery loop: the input, the step added to its `s`, the
+    hash that ends the loop, the output the last call must leave, and the
+    output.
     """
-
-    base: int = 0
 
     @property
     def s(self) -> int:
         """Return the offset of the input's `s`."""
-        return self.base + EcrecoverInput.size() - 32
+        return EcrecoverInput.size() - 32
 
     @property
     def s_step(self) -> int:
         """Return the offset of the step added to `s` after each call."""
-        return self.base + EcrecoverInput.size()
+        return EcrecoverInput.size()
 
     @property
     def end_hash(self) -> int:
@@ -79,7 +74,7 @@ def recovery_call(
     return Op.STATICCALL(
         gas=gas,
         address=EcrecoverSpec.ECRECOVER,
-        args_offset=memory.base,
+        args_offset=0,
         args_size=EcrecoverInput.size(),
         ret_offset=memory.output,
         ret_size=32,
@@ -90,7 +85,7 @@ def recovery_call(
 
 def step_hash(memory: RecoveryMemory, increment: Bytecode) -> Bytecode:
     """Return code that adds `increment` to the input's hash."""
-    return Op.MSTORE(memory.base, Op.ADD(Op.MLOAD(memory.base), increment))
+    return Op.MSTORE(0, Op.ADD(Op.MLOAD(0), increment))
 
 
 def recovery(memory: RecoveryMemory, *, returns_address: bool) -> Bytecode:
@@ -126,7 +121,6 @@ def recovery_loop(
     body: Bytecode,
     recovery_gas: int,
     memory: RecoveryMemory,
-    setup: Bytecode | None = None,
     check: Bytecode | None = None,
 ) -> IteratingBytecode:
     """
@@ -134,27 +128,24 @@ def recovery_loop(
     until the input's hash reaches the end hash, then halts unless `check`
     holds, by default that the output is the expected one.
     """
-    if setup is None:
-        setup = Bytecode()
     if check is None:
         check = Op.EQ(
             Op.MLOAD(memory.output), Op.MLOAD(memory.expected_output)
         )
     # One word past the call data, so the output starts out zero.
-    copy_size = memory.end - memory.base
+    copy_size = memory.end
     return IteratingBytecode(
-        setup=setup
-        + Op.CALLDATACOPY(
-            memory.base,
+        setup=Op.CALLDATACOPY(
+            0,
             0,
             copy_size,
             data_size=copy_size,
-            old_memory_size=memory.base,
+            old_memory_size=0,
             new_memory_size=memory.end,
         ),
         iterating=While(
             body=body,
-            condition=Op.GT(Op.MLOAD(memory.end_hash), Op.MLOAD(memory.base)),
+            condition=Op.GT(Op.MLOAD(memory.end_hash), Op.MLOAD(0)),
         ),
         iterating_subcall=recovery_gas,
         # Jump over `INVALID` when the check holds: every opcode on that path
@@ -173,7 +164,6 @@ def benchmark_recovery(
     input_at: Callable[[int], EcrecoverInput],
     s_step: int = 0,
     expected_output: Address | int = 0,
-    to: Address | None = None,
     **tx_kwargs: Any,
 ) -> None:
     """
@@ -190,8 +180,7 @@ def benchmark_recovery(
             + Hash(expected_output, left_padding=True)
         )
 
-    if to is None:
-        to = pre.deploy_contract(code=code)
+    to = pre.deploy_contract(code=code)
     txs = list(
         code.transactions_by_gas_limit(
             fork=fork,
@@ -424,54 +413,4 @@ def test_ecrecover_success_warm(
         s_step=s_step,
         expected_output=0 if signer_kind.is_rejected else signer,
         access_list=[AccessList(address=signer, storage_keys=[])],
-    )
-
-
-@pytest.mark.repricing
-@pytest.mark.valid_from("EIP8151")
-@pytest.mark.pre_alloc_mutable
-@pytest.mark.parametrize(
-    "vouch", [pytest.param(1, id="nonzero"), pytest.param(0, id="zero")]
-)
-def test_ecrecover_success_warm_vouch(
-    benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    gas_benchmark_value: int,
-    vouch: int,
-) -> None:
-    """
-    Benchmark ECRECOVER recovering the account running the loop, which
-    writes `vouch` to the signature's vouch slot before every call.
-    """
-    # The vouch slot hashes the prefix and the input, so the input follows
-    # the prefix in memory.
-    prefix_size = len(AccountCodeSpec.VOUCH_PREFIX)
-    memory = RecoveryMemory(base=prefix_size)
-    vouch_slot = Op.SHA3(0, memory.s_step, data_size=memory.s_step)
-    # `PUSH1` even for a zero vouch, so both runs execute the same code.
-    body = Op.TSTORE(vouch_slot, Op.PUSH1(vouch)) + stepping_recovery(
-        memory, returns_address=bool(vouch)
-    )
-    code = recovery_loop(
-        setup=Op.MSTORE(
-            0, AccountCodeSpec.VOUCH_PREFIX, new_memory_size=prefix_size
-        ),
-        body=body,
-        recovery_gas=fork.ecrecover_gas(recovered=True, address_warm=True),
-        memory=memory,
-    )
-    signer = pre.fund_eoa(code=code)
-
-    signature, s_step = stepping_input(signer)
-    benchmark_recovery(
-        benchmark_test,
-        pre,
-        fork,
-        gas_benchmark_value,
-        code=code,
-        input_at=lambda index: stepped(signature, s_step, index),
-        s_step=s_step,
-        expected_output=signer if vouch else 0,
-        to=signer,
     )
