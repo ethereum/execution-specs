@@ -31,22 +31,20 @@ DIGEST = Bytes(b"ecrecover benchmark").keccak256()
 @dataclass(frozen=True)
 class RecoveryMemory:
     """
-    Memory of a recovery loop from `base`: the input, the step added to its
-    `s`, the hash that ends the loop, the output the last call must leave,
-    and the output.
+    Memory of a recovery loop: the input, the step added to its `s`, the
+    hash that ends the loop, the output the last call must leave, and the
+    output.
     """
-
-    base: int = 0
 
     @property
     def s(self) -> int:
         """Return the offset of the input's `s`."""
-        return self.base + EcrecoverInput.size() - 32
+        return EcrecoverInput.size() - 32
 
     @property
     def s_step(self) -> int:
         """Return the offset of the step added to `s` after each call."""
-        return self.base + EcrecoverInput.size()
+        return EcrecoverInput.size()
 
     @property
     def end_hash(self) -> int:
@@ -76,7 +74,7 @@ def recovery_call(
     return Op.STATICCALL(
         gas=gas,
         address=EcrecoverSpec.ECRECOVER,
-        args_offset=memory.base,
+        args_offset=0,
         args_size=EcrecoverInput.size(),
         ret_offset=memory.output,
         ret_size=32,
@@ -87,7 +85,7 @@ def recovery_call(
 
 def step_hash(memory: RecoveryMemory, increment: Bytecode) -> Bytecode:
     """Return code that adds `increment` to the input's hash."""
-    return Op.MSTORE(memory.base, Op.ADD(Op.MLOAD(memory.base), increment))
+    return Op.MSTORE(0, Op.ADD(Op.MLOAD(0), increment))
 
 
 def recovery(memory: RecoveryMemory, *, returns_address: bool) -> Bytecode:
@@ -123,7 +121,6 @@ def recovery_loop(
     body: Bytecode,
     recovery_gas: int,
     memory: RecoveryMemory,
-    setup: Bytecode | None = None,
     check: Bytecode | None = None,
 ) -> IteratingBytecode:
     """
@@ -131,27 +128,24 @@ def recovery_loop(
     until the input's hash reaches the end hash, then halts unless `check`
     holds, by default that the output is the expected one.
     """
-    if setup is None:
-        setup = Bytecode()
     if check is None:
         check = Op.EQ(
             Op.MLOAD(memory.output), Op.MLOAD(memory.expected_output)
         )
     # One word past the call data, so the output starts out zero.
-    copy_size = memory.end - memory.base
+    copy_size = memory.end
     return IteratingBytecode(
-        setup=setup
-        + Op.CALLDATACOPY(
-            memory.base,
+        setup=Op.CALLDATACOPY(
+            0,
             0,
             copy_size,
             data_size=copy_size,
-            old_memory_size=memory.base,
+            old_memory_size=0,
             new_memory_size=memory.end,
         ),
         iterating=While(
             body=body,
-            condition=Op.GT(Op.MLOAD(memory.end_hash), Op.MLOAD(memory.base)),
+            condition=Op.GT(Op.MLOAD(memory.end_hash), Op.MLOAD(0)),
         ),
         iterating_subcall=recovery_gas,
         # Jump over `INVALID` when the check holds: every opcode on that path
@@ -170,7 +164,6 @@ def benchmark_recovery(
     input_at: Callable[[int], EcrecoverInput],
     s_step: int = 0,
     expected_output: Address | int = 0,
-    to: Address | None = None,
     **tx_kwargs: Any,
 ) -> None:
     """
@@ -187,8 +180,7 @@ def benchmark_recovery(
             + Hash(expected_output, left_padding=True)
         )
 
-    if to is None:
-        to = pre.deploy_contract(code=code)
+    to = pre.deploy_contract(code=code)
     txs = list(
         code.transactions_by_gas_limit(
             fork=fork,

@@ -18,8 +18,12 @@ from execution_testing import (
     AuthorizationTuple,
     BalAccountExpectation,
     BlockAccessListExpectation,
+    Bytecode,
+    Bytes,
     CodeGasMeasure,
+    Conditional,
     Fork,
+    Hash,
     Op,
     StateTestFiller,
     Storage,
@@ -27,6 +31,7 @@ from execution_testing import (
     TransactionReceipt,
 )
 
+from ...frontier.precompiles.spec import EcrecoverInput
 from .helpers import (
     CONTRACT_CODE,
     INPUT_SIZE,
@@ -34,6 +39,7 @@ from .helpers import (
     REJECTED_INPUTS,
     SENTINEL,
     fund_signer,
+    malleated,
     recover,
     rejected_input,
     signed_input,
@@ -232,6 +238,14 @@ def test_delegation_target_stays_cold(
         pytest.param(None, id="max-size"),
     ],
 )
+@pytest.mark.parametrize(
+    "malleate",
+    [
+        pytest.param(False, id="signed"),
+        # The other signature of the same key over the same hash.
+        pytest.param(True, id="malleated"),
+    ],
+)
 # Giving an account code is a pre-state only a filled test can hold.
 @pytest.mark.pre_alloc_mutable
 @pytest.mark.with_all_call_opcodes
@@ -241,6 +255,7 @@ def test_rejected_code(
     fork: Fork,
     call_opcode: Op,
     account_code: bytes | None,
+    malleate: bool,
 ) -> None:
     """
     Test that ecrecover withholds the address of a signer whose code is not
@@ -264,8 +279,11 @@ def test_rejected_code(
         storage=storage.canary(),
     )
 
+    signed = signed_input(signer)
     tx = Transaction(
-        to=caller, data=signed_input(signer), sender=pre.fund_eoa()
+        to=caller,
+        data=malleated(signed) if malleate else signed,
+        sender=pre.fund_eoa(),
     )
 
     state_test(
@@ -528,5 +546,122 @@ def test_authorization_warms_signer(
     state_test(
         pre=pre,
         post={caller: Account(storage=storage), signer: signer_post},
+        tx=tx,
+    )
+
+
+# Memory layout of the multisig: the four words it hashes into the digest
+# it expects signed, the ecrecover input, then the output word.
+MULTISIG_PREIMAGE_SIZE = 128
+MULTISIG_INPUT_OFFSET = MULTISIG_PREIMAGE_SIZE
+MULTISIG_OUTPUT_OFFSET = MULTISIG_INPUT_OFFSET + INPUT_SIZE
+SIGNATURE_SIZE = 96
+
+
+def multisig_code(owners: list[EOA]) -> Bytecode:
+    """
+    Return the code of a multisig with a fixed owner list and no way to
+    change it. Called with a recipient, an amount and one `(v, r, s)` per
+    owner, in order, over the hash of its address, its nonce, the recipient
+    and the amount, it pays the recipient if ecrecover returns each owner
+    for its signature, and reverts otherwise.
+    """
+    code = (
+        Op.MSTORE(0, Op.ADDRESS)
+        + Op.MSTORE(32, Op.SLOAD(0))
+        + Op.CALLDATACOPY(64, 0, 64)
+        + Op.MSTORE(MULTISIG_INPUT_OFFSET, Op.SHA3(0, MULTISIG_PREIMAGE_SIZE))
+    )
+    for index, owner in enumerate(owners):
+        code += (
+            Op.CALLDATACOPY(
+                MULTISIG_INPUT_OFFSET + 32,
+                64 + index * SIGNATURE_SIZE,
+                SIGNATURE_SIZE,
+            )
+            + Op.MSTORE(MULTISIG_OUTPUT_OFFSET, 0)
+            + Op.POP(
+                Op.STATICCALL(
+                    gas=Op.GAS,
+                    address=Spec.ECRECOVER,
+                    args_offset=MULTISIG_INPUT_OFFSET,
+                    args_size=INPUT_SIZE,
+                    ret_offset=MULTISIG_OUTPUT_OFFSET,
+                    ret_size=32,
+                )
+            )
+            + Conditional(
+                condition=Op.EQ(Op.MLOAD(MULTISIG_OUTPUT_OFFSET), owner),
+                if_false=Op.REVERT(0, 0),
+            )
+        )
+    return (
+        code
+        + Op.SSTORE(0, Op.ADD(Op.SLOAD(0), 1))
+        + Op.POP(
+            Op.CALL(
+                gas=Op.GAS,
+                address=Op.CALLDATALOAD(0),
+                value=Op.CALLDATALOAD(32),
+            )
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "owner_migrated",
+    [
+        pytest.param(False, id="unmigrated"),
+        pytest.param(True, id="migrated", marks=pytest.mark.pre_alloc_mutable),
+    ],
+)
+def test_fixed_owner_multisig(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    owner_migrated: bool,
+) -> None:
+    """
+    Test the contract EIP-8151 protects: a multisig with a fixed owner list
+    pays out on its owners' signatures, and stops accepting an owner's
+    signature once that owner holds code.
+    """
+    migrating_owner = fund_signer(pre, has_code=owner_migrated)
+    owners = [migrating_owner, pre.fund_eoa()]
+
+    balance = 10**18
+    amount = 10**17
+    multisig = pre.deploy_contract(multisig_code(owners), balance=balance)
+    recipient = pre.fund_eoa(amount=0)
+
+    digest = Bytes(
+        Hash(multisig, left_padding=True)
+        + Hash(0)
+        + Hash(recipient, left_padding=True)
+        + Hash(amount)
+    ).keccak256()
+    signatures = [
+        EcrecoverInput(int.from_bytes(digest), *owner.sign_digest(digest))
+        for owner in owners
+    ]
+    tx = Transaction(
+        to=multisig,
+        data=Hash(recipient, left_padding=True)
+        + Hash(amount)
+        + b"".join(bytes(signature)[32:] for signature in signatures),
+        sender=pre.fund_eoa(),
+    )
+
+    paid = not owner_migrated
+    state_test(
+        pre=pre,
+        post={
+            multisig: Account(
+                storage={0: 1} if paid else {},
+                balance=balance - amount if paid else balance,
+            ),
+            recipient: (
+                Account(balance=amount) if paid else Account.NONEXISTENT
+            ),
+        },
         tx=tx,
     )

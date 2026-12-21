@@ -48,9 +48,11 @@ from .helpers import (
     SECP256K1N,
     SENTINEL,
     fund_signer,
+    fund_signer_as,
     recover,
     signed_input,
     signed_input_ending_in_zero,
+    signer_code_cases,
     store_metered_recovery,
 )
 from .spec import Spec, ref_spec_8151
@@ -91,31 +93,6 @@ def warm_signer(
         return Op.POP(recover(ret_size=0)), None
     else:
         raise ValueError(f"unknown warmed_by: {warmed_by}")
-
-
-def fund_signer_as(pre: Alloc, signer_code: str) -> EOA:
-    """Fund a signer holding the kind of code the case names."""
-    if signer_code == "balance-only":
-        return pre.fund_eoa()
-    elif signer_code == "delegated":
-        return pre.fund_eoa(delegation=pre.deploy_contract(Op.STOP))
-    elif signer_code == "contract":
-        return pre.fund_eoa(code=CONTRACT_CODE)
-    else:
-        raise ValueError(f"unknown signer_code: {signer_code}")
-
-
-signer_code_cases = pytest.mark.parametrize(
-    "signer_code",
-    [
-        pytest.param("balance-only", id="balance-only"),
-        pytest.param("delegated", id="delegated"),
-        pytest.param(
-            "contract", id="contract", marks=pytest.mark.pre_alloc_mutable
-        ),
-    ],
-)
-"""Signers that are returned, and one that is withheld for its code."""
 
 
 @pytest.mark.parametrize(
@@ -268,12 +245,14 @@ def test_legacy_fixed_gas(
         pytest.param(INPUT_SIZE + 32, True, id="trailing-word"),
     ],
 )
+@signer_code_cases
 @pytest.mark.with_all_call_opcodes
 def test_input_length_gas_boundary(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     call_opcode: Op,
+    signer_code: str,
     input_size: int,
     recovered: bool,
     gas_delta: int,
@@ -283,12 +262,13 @@ def test_input_length_gas_boundary(
     Test that the length of the input does not change the price: an input
     cut short of a signature pays the base fee alone, and an input that
     recovers a signer pays for the access to it, whether the input is
-    shorter or longer than a signature.
+    shorter or longer than a signature. A signer with code is withheld
+    whatever the length.
     """
-    signer = pre.fund_eoa()
+    signer = fund_signer_as(pre, signer_code)
     price = fork.ecrecover_gas(recovered=recovered, address_warm=False)
     call_gas = price + gas_delta
-    if call_succeeds and recovered:
+    if call_succeeds and recovered and signer_code != "contract":
         output_word = int.from_bytes(signer)
     else:
         output_word = SENTINEL
