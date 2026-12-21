@@ -94,6 +94,9 @@ class TransactionState:
     )
     code_writes: Dict[Hash32, Bytes] = field(default_factory=dict)
     created_accounts: Set[Address] = field(default_factory=set)
+    # Accounts whose initcode is running: from the start of the initcode
+    # until the creation completes or fails (EIP-7851).
+    accounts_being_created: Set[Address] = field(default_factory=set)
     # EIP-7851 indicators recorded by SETSELFDELEGATE, written when the
     # top-level frame ends successfully.
     pending_delegations: Dict[Address, Bytes] = field(default_factory=dict)
@@ -731,6 +734,41 @@ def set_code(
     modify_state(tx_state, address, write_code_hash)
 
 
+def mark_account_being_created(
+    tx_state: TransactionState, address: Address
+) -> None:
+    """
+    Mark `address` as being created: its initcode starts to run.
+
+    Unlike `mark_account_created`, the marker lasts only until the
+    creation completes or fails, see `unmark_account_being_created`.
+    """
+    tx_state.accounts_being_created.add(address)
+
+
+def unmark_account_being_created(
+    tx_state: TransactionState, address: Address
+) -> None:
+    """
+    Remove the marker of `mark_account_being_created`: the creation of
+    `address` has completed or failed.
+    """
+    tx_state.accounts_being_created.discard(address)
+
+
+def is_account_being_created(
+    tx_state: TransactionState, address: Address
+) -> bool:
+    """
+    Whether the initcode of `address` is running.
+
+    The account's code is empty until the creation completes, so only its
+    initcode frame and the frames reached from it through `DELEGATECALL`
+    or `CALLCODE` execute with it as the current target.
+    """
+    return address in tx_state.accounts_being_created
+
+
 def set_pending_delegation(
     tx_state: TransactionState, address: Address, indicator: Bytes
 ) -> None:
@@ -749,6 +787,20 @@ def commit_pending_delegations(tx_state: TransactionState) -> None:
     for address, indicator in tx_state.pending_delegations.items():
         set_code(tx_state, address, indicator)
     tx_state.pending_delegations.clear()
+
+
+def take_pending_delegation(
+    tx_state: TransactionState, address: Address
+) -> Optional[Bytes]:
+    """
+    Remove and return the pending delegation indicator of `address`, or
+    return `None` if it has none.
+
+    A creation takes the indicator that its initcode recorded for the
+    account it creates, so `commit_pending_delegations` never writes the
+    code of that account.
+    """
+    return tx_state.pending_delegations.pop(address, None)
 
 
 # -- Snapshot / Rollback ---------------------------------------------------
@@ -782,6 +834,7 @@ def copy_tx_state(tx_state: TransactionState) -> TransactionState:
         },
         code_writes=dict(tx_state.code_writes),
         created_accounts=tx_state.created_accounts,
+        accounts_being_created=tx_state.accounts_being_created,
         pending_delegations=dict(tx_state.pending_delegations),
         storage_clears=set(tx_state.storage_clears),
         transient_storage=dict(tx_state.transient_storage),
@@ -864,6 +917,7 @@ def incorporate_tx_into_block(
     tx_state.storage_writes.clear()
     tx_state.code_writes.clear()
     tx_state.created_accounts.clear()
+    tx_state.accounts_being_created.clear()
     tx_state.pending_delegations.clear()
     tx_state.storage_clears.clear()
     tx_state.transient_storage.clear()

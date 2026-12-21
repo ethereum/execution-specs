@@ -27,6 +27,7 @@ from ...state_tracker import (
     get_code,
     increment_nonce,
     is_account_alive,
+    is_account_being_created,
     move_ether,
     set_pending_delegation,
 )
@@ -1061,11 +1062,19 @@ def setselfdelegate(evm: Evm) -> None:
     data would.
 
     Halts exceptionally in a static context, when the current account's
-    raw code is not a delegation indicator, or when `delegate_address` is
-    zero. The write is charged when the indicator differs from the
-    account's pending one, or from its code if none is pending. Pending
-    indicators are undone with a failed frame, and written when the
-    top-level frame ends successfully.
+    raw code is not a delegation indicator and the account is not being
+    created, or when `delegate_address` is zero. The write is charged when
+    the indicator differs from the account's pending one, or from its code
+    if none is pending. Pending indicators are undone with a failed frame,
+    and written when the top-level frame ends successfully.
+
+    An account is being created while its initcode runs, where the
+    instruction is reached in the initcode frame or in a frame it enters
+    with `DELEGATECALL` or `CALLCODE`. The write is then never charged:
+    the creation deposits the pending indicator as the account's code and
+    charges that deposit, see [`process_create`].
+
+    [`process_create`]: ref:ethereum.forks.bogota.vm.interpreter.process_create
 
     See [EIP-7851].
 
@@ -1082,7 +1091,8 @@ def setselfdelegate(evm: Evm) -> None:
     current_code = get_code(
         tx_state, get_account(tx_state, evm.current_target).code_hash
     )
-    if get_delegated_code_address(current_code) is None:
+    being_created = is_account_being_created(tx_state, evm.current_target)
+    if not being_created and get_delegated_code_address(current_code) is None:
         raise SelfDelegateWithoutDelegation
 
     if delegate_address == NULL_ADDRESS:
@@ -1095,7 +1105,7 @@ def setselfdelegate(evm: Evm) -> None:
     pending = tx_state.pending_delegations.get(
         evm.current_target, current_code
     )
-    if indicator != pending:
+    if not being_created and indicator != pending:
         gas_cost += GasCosts.OPCODE_SETSELFDELEGATE_WRITE
     charge_gas(evm, gas_cost)
 

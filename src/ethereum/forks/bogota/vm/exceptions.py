@@ -101,7 +101,7 @@ class WriteInStaticContext(ExceptionalHalt):
 class SelfDelegateWithoutDelegation(ExceptionalHalt):
     """
     Raised when `SETSELFDELEGATE` executes for an account whose code is not
-    a delegation indicator (EIP-7851).
+    a delegation indicator and that is not being created (EIP-7851).
     """
 
     pass
@@ -112,6 +112,16 @@ class SelfDelegateToZeroAddress(ExceptionalHalt):
     Raised when `SETSELFDELEGATE` names the zero address as the delegate
     (EIP-7851), which would otherwise clear the delegation and restore
     the ECDSA key.
+    """
+
+    pass
+
+
+class ReturnedCodeWithPendingDelegation(ExceptionalHalt):
+    """
+    Raised when initcode returns data although `SETSELFDELEGATE` recorded
+    a delegation indicator for the account being created (EIP-7851): the
+    creation deposits the indicator and cannot deposit the data as well.
     """
 
     pass
