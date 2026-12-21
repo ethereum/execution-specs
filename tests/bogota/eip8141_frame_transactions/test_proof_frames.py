@@ -311,6 +311,7 @@ STATIC_CONSTRAINT_CASES = [
         ]
     ],
     pytest.param("max_lengths", id="max_lengths"),
+    pytest.param("key_zero_but_last_byte", id="key_zero_but_last_byte"),
     pytest.param("proof_after_max_lengths", id="proof_after_max_lengths"),
     pytest.param(
         "reserved_flag", id="reserved_flag", marks=pytest.mark.exception_test
@@ -397,8 +398,11 @@ def static_constraint_tx(
         case "zero_64_byte_key":
             proof.data = encode_claim(bytes(64), DIGEST)
         case "max_lengths":
-            # A key zero in all but its last byte is not a zero key.
-            proof.data = encode_claim(bytes(63) + b"\x01", b"\x02" * 64)
+            proof.data = encode_claim(b"\x01" * 64, b"\x02" * 64)
+            error = None
+        case "key_zero_but_last_byte":
+            # Only the whole key being zero is malformed.
+            proof.data = encode_claim(bytes(63) + b"\x01", DIGEST)
             error = None
         case "proof_after_max_lengths":
             proof.data = Bytes(
