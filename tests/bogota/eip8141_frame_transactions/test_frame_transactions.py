@@ -759,6 +759,12 @@ REFUSED_RETURN_DATA_SIZE = 1024
         ),
         pytest.param(
             Op.DELEGATECALL,
+            2**64 + Spec.APPROVE_PAYMENT,
+            False,
+            id="scope_beyond_64_bits",
+        ),
+        pytest.param(
+            Op.DELEGATECALL,
             Spec.APPROVE_EXECUTION,
             False,
             id="scope_not_allowed",
