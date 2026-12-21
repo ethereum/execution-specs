@@ -482,9 +482,19 @@ def test_vouch_executing_account(
         outer, inner = route.split("-")
         helper = pre.deploy_contract(VOUCH_CODE)
         # In the signer's context, the middle code's `SSTORE` and its
-        # helper's `VOUCH` both write to the signer.
+        # helper's `VOUCH` both write to the signer. The signer drops
+        # the result of its own call, so its storage keeps the result of
+        # the middle's call of the helper, and keeps nothing if its own
+        # call fails.
         middle = pre.deploy_contract(run(call_opcodes[inner], helper))
-        signer_code = run(call_opcodes[outer], middle)
+        signer_code = forward + Op.POP(
+            call_opcodes[outer](
+                gas=Op.GAS,
+                address=middle,
+                args_offset=0,
+                args_size=VOUCH_ARGS_SIZE,
+            )
+        )
     signer = pre.fund_eoa(code=signer_code)
     key = vouch_key(signed_input(signer))
 
@@ -508,7 +518,8 @@ def test_vouch_executing_account(
         pre=pre,
         post={
             caller: Account(storage=storage),
-            # The call or creation the signer made succeeded.
+            # The creation, or the call that reached the helper,
+            # succeeded.
             signer: Account(storage={0: 1}),
         },
         tx=tx,
@@ -539,11 +550,17 @@ def test_vouch_storage_separate_from_transient_storage(
     wrote, and ecrecover follows what `VOUCH` wrote.
     """
     # The signer writes its second call data word to vouch storage and
-    # its third to transient storage, both under the key in the first,
-    # then stores what `TLOAD` returns, plus one to tell zero from unset.
+    # its third to transient storage, both under the key in the first.
+    # It stores what `TLOAD` returns after each write, plus one to tell
+    # zero from unset: the `TSTORE` would hide a `VOUCH` that also wrote
+    # to transient storage.
     signer_storage = Storage()
     signer = pre.fund_eoa(
         code=Op.VOUCH(Op.CALLDATALOAD(0), Op.CALLDATALOAD(32))
+        + Op.SSTORE(
+            signer_storage.store_next(1, "tload_after_vouch"),
+            Op.ADD(Op.TLOAD(Op.CALLDATALOAD(0)), 1),
+        )
         + Op.TSTORE(Op.CALLDATALOAD(0), Op.CALLDATALOAD(64))
         + Op.SSTORE(
             signer_storage.store_next(transient + 1, "tload"),

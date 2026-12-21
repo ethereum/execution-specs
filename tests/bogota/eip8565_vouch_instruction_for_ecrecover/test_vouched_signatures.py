@@ -372,6 +372,9 @@ def test_vouch_key_from_input_words(
         pytest.param("other-account", True, id="other-account"),
         pytest.param("delegatecall", True, id="delegatecall-signer-code"),
         pytest.param("callcode", True, id="callcode-signer-code"),
+        # An account delegating to the signer runs the signer's code in
+        # its own context.
+        pytest.param("delegation", True, id="delegation-to-signer"),
         # A static call cannot write vouch storage.
         pytest.param("staticcall", False, id="staticcall-signer"),
     ],
@@ -386,7 +389,8 @@ def test_write_outside_signer_storage(
     """
     Test that only a value in the signer's own vouch storage vouches:
     the same key written by another account, or by the signer's code
-    running in the caller's context, leaves the signer withheld.
+    running in the context of its caller or of an account delegating to
+    the signer, leaves the signer withheld.
     """
     signer = pre.fund_eoa(code=VOUCH_CODE)
     key = vouch_key(signed_input(signer))
@@ -397,6 +401,8 @@ def test_write_outside_signer_storage(
         write = write_vouch(signer, key, call_opcode=Op.DELEGATECALL)
     elif writer == "callcode":
         write = write_vouch(signer, key, call_opcode=Op.CALLCODE)
+    elif writer == "delegation":
+        write = write_vouch(pre.fund_eoa(delegation=signer), key)
     elif writer == "staticcall":
         # The write halts and burns the gas it was given, so it gets a
         # fixed amount and leaves the rest for the recoveries.
@@ -436,15 +442,21 @@ def test_signer_writes_through_helper(
     nothing.
     """
     helper = pre.deploy_contract(VOUCH_CODE)
+    # The signer reverts unless the helper's write succeeds, or halts
+    # under `STATICCALL`.
     signer = pre.fund_eoa(
         code=Op.CALLDATACOPY(0, 0, VOUCH_ARGS_SIZE)
-        + Op.POP(
-            call_opcode(
-                gas=Op.GAS,
-                address=helper,
-                args_offset=0,
-                args_size=VOUCH_ARGS_SIZE,
-            )
+        + Conditional(
+            condition=Op.EQ(
+                call_opcode(
+                    gas=Op.GAS,
+                    address=helper,
+                    args_offset=0,
+                    args_size=VOUCH_ARGS_SIZE,
+                ),
+                int(call_opcode != Op.STATICCALL),
+            ),
+            if_false=Op.REVERT(0, 0),
         )
     )
 

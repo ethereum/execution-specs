@@ -58,7 +58,9 @@ WITHDRAWAL_REQUESTS = Address(WithdrawalRequest.system_contract_address)
 @pytest.mark.parametrize(
     "vouching,recovering",
     [
-        pytest.param("beacon-roots", "transaction", id="system-call-to-tx"),
+        # The last system call before the transactions, so that no other
+        # system call resets the vouch storage in between.
+        pytest.param("history-storage", "transaction", id="system-call-to-tx"),
         pytest.param(
             "beacon-roots", "history-storage", id="system-call-to-system-call"
         ),
