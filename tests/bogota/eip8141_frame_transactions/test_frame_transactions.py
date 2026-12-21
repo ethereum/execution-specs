@@ -503,23 +503,29 @@ def test_call_revert_above_approve_discards_the_approval(
     )
 
 
+STATIC_APPROVAL_CASES = [
+    pytest.param(Frame.verify, False, id="verify_frame-approve"),
+    pytest.param(
+        Frame.verify,
+        True,
+        id="verify_frame-sstore_then_approve",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        Frame.default,
+        False,
+        id="default_frame-approve",
+        marks=pytest.mark.exception_test,
+    ),
+]
+"""
+The frame mode approving inside a static self-call, and whether that
+call writes storage before it approves.
+"""
+
+
 @pytest.mark.parametrize(
-    "approving_frame",
-    [
-        pytest.param(Frame.verify, id="verify_frame"),
-        pytest.param(Frame.default, id="default_frame"),
-    ],
-)
-@pytest.mark.parametrize(
-    "static_call_writes",
-    [
-        pytest.param(False, id="approve"),
-        pytest.param(
-            True,
-            id="sstore_then_approve",
-            marks=pytest.mark.exception_test,
-        ),
-    ],
+    "approving_frame,static_call_writes", STATIC_APPROVAL_CASES
 )
 def test_approve_inside_staticcall(
     state_test: StateTestFiller,
@@ -530,9 +536,8 @@ def test_approve_inside_staticcall(
 ) -> None:
     """
     An `APPROVE` issued inside a `STATICCALL` back into the frame's
-    target counts: the approval's effects are exempt from the static
-    restriction wherever the approval runs, not only at the top of a
-    `VERIFY` frame.
+    target counts in a `VERIFY` frame, whose approvals are exempt from
+    the static restriction, and halts in any other frame mode.
 
     The `sstore_then_approve` case is the control: the same static
     call writing storage before approving halts, which pins that the
@@ -555,6 +560,7 @@ def test_approve_inside_staticcall(
         if_false=inner,
     )
     sender = pre.deploy_contract(code=sender_code, balance=10**18)
+    approves = approving_frame == Frame.verify and not static_call_writes
 
     tx = Transaction(
         sender=sender,
@@ -569,9 +575,9 @@ def test_approve_inside_staticcall(
             ),
         ],
         error=(
-            TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
-            if static_call_writes
-            else None
+            None
+            if approves
+            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
         ),
     ).resolve_frames(fork)
 
@@ -579,25 +585,18 @@ def test_approve_inside_staticcall(
         pre=pre,
         tx=tx,
         # The approval's nonce increment is the witness that it counted.
-        post={sender: Account(nonce_change=0 if static_call_writes else 1)},
+        post={sender: Account(nonce_change=1 if approves else 0)},
     )
 
 
 @pytest.mark.parametrize(
-    "approving_frame",
+    "approving_frame,static_call_writes",
     [
-        pytest.param(Frame.verify, id="verify_frame"),
-        pytest.param(Frame.default, id="default_frame"),
-        pytest.param(Frame.sender, id="sender_frame"),
-    ],
-)
-@pytest.mark.parametrize(
-    "static_call_writes",
-    [
-        pytest.param(False, id="approve"),
+        *STATIC_APPROVAL_CASES,
         pytest.param(
-            True,
-            id="sstore_then_approve",
+            Frame.sender,
+            False,
+            id="sender_frame-approve",
             marks=pytest.mark.exception_test,
         ),
     ],
@@ -611,7 +610,8 @@ def test_approve_payment_inside_staticcall(
 ) -> None:
     """
     A payer approving payment inside a `STATICCALL` back into itself
-    binds as the payer in every frame mode allowed to approve payment.
+    binds as the payer in a `VERIFY` frame, and halts in every other
+    frame mode allowed to approve payment.
 
     The `sstore_then_approve` case is the control: the same static
     call writing storage before approving halts, which pins that the
@@ -636,6 +636,7 @@ def test_approve_payment_inside_staticcall(
         if_false=inner,
     )
     payer = pre.deploy_contract(code=payer_code, balance=10**18)
+    approves = approving_frame == Frame.verify and not static_call_writes
 
     tx = Transaction(
         sender=sender,
@@ -651,9 +652,9 @@ def test_approve_payment_inside_staticcall(
             ),
         ],
         error=(
-            TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
-            if static_call_writes
-            else None
+            None
+            if approves
+            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
         ),
     ).resolve_frames(fork, payer=payer)
 
@@ -661,7 +662,7 @@ def test_approve_payment_inside_staticcall(
         pre=pre,
         tx=tx,
         # Approving payment increments the sender's nonce.
-        post={sender: Account(nonce_change=0 if static_call_writes else 1)},
+        post={sender: Account(nonce_change=1 if approves else 0)},
     )
 
 

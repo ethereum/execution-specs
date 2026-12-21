@@ -28,7 +28,7 @@ from ...transactions.frame_transaction import (
 )
 from ...vm.memory import buffer_read, memory_read_bytes, memory_write
 from .. import Evm, FrameContext, attempt_approval
-from ..exceptions import InvalidParameter, Revert
+from ..exceptions import InvalidParameter, Revert, WriteInStaticContext
 from ..gas import GasCosts, calculate_gas_extend_memory, charge_gas
 from ..stack import pop, push
 
@@ -94,7 +94,9 @@ def approve(evm: Evm) -> None:
     — reverts the current call frame, not the whole frame: a caller
     that handles the revert carries on. The approval's writes
     deliberately bypass the `VERIFY` static restriction: only
-    `APPROVE` may mutate state there.
+    `APPROVE` may mutate state there. In any other frame a static
+    context is a call's own, and `APPROVE` there halts exceptionally,
+    like any other write.
     """
     # STACK
     offset = pop(evm.stack)
@@ -112,6 +114,10 @@ def approve(evm: Evm) -> None:
     resolved_target = resolve_frame_target(tx, frame)
 
     evm.memory += b"\x00" * extend_memory.expand_by
+
+    # Only a `VERIFY` frame lets `APPROVE` write in a static context.
+    if evm.is_static and frame.mode != FrameMode.VERIFY:
+        raise WriteInStaticContext
 
     # Only the frame's resolved target may approve.
     if evm.current_target != resolved_target:
