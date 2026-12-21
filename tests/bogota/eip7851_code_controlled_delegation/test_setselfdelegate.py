@@ -2557,67 +2557,6 @@ def test_a_system_call_writes_when_it_ends(
     )
 
 
-@pytest.mark.with_all_create_opcodes
-@pytest.mark.parametrize("initcode", ["runs_the_instruction", "control"])
-def test_halts_in_an_account_under_construction(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    create_opcode: Op,
-    initcode: str,
-) -> None:
-    """
-    Halt in initcode: an account under construction has no delegation.
-    The control spends more than the instruction is charged, so the
-    creation does not fail for gas.
-    """
-    if initcode == "control":
-        creation = sum(Op.POP(Op.EXTCODESIZE(0x1000 + i)) for i in range(5))
-        creation += Op.STOP
-        assert len(creation) <= 32
-        assert creation.gas_cost(fork) > Op.SETSELFDELEGATE.gas_cost(fork)
-    elif initcode == "runs_the_instruction":
-        delegate = pre.deploy_contract(code=Op.STOP)
-        creation = Op.SETSELFDELEGATE(delegate)
-    else:
-        raise ValueError(initcode)
-    factory = pre.deploy_contract(
-        code=Op.MSTORE(0, Op.CALLDATALOAD(0))
-        + Op.MSTORE(0, create_opcode(value=0, offset=0, size=len(creation)))
-        + Op.RETURN(0, 32)
-    )
-    created = Address(0)
-    if initcode == "control":
-        created = compute_create_address(
-            address=factory, nonce=1, initcode=creation, opcode=create_opcode
-        )
-    storage = Storage()
-    caller = pre.deploy_contract(
-        code=Op.MSTORE(0, Op.CALLDATALOAD(0))
-        + Op.SSTORE(
-            storage.store_next(1, "factory returns"),
-            # Not all the gas: a halt burns what the creation was given.
-            Op.CALL(
-                gas=300_000,
-                address=factory,
-                args_size=32,
-                ret_offset=32,
-                ret_size=32,
-            ),
-        )
-        + Op.SSTORE(
-            storage.store_next(created, "created"),
-            Op.MLOAD(32),
-        )
-    )
-    tx = Transaction(
-        sender=pre.fund_eoa(),
-        to=caller,
-        data=bytes(creation).ljust(32, b"\0"),
-    )
-    state_test(pre=pre, tx=tx, post={caller: Account(storage=storage)})
-
-
 @pytest.mark.parametrize("retired", [True, False])
 @pytest.mark.parametrize("clear", [False, True])
 def test_disabled_key_authorizes_no_delegation(

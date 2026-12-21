@@ -5279,7 +5279,11 @@ class Opcodes(Opcode, Enum):
         popped_stack_items=1,
         kwargs=["delegate_address"],
         terminating=True,
-        metadata={"indicator_unchanged": False},
+        metadata={
+            "indicator_unchanged": False,
+            "authority_being_created": False,
+            "indicator_deposited": False,
+        },
     )
     """
     SETSELFDELEGATE(delegate_address)
@@ -5290,9 +5294,11 @@ class Opcodes(Opcode, Enum):
     Record `0xef0101 || delegate_address`, an ECDSA-disabled delegation,
     as the current account's pending delegation indicator and end the
     frame as an empty `RETURN` would. The indicator is written to the
-    account's code when the top-level frame ends successfully. Halts in a
+    account's code when the top-level frame ends successfully, or when
+    the creation completes if the account is being created. Halts in a
     static context, in an account whose code is not a delegation
-    indicator, and on a zero `delegate_address`
+    indicator unless the account is being created, and on a zero
+    `delegate_address`
 
     Inputs
     ----
@@ -5310,13 +5316,21 @@ class Opcodes(Opcode, Enum):
     ----
     - static_gas = 100
     - dynamic_gas = 9000 unless `0xef0101 || delegate_address` is the
-      account's pending indicator, or its code if none is pending
+      account's pending indicator, or its code if none is pending, or
+      the account is being created
+    - the creation of the account charges the deposit of the 23-byte
+      indicator when its initcode completes
 
     Metadata
     ----
     - indicator_unchanged: whether `0xef0101 || delegate_address` is the
       account's pending indicator, or its code if none is pending
       (default: False)
+    - authority_being_created: whether the account's initcode is running,
+      so the write is not charged (default: False)
+    - indicator_deposited: whether to add the code deposit of the
+      indicator, which the creation charges when the initcode completes
+      with the indicator pending, once per creation (default: False)
 
     Source: [EIP-7851](https://eips.ethereum.org/EIPS/eip-7851)
     """

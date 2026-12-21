@@ -28,6 +28,7 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
+    DelegationDesignation,
     Environment,
     StateTestFiller,
     Transaction,
@@ -168,6 +169,8 @@ class Case:
     """Contracts the init code creates, which raise its own nonce."""
     extra: Callable[[Context], dict] | None = None
     """Further post-state entries, given the runtime context."""
+    deposited: Callable[[Context], bytes] | None = None
+    """Code the creation deposits in place of the `expected` word."""
 
 
 def _stack(depth: int) -> tuple[Bytecode, int]:
@@ -403,12 +406,15 @@ CASES: dict[Opcodes, Case] = {
             excess_blob_gas=EXCESS_BLOB_GAS
         ),
     ),
-    # --- EIP-7851. An account under construction holds no delegation,
-    # so the instruction halts and the creation fails.
+    # --- EIP-7851. For the account being created the instruction
+    # records an ECDSA-disabled delegation and ends the frame, and the
+    # creation deposits that indicator as the account's code.
     Op.SETSELFDELEGATE: Case(
         Op.SETSELFDELEGATE(delegate_address=Op.ORIGIN),
         terminates=True,
-        discarded=True,
+        deposited=lambda c: DelegationDesignation.ECDSA_DISABLED.designate(
+            c.sender
+        ),
     ),
     # --- EIP-8024 immediate-operand stack ops. DUPN[n] copies the
     # n-th item up, SWAPN[n] swaps the top with the one n below it, and
@@ -599,7 +605,9 @@ def test_opcodes_transaction_init(
         env=env,
     )
     deployed_code = b""
-    if case.expected is not None:
+    if case.deposited is not None:
+        deployed_code = case.deposited(context)
+    elif case.expected is not None:
         value = (
             case.expected(context)
             if callable(case.expected)
