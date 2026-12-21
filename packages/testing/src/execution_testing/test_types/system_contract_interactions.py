@@ -11,7 +11,7 @@ from typing import List, Self, Sequence, Type
 
 from execution_testing.base_types import Address, HashInt, Storage
 from execution_testing.forks import (
-    FeeSystemContractRequest,
+    DynamicFeeSystemContractRequest,
     SystemContractRequest,
 )
 from execution_testing.vm import Bytecode, Op
@@ -449,7 +449,7 @@ class SystemContractInteractionMeasuredOutOfGasContract(
 
 
 def fee_increment_blocks(
-    request_class: Type[FeeSystemContractRequest], n: int
+    request_class: Type[DynamicFeeSystemContractRequest], n: int
 ) -> List[List[SystemContractInteractionContract]]:
     """
     Return N blocks such that each subsequent block has an increasing fee for

@@ -26,6 +26,7 @@ from execution_testing import (
     BlockchainTestFiller,
     BuilderPQRegistrationRequest,
     Bytecode,
+    DynamicFeeSystemContractRequest,
     Environment,
     FeeSystemContractRequest,
     Fork,
@@ -68,21 +69,17 @@ pytestmark = [
 CREATE2_SALT = 0x5A17
 
 # An EIP-8483 registration carries a leanXMSS proof that the predeploy
-# verifies, so more validator registrations than the target cost more gas
-# than a transaction can have, and more registrations of either kind than the
-# per-block maximum take more gas than a block has. The tests that queue that
-# many leave them out. `test_fee_from_stored_excess` covers the fee above the
-# target for every predeploy.
-TOO_LARGE_FOR_ONE_TRANSACTION = (
-    "more validator registrations than the target don't fit a transaction"
-)
+# verifies, so more registrations of either kind than the per-block maximum
+# take more gas than a block has. Fixed-fee predeploys also have no dynamic
+# excess fee controller.
+FIXED_FEE_NO_EXCESS = "fixed-fee predeploys have no dynamic excess fee"
 TOO_LARGE_FOR_ONE_BLOCK = (
     "more registrations than the maximum don't fit a block"
 )
 
 
 def queued_count_changes(
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[DynamicFeeSystemContractRequest],
     enqueued: int,
     system_call_index: int,
 ) -> BalStorageSlot:
@@ -101,8 +98,40 @@ def queued_count_changes(
     )
 
 
-def stored_excess(
+def queued_storage_changes(
     request_class: Type[FeeSystemContractRequest],
+    enqueued: int,
+    system_call_index: int,
+) -> List[BalStorageSlot]:
+    """
+    Return the count (for dynamic-fee queues) and tail slot changes for
+    `enqueued` requests swept at `system_call_index`.
+    """
+    changes: List[BalStorageSlot] = []
+    if issubclass(request_class, DynamicFeeSystemContractRequest):
+        changes.append(
+            queued_count_changes(request_class, enqueued, system_call_index)
+        )
+    tail_changes = [
+        BalStorageChange(block_access_index=1, post_value=enqueued)
+    ]
+    if enqueued <= request_class.max_per_block:
+        tail_changes.append(
+            BalStorageChange(
+                block_access_index=system_call_index, post_value=0
+            )
+        )
+    changes.append(
+        BalStorageSlot(
+            slot=request_class.queue_tail_slot,
+            slot_changes=tail_changes,
+        )
+    )
+    return changes
+
+
+def stored_excess(
+    request_class: Type[DynamicFeeSystemContractRequest],
     value: int,
     system_call_index: int,
 ) -> BlockAccessListExpectation:
@@ -166,10 +195,11 @@ def fee_probe(
     ],
 )
 @pytest.mark.filter_combinations(
-    lambda request_class, beyond_target, **_: not (
-        beyond_target and request_class is ValidatorPQRegistrationRequest
+    lambda request_class, beyond_target, **_: (
+        not beyond_target
+        or issubclass(request_class, DynamicFeeSystemContractRequest)
     ),
-    reason=TOO_LARGE_FOR_ONE_TRANSACTION,
+    reason=FIXED_FEE_NO_EXCESS,
 )
 @EIPChecklist.SystemContract.Test.InputLengths.Zero()
 def test_fee_getter(
@@ -186,6 +216,7 @@ def test_fee_getter(
     predeploy = request_class.system_contract_address
     per_block = request_class.max_per_block
     if beyond_target:
+        assert issubclass(request_class, DynamicFeeSystemContractRequest)
         excess = request_class.get_n_fee_increments(1)[0]
         queued = request_class.target_per_block + excess
         sweep_changes = [
@@ -221,12 +252,7 @@ def test_fee_getter(
         excess = 0
         queued = 0
         predeploy_bal = BalAccountExpectation(
-            storage_reads=[
-                request_class.excess_slot,
-                request_class.count_slot,
-                request_class.queue_head_slot,
-                request_class.queue_tail_slot,
-            ],
+            storage_reads=request_class.header_slots(),
             storage_changes=[],
         )
     requests = [
@@ -236,14 +262,19 @@ def test_fee_getter(
     queued_value = sum(request.value for request in requests)
     # Per-call pricing already counts the requests queued this block;
     # per-block pricing returns the minimum until the system call runs.
-    if request_class.excess_fee_processing == "call":
-        quoted_fee = request_class.get_fee(excess)
-    elif request_class.excess_fee_processing == "block":
-        quoted_fee = request_class.get_fee(0)
+    if beyond_target:
+        assert issubclass(request_class, DynamicFeeSystemContractRequest)
+        if request_class.excess_fee_processing == "call":
+            quoted_fee = request_class.get_fee(excess)
+        elif request_class.excess_fee_processing == "block":
+            quoted_fee = request_class.get_fee(0)
+        else:
+            raise ValueError(
+                "unhandled fee processing "
+                f"{request_class.excess_fee_processing}"
+            )
     else:
-        raise ValueError(
-            f"unhandled fee processing {request_class.excess_fee_processing}"
-        )
+        quoted_fee = request_class.get_fee(0)
 
     storage = Storage()
     fee_getter = (
@@ -319,15 +350,15 @@ def test_fee_getter(
 
 
 @pytest.mark.filter_combinations(
-    lambda request_class, **_: (
-        request_class is not ValidatorPQRegistrationRequest
+    lambda request_class, **_: issubclass(
+        request_class, DynamicFeeSystemContractRequest
     ),
-    reason=TOO_LARGE_FOR_ONE_TRANSACTION,
+    reason=FIXED_FEE_NO_EXCESS,
 )
 def test_fee_decays_to_minimum(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[DynamicFeeSystemContractRequest],
 ) -> None:
     """
     Raise the fee with one block of requests, then send nothing: each
@@ -413,10 +444,16 @@ def test_fee_decays_to_minimum(
 
 
 @pytest.mark.pre_alloc_mutable
+@pytest.mark.filter_combinations(
+    lambda request_class, **_: issubclass(
+        request_class, DynamicFeeSystemContractRequest
+    ),
+    reason=FIXED_FEE_NO_EXCESS,
+)
 def test_fee_from_stored_excess(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[DynamicFeeSystemContractRequest],
 ) -> None:
     """
     A request must pay the fee that the stored excess sets, raised by the
@@ -519,7 +556,7 @@ def test_fee_getter_inhibited(
     predeploy = request_class.system_contract_address
     pre.update_account(
         predeploy,
-        storage={request_class.excess_slot: Spec.INHIBITOR},
+        storage={request_class.inhibitor_slot: Spec.INHIBITOR},
     )
 
     # The result is stored offset by one, so a relay that never made the call
@@ -558,7 +595,7 @@ def test_fee_getter_inhibited(
                         predeploy: BalAccountExpectation(
                             storage_changes=[
                                 BalStorageSlot(
-                                    slot=request_class.excess_slot,
+                                    slot=request_class.inhibitor_slot,
                                     slot_changes=[
                                         BalStorageChange(
                                             block_access_index=2, post_value=0
@@ -588,7 +625,7 @@ def test_fee_getter_inhibited(
             cleared_relay: Account(
                 storage={0: 2, 1: request_class.get_fee(0)}
             ),
-            predeploy: Account(storage={request_class.excess_slot: 0}),
+            predeploy: Account(storage={request_class.inhibitor_slot: 0}),
         },
     )
 
@@ -641,9 +678,9 @@ def test_request_from_set_code_delegated_account(
                                     post_balance=request.value,
                                 )
                             ],
-                            storage_changes=[
-                                queued_count_changes(request_class, 1, 2)
-                            ],
+                            storage_changes=queued_storage_changes(
+                                request_class, 1, 2
+                            ),
                         ),
                     }
                 ),
@@ -749,7 +786,7 @@ def test_request_from_initcode(
         balance_changes=[
             BalBalanceChange(block_access_index=1, post_balance=request.value)
         ],
-        storage_changes=[queued_count_changes(request_class, 1, 2)],
+        storage_changes=queued_storage_changes(request_class, 1, 2),
     )
 
     blockchain_test(
@@ -807,9 +844,9 @@ def test_request_overpayment(
                                     post_balance=request.value,
                                 )
                             ],
-                            storage_changes=[
-                                queued_count_changes(request_class, 1, 2)
-                            ],
+                            storage_changes=queued_storage_changes(
+                                request_class, 1, 2
+                            ),
                         ),
                     }
                 ),
@@ -847,9 +884,10 @@ def test_request_via_delegatecall_staticcall_callcode(
 ) -> None:
     """
     None of these call types queues a request in the predeploy: DELEGATECALL
-    and STATICCALL pass no value, so the fee check reverts before any write,
-    and CALLCODE runs the predeploy's code on the relay's own account, so the
-    record lands in the relay's storage and the predeploy stays untouched.
+    inherits the zero transaction value and STATICCALL passes no value, so
+    both fail the fee check before any write, and CALLCODE runs the
+    predeploy's code on the relay's own account, so the record lands in the
+    relay's storage and the predeploy stays untouched.
     """
     request = request_class.from_index(0).copy(fee=request_class.get_fee(0))
     predeploy = request_class.system_contract_address
@@ -883,23 +921,32 @@ def test_request_via_delegatecall_staticcall_callcode(
     )
 
     relay_storage = Storage()
+    relay_changes: List[BalStorageSlot] = []
     if call_type in (Op.DELEGATECALL, Op.STATICCALL):
         relay_storage[result_slot] = 1
-        relay_changes = []
     elif call_type == Op.CALLCODE:
         relay_storage[result_slot] = 2
-        relay_storage[request_class.count_slot] = 1
+        if issubclass(request_class, DynamicFeeSystemContractRequest):
+            relay_storage[request_class.count_slot] = 1
+            relay_changes.append(
+                BalStorageSlot(
+                    slot=request_class.count_slot,
+                    slot_changes=[
+                        BalStorageChange(block_access_index=1, post_value=1)
+                    ],
+                )
+            )
         relay_storage[request_class.queue_tail_slot] = 1
         for slot in request_class.record_slots(0, 1):
             relay_storage.set_expect_any(slot)
-        relay_changes = [
+        relay_changes.append(
             BalStorageSlot(
-                slot=request_class.count_slot,
+                slot=request_class.queue_tail_slot,
                 slot_changes=[
                     BalStorageChange(block_access_index=1, post_value=1)
                 ],
             )
-        ]
+        )
     else:
         raise ValueError(f"unhandled call type {call_type}")
     relay_changes.append(
@@ -1000,11 +1047,10 @@ def test_request_gas_boundary(
     sentry_margin = fork.call_value_stipend() - warm_sstore + 1
 
     # Keep the boundary requests third and fourth: once the in-block count
-    # passes `target_per_block` (two for exits and PQ builder registrations),
-    # a request is priced on a higher count and takes a different path than
-    # the measured one. Request classes whose requests don't all cost the
-    # same gas, such as EIP-8483 registrations, repeat the measured second
-    # request.
+    # passes `target_per_block` (two for builder exits), a request is priced
+    # on a higher count and takes a different path than the measured one.
+    # Request classes whose requests don't all cost the same gas, such as
+    # EIP-8483 registrations, repeat the measured second request.
     repeat_measured = not request_class.uniform_request_gas
     requests: List[FeeSystemContractRequest] = [
         request_class.from_index(min(i, 1) if repeat_measured else i).copy(
@@ -1059,21 +1105,9 @@ def test_request_gas_boundary(
                                     post_balance=enqueued * value,
                                 )
                             ],
-                            storage_changes=[
-                                BalStorageSlot(
-                                    slot=request_class.count_slot,
-                                    slot_changes=[
-                                        BalStorageChange(
-                                            block_access_index=1,
-                                            post_value=enqueued,
-                                        ),
-                                        BalStorageChange(
-                                            block_access_index=2,
-                                            post_value=0,
-                                        ),
-                                    ],
-                                )
-                            ],
+                            storage_changes=queued_storage_changes(
+                                request_class, enqueued, 2
+                            ),
                         ),
                     }
                 ),
@@ -1116,7 +1150,7 @@ def test_requests_exhaust_block_gas(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[DynamicFeeSystemContractRequest],
 ) -> None:
     """
     Fill a block with request enqueues from transactions carrying the

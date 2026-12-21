@@ -7,6 +7,7 @@ from .forks.eips.amsterdam.eip_8282 import (
     BuilderExitRequest,
 )
 from .forks.eips.bogota.eip_8483 import (
+    LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS,
     BuilderPQRegistrationRequest,
     ValidatorPQRegistrationRequest,
 )
@@ -94,7 +95,9 @@ from .helpers import (
     transition_fork_to,
 )
 from .requests import (
+    DynamicFeeSystemContractRequest,
     FeeSystemContractRequest,
+    FixedFeeSystemContractRequest,
     RequestBase,
     Requests,
     SystemContractRequest,
@@ -108,8 +111,11 @@ __all__ = [
     "ConsolidationRequest",
     "DelegationDesignation",
     "DepositRequest",
+    "DynamicFeeSystemContractRequest",
     "FeeSystemContractRequest",
+    "FixedFeeSystemContractRequest",
     "BuilderPQRegistrationRequest",
+    "LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS",
     "ValidatorPQRegistrationRequest",
     "RequestBase",
     "Requests",
