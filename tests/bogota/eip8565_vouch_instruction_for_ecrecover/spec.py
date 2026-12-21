@@ -19,11 +19,7 @@ ref_spec_8565 = ReferenceSpec(
 
 
 class Spec:
-    """
-    Parameters from the EIP-8565 specification.
-
-    The gas is read from the fork.
-    """
+    """Parameters from the EIP-8565 specification."""
 
     ECRECOVER = Address(0x01)
     VOUCH_OPCODE = 0xA5
