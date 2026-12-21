@@ -70,7 +70,7 @@ FRAME_TRANSACTION_OPCODES = [
 ]
 
 # EIP-7851's SETSELFDELEGATE is valid from Bogota, but halts unless the
-# account running it holds a delegation indicator.
+# account running it holds a delegation indicator or is being created.
 DELEGATED_ACCOUNT_OPCODES = [Op.SETSELFDELEGATE]
 
 
