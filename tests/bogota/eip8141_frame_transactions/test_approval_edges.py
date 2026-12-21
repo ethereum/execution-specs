@@ -30,6 +30,7 @@ from execution_testing import (
     TransactionException,
     compute_create_address,
 )
+from execution_testing import Macros as Om
 
 from .helpers import (
     APPROVE_ALL,
@@ -1206,6 +1207,15 @@ def test_sender_creation_shortfall_halts_payment_approval(
         pytest.param("default_code_sponsor", id="default_code_sponsor_pays"),
     ],
 )
+@pytest.mark.parametrize(
+    "initcode_reverts",
+    [
+        pytest.param(False, id="initcode_succeeds"),
+        # A creation whose initcode reverts still increments the nonce.
+        pytest.param(True, id="initcode_reverts"),
+    ],
+)
+@pytest.mark.with_all_create_opcodes
 @pytest.mark.with_all_frame_modes(
     # A proof frame runs its verifier in the pure context, where
     # `APPROVE` always halts.
@@ -1227,13 +1237,16 @@ def test_payment_approval_at_max_sender_nonce(
     pre: Alloc,
     payer: str,
     frame_mode: FrameMode,
+    create_opcode: Op,
+    initcode_reverts: bool,
     nonce_room: int,
 ) -> None:
     """
     Test that a payment approval halts once the sender's nonce is
     `2**64 - 1`, which the sender reaches by creating a contract in an
-    earlier frame. One nonce lower, the approval takes the nonce to that
-    bound.
+    earlier frame, with each create opcode and whether or not the
+    initcode reverts. One nonce lower, the approval takes the nonce to
+    that bound.
 
     The approval comes from the sender, from a sponsor's code, or from
     the default code of a sponsor without code, in a frame of each mode
@@ -1246,18 +1259,31 @@ def test_payment_approval_at_max_sender_nonce(
         if payer == "sender"
         else Spec.APPROVE_EXECUTION
     )
+    initcode = bytes(Op.REVERT(0, 0)) if initcode_reverts else b""
+    if create_opcode == Op.CREATE:
+        create = Op.CREATE(0, 0, len(initcode))
+    elif create_opcode == Op.CREATE2:
+        create = Op.CREATE2(0, 0, len(initcode), 0)
+    else:
+        raise ValueError(f"unknown create_opcode: {create_opcode!r}")
     # Called with data, the sender creates a contract, which increments
     # its own nonce, and called without, it approves.
     sender = pre.deploy_contract(
         code=Conditional(
             condition=Op.CALLDATASIZE,
-            if_true=Op.POP(Op.CREATE(0, 0, 0)) + Op.STOP,
+            if_true=Om.MSTORE(initcode, 0) + Op.POP(create) + Op.STOP,
             if_false=Op.APPROVE(0, 0, sender_scope),
         ),
         balance=FUNDS,
         nonce=nonce,
     )
-    created = compute_create_address(address=sender, nonce=nonce)
+    created = compute_create_address(
+        address=sender,
+        nonce=nonce,
+        salt=0,
+        initcode=initcode,
+        opcode=create_opcode,
+    )
     if payer == "sender":
         sponsor = None
         frames = [
@@ -1298,7 +1324,11 @@ def test_payment_approval_at_max_sender_nonce(
 
     post = {
         sender: Account(nonce=2**64 - 1 if nonce_room else nonce),
-        created: Account(nonce=1) if nonce_room else Account.NONEXISTENT,
+        created: (
+            Account(nonce=1)
+            if nonce_room and not initcode_reverts
+            else Account.NONEXISTENT
+        ),
     }
     if sponsor is not None and not nonce_room:
         # The sponsor approves nothing, so it pays nothing.
