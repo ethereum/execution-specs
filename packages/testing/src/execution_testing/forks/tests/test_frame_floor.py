@@ -27,14 +27,17 @@ from execution_testing.forks import Bogota
         pytest.param(Frame.default(data=bytes(55)), id="data_55_bytes"),
         pytest.param(Frame.default(data=bytes(56)), id="data_56_bytes"),
         pytest.param(Frame.default(data=bytes(1 << 16)), id="data_64_kib"),
-        pytest.param(Frame.proof(EOA(key=1)), id="unsigned_secp256k1_proof"),
         pytest.param(
             Frame.proof(P256Signer(1), target=Address(0xC0DE)),
             id="unsigned_p256_proof",
         ),
         pytest.param(
-            Frame.proof(LeanSphincsKey(b"\x11" * 32)),
-            id="unsigned_leansphincs_proof",
+            Frame.proof(EOA(key=1), target=Address(0xC0DE)),
+            id="secp256k1_proof_to_contract_verifier",
+        ),
+        pytest.param(
+            Frame.proof(EOA(key=1), target=None),
+            id="secp256k1_proof_without_target",
         ),
     ],
 )
@@ -45,6 +48,37 @@ def test_floor_prices_each_encoded_frame_byte(frame: Frame) -> None:
     floor = fork.frame_transaction_data_floor_cost_calculator()
     floor_per_byte = 4 * costs.TX_DATA_TOKEN_FLOOR
     expected = costs.TX_FRAME_INTRINSIC + len(frame.rlp()) * floor_per_byte
+    assert floor(frames=[frame]) == expected
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        pytest.param(Frame.proof(EOA(key=1)), id="unsigned_secp256k1_proof"),
+        pytest.param(
+            Frame.proof(LeanSphincsKey(b"\x11" * 32)),
+            id="unsigned_leansphincs_proof",
+        ),
+    ],
+)
+def test_floor_prices_protocol_verifier_proofs_at_proof_rate(
+    frame: Frame,
+) -> None:
+    """
+    Price the proof a proof frame hands a protocol verifier at the proof
+    floor rate, and the rest of the frame at the floor rate.
+    """
+    fork = Bogota
+    costs = fork.gas_costs()
+    floor = fork.frame_transaction_data_floor_cost_calculator()
+    floor_per_byte = 4 * costs.TX_DATA_TOKEN_FLOOR
+    proof_bytes = len(frame.proof_bytes)
+    assert proof_bytes > 0
+    expected = (
+        costs.TX_FRAME_INTRINSIC
+        + (len(frame.rlp()) - proof_bytes) * floor_per_byte
+        + proof_bytes * costs.TX_FRAME_PROOF_FLOOR_PER_BYTE
+    )
     assert floor(frames=[frame]) == expected
 
 

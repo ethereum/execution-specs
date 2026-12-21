@@ -38,7 +38,11 @@ from execution_testing import (
 
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
 
-from .proof_helpers import DIGEST, protocol_verifier_proof
+from .proof_helpers import (
+    WIDE_DIGEST,
+    protocol_verifier_proof,
+    signed_digest,
+)
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -497,7 +501,7 @@ def test_bal_proof_frame_accounts(
             # Proof 0 authorizes the default code; no frame references
             # the others.
             Frame.proof(sender),
-            Frame.proof(LeanSphincsKey(b"\x01" * 32), msg=Hash(1)),
+            Frame.proof(LeanSphincsKey(b"\x01" * 32), msg=WIDE_DIGEST),
             Frame.proof(
                 key=Hash(1),
                 msg=Hash(1),
@@ -565,7 +569,9 @@ def test_bal_protocol_verifier_touched(
     if protocol_verifier != sender.proof_verifier:
         # The default code needs the sender's own proof besides.
         proofs.append(
-            protocol_verifier_proof(protocol_verifier, sender, msg=DIGEST)
+            protocol_verifier_proof(
+                protocol_verifier, sender, msg=signed_digest(protocol_verifier)
+            )
         )
 
     written = Op.SSTORE(

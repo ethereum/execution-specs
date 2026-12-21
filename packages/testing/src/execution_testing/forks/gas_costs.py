@@ -80,6 +80,7 @@ class GasCosts:
     # introduced.
     TX_FRAME_INTRINSIC: int = 0
     TX_PER_FRAME: int = 0
+    TX_FRAME_PROOF_FLOOR_PER_BYTE: int = 0
     PROTOCOL_VERIFIER_SECP256K1: int = 0
     PROTOCOL_VERIFIER_LEANSPHINCS: int = 0
 
