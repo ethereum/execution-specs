@@ -23,6 +23,7 @@ from execution_testing.base_types import (
     encoded_size,
 )
 from execution_testing.base_types.conversions import BytesConvertible
+from execution_testing.base_types.frame_types import FrameMode
 from execution_testing.vm import OpcodeBase, Opcodes
 
 from ....base_fork import (
@@ -93,6 +94,19 @@ class EIP8141(BaseFork):
             SECP256K1_VERIFIER,
             LEANSPHINCS_VERIFIER,
         ] + super(EIP8141, cls).protocol_verifiers()
+
+    @classmethod
+    def frame_modes(cls) -> List[FrameMode]:
+        """
+        Add the four modes of a frame: `DEFAULT`, `VERIFY`, `SENDER`
+        and `PROOF`.
+        """
+        return [
+            FrameMode.DEFAULT,
+            FrameMode.VERIFY,
+            FrameMode.SENDER,
+            FrameMode.PROOF,
+        ] + super(EIP8141, cls).frame_modes()
 
     @classmethod
     def gas_costs(cls) -> GasCosts:

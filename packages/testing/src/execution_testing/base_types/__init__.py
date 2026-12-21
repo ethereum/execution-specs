@@ -42,6 +42,7 @@ from .constants import (
     TestPrivateKey2,
 )
 from .conversions import to_bytes, to_hex
+from .frame_types import FrameMode
 from .pydantic import CamelModel, EthereumTestBaseModel, EthereumTestRootModel
 from .reference_spec import ReferenceSpec
 from .serialization import (
@@ -117,6 +118,7 @@ __all__ = (
     "TestPrivateKey2",
     "Wei",
     "ZeroPaddedHexNumber",
+    "FrameMode",
     "to_bytes",
     "to_hex",
     "to_json",

@@ -54,6 +54,7 @@ from execution_testing.base_types import (
     encoded_size,
 )
 from execution_testing.base_types.conversions import BytesConvertible
+from execution_testing.base_types.frame_types import FrameMode
 from execution_testing.exceptions import TransactionException
 from execution_testing.forks import Fork
 from execution_testing.forks.forks.eips.bogota.eip_8141 import (
@@ -84,18 +85,6 @@ class TransactionType(IntEnum):
     BLOB_TRANSACTION = 3
     SET_CODE = 4
     FRAME = 6
-
-
-class FrameMode(IntEnum):
-    """
-    Mode of a frame in an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
-    frame transaction: who the frame executes as and when it runs.
-    """
-
-    DEFAULT = 0
-    VERIFY = 1
-    SENDER = 2
-    PROOF = 3
 
 
 class FrameFlag(IntFlag):
