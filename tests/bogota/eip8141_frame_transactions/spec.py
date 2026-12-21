@@ -68,12 +68,13 @@ class Spec:
     SECP256K1_VERIFIER = SECP256K1_VERIFIER
     LEANSPHINCS_VERIFIER = LEANSPHINCS_VERIFIER
     SECP256K1_VERIFIER_GAS = 3_000
-    LEANSPHINCS_VERIFIER_GAS = 21_200
+    LEANSPHINCS_VERIFIER_GAS = 23_500
     # The address of the P-256 protocol verifier the EIP removed: an
     # ordinary address again.
     REMOVED_P256_VERIFIER = Address(0x81A2)
-    LEANSPHINCS_PUBLIC_KEY_LENGTH = 36
-    LEANSPHINCS_SIGNATURE_LENGTH = 5_646
+    LEANSPHINCS_PUBLIC_KEY_LENGTH = 40
+    LEANSPHINCS_MESSAGE_LENGTH = 40
+    LEANSPHINCS_SIGNATURE_LENGTH = 6_772
     # A claim is `k || m || key || msg`, with both lengths from 32 to 64
     # bytes; a zero `msg` of 32 or 40 bytes stands for the signature hash
     # of that length.

@@ -28,6 +28,12 @@ from .spec import Spec
 DIGEST = Hash(b"\x01" * 32)
 """Explicit `msg` signed by the proofs of explicit-digest claims."""
 
+WIDE_DIGEST = Bytes(bytes(DIGEST) + bytes(range(1, 9)))
+"""
+Explicit 40-byte `msg` signed by the proofs of explicit-digest claims of
+a signer of 40-byte messages, such as a leanSPHINCS key.
+"""
+
 ClaimField = int | Bytecode | bytes
 """
 A claim's `key` or `msg`: an integer or code is one 32-byte word, and
@@ -55,7 +61,8 @@ def write_claim(
     offset zero, the claim's length, and the memory size the code leaves.
 
     A `msg` left unset is `msg_length` zero bytes, which stand for the
-    signature hash of that length when it is 32 or 40. The code writes
+    signature hash of that length when it is 32 or 40, and a `msg` given
+    as a word is followed by zero bytes up to `msg_length`. The code writes
     each field after the one before, in whole words, so the claim is
     exact however memory was used before. The memory sizes it declares,
     for the gas a test budgets, assume that memory starts empty.
@@ -65,7 +72,8 @@ def write_claim(
     key_bytes = _claim_field_bytes(key, is_key=True)
     key_length = 32 if key_bytes is None else len(key_bytes)
     msg_bytes = _claim_field_bytes(msg, is_key=False)
-    msg_length = 32 if msg_bytes is None else len(msg_bytes)
+    if msg_bytes is not None:
+        msg_length = len(msg_bytes)
     key_start = Spec.CLAIM_LENGTHS_SIZE
     msg_start = key_start + key_length
     length = msg_start + msg_length
@@ -85,18 +93,23 @@ def write_claim(
         memory_size = new_memory_size
 
     def store_field(
-        start: int, field: ClaimField, field_bytes: bytes | None
+        start: int,
+        field: ClaimField,
+        field_bytes: bytes | None,
+        field_length: int,
     ) -> None:
         if field_bytes is None:
             assert isinstance(field, (int, Bytecode))
             store(start, field)
+            for at in range(32, field_length, 32):
+                store(start + at, 0)
             return
         for at in range(0, len(field_bytes), 32):
             store(start + at, field_bytes[at : at + 32].ljust(32, b"\x00"))
 
     store(0, (key_length << 248) | (msg_length << 240))
-    store_field(key_start, key, key_bytes)
-    store_field(msg_start, msg, msg_bytes)
+    store_field(key_start, key, key_bytes, key_length)
+    store_field(msg_start, msg, msg_bytes, msg_length)
     return code, length, memory_size
 
 
@@ -176,24 +189,25 @@ LEANSPHINCS_PUBLIC_KEY = LEANSPHINCS_KEY.public_key
 its claims, the bytes of `LEANSPHINCS_KEY`.
 """
 
-LEANSPHINCS_SIGNATURE = Bytes(LEANSPHINCS_KEY.sign_message(DIGEST))
-"""`LEANSPHINCS_KEY`'s signature of `DIGEST`, its valid proof."""
+LEANSPHINCS_SIGNATURE = Bytes(LEANSPHINCS_KEY.sign_message(WIDE_DIGEST))
+"""`LEANSPHINCS_KEY`'s signature of `WIDE_DIGEST`, its valid proof."""
 
 assert len(LEANSPHINCS_PUBLIC_KEY) == Spec.LEANSPHINCS_PUBLIC_KEY_LENGTH
 assert len(LEANSPHINCS_SIGNATURE) == Spec.LEANSPHINCS_SIGNATURE_LENGTH
+assert LeanSphincsKey.message_length == Spec.LEANSPHINCS_MESSAGE_LENGTH
 
 
 def _leansphincs_signature_parts() -> Dict[str, int]:
-    hash_length = 18
-    fors_trees, fors_height = 16, 10
-    chains = 36
+    hash_length = 20
+    fors_trees, fors_height = 17, 10
+    chains = 40
     parts = {
         "randomizer": 0,
         "fors_secret": hash_length,
         "fors_path": 2 * hash_length,
     }
     at = hash_length + fors_trees * (1 + fors_height) * hash_length
-    for layer, height in enumerate((5, 5, 18)):
+    for layer, height in enumerate((5, 5, 20)):
         parts[f"counter_{layer}"] = at
         parts[f"chain_{layer}"] = at + 4
         parts[f"path_{layer}"] = at + 4 + chains * hash_length
@@ -214,7 +228,7 @@ layer 0 the bottom one.
 class LeanSphincsVector(CamelModel):
     """
     A leanSPHINCS signature that `LeanSphincsKey` cannot make, of a
-    36-byte message under a public key, and whether it is valid.
+    40-byte message under a public key, and whether it is valid.
     """
 
     name: str
@@ -232,10 +246,9 @@ LEANSPHINCS_VECTORS: Dict[str, LeanSphincsVector] = {
     )
 }
 """
-Vectors of ethereum/lean-sphincs, by name, made again over messages
-that end in four zero bytes: valid signatures no standard signer makes,
-and ones that a single check of the verifier rejects.
-`scripts/leansphincs_vectors.py` generates them.
+Vectors of ethereum/lean-sphincs, by name: valid signatures no standard
+signer makes, and ones that a single check of the verifier rejects.
+`scripts/leansphincs_vectors.py` extracts them.
 """
 
 
@@ -308,6 +321,17 @@ def secp256k1_half_order_proof() -> Tuple[Bytes, Bytes]:
         + (SECP256K1N // 2).to_bytes(32, "big")
     )
     return Bytes(bytes(address).rjust(32, b"\x00")), Bytes(proof)
+
+
+def signed_digest(verifier: Address) -> Bytes:
+    """
+    Return the explicit `msg` that proofs for the protocol verifier
+    `verifier` sign: `WIDE_DIGEST` for the leanSPHINCS verifier, which
+    checks 40-byte messages, and `DIGEST` for the others.
+    """
+    if verifier == Spec.LEANSPHINCS_VERIFIER:
+        return WIDE_DIGEST
+    return Bytes(DIGEST)
 
 
 def protocol_verifier_proof(

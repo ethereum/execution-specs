@@ -206,7 +206,7 @@ class GasCosts:
     """  # noqa: E501
 
     PROTOCOL_VERIFIER_LEANSPHINCS: Final[ExecutionGas] = ExecutionGas(
-        Uint(21200)
+        Uint(23500)
     )
     """
     Cost of the [`leansphincs_verifier`][v] protocol verifier on every

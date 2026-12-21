@@ -844,14 +844,15 @@ SIGNERS = [
 def test_proof_frame_defaults_to_signer_verifier(signer: Any) -> None:
     """
     A proof frame built from a signer targets the signer's protocol
-    verifier, names the signer as its key, proves the canonical
-    signature hash, and budgets exactly what the verifier needs.
+    verifier, names the signer as its key, proves the signature hash of
+    the signer's message length, and budgets exactly what the verifier
+    needs.
     """
     frame = Frame.proof(signer)
     assert frame.mode == FrameMode.PROOF
     assert frame.target == signer.proof_verifier
     assert frame.proof_claim == encode_claim(
-        bytes(signer).rjust(32, b"\x00"), bytes(32)
+        bytes(signer).rjust(32, b"\x00"), bytes(signer.message_length)
     )
     assert len(frame.proof_bytes) == signer.signature_length
     assert int(frame.state_gas_limit) == 0
@@ -883,10 +884,10 @@ def test_proof_frame_explicit_msg_signed_at_once(signer: Any) -> None:
     A proof frame over an explicit `msg` is signed as it is built, since
     its proof does not depend on the transaction.
     """
-    msg = Hash(b"\x5a" * 32)
+    msg = b"\x5a" * signer.message_length
     frame = Frame.proof(signer, msg=msg)
     assert frame.signed_by is None
-    assert frame.proof_claim[-32:] == msg
+    assert frame.proof_claim[-len(msg) :] == msg
     assert frame.proof_bytes == signer.sign_message(msg)
 
 
@@ -896,9 +897,10 @@ def test_proof_frame_rejects_zero_msg_to_sign(signer: Any) -> None:
     A zero `msg` stands for the canonical signature hash, so the helper
     refuses to sign the zero digest for it; an explicit proof is kept.
     """
+    zero_msg = bytes(signer.message_length)
     with pytest.raises(AssertionError, match="zero msg"):
-        Frame.proof(signer, msg=Hash(0))
-    proof = signer.sign_message(Hash(0))
+        Frame.proof(signer, msg=zero_msg)
+    proof = signer.sign_message(zero_msg)
     assert Frame.proof(signer, proof=proof).proof_bytes == proof
 
 
@@ -1175,17 +1177,27 @@ def test_frame_tx_proof_frames_signed() -> None:
             Frame.proof(sender),
             Frame.proof(payer),
             Frame.proof(P256Signer(1), target=CONTRACT_VERIFIER),
+            Frame.proof(LeanSphincsKey(1)),
             Frame.verify(flags=2),
             Frame.verify(flags=1, target=payer),
         ],
     )
     assert tx.frames is not None
     sig_hash = tx.signature_hash
+    wide_sig_hash = tx.signature_hash_40
     tx.rlp()
-    signers: List[Signer] = [sender, payer, P256Signer(1)]
-    for frame, signer in zip(tx.frames[:3], signers, strict=True):
+    signers: List[Signer] = [
+        sender,
+        payer,
+        P256Signer(1),
+        LeanSphincsKey(1),
+    ]
+    for frame, signer in zip(tx.frames[:4], signers, strict=True):
         assert frame.signed_by is None
-        assert frame.proof_bytes == signer.sign_message(sig_hash)
+        assert frame.proof_bytes == signer.sign_message(
+            wide_sig_hash[: signer.message_length]
+        )
+    assert tx.frames[3].proof_claim[-40:] == bytes(40)
     # Signing fills in the proofs, which the hash elides.
     assert tx.signature_hash == sig_hash
 

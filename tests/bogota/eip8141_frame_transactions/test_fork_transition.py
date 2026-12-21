@@ -37,7 +37,7 @@ from .helpers import (
     CALL_VALUE,
     expiry_verifier_gas,
 )
-from .proof_helpers import DIGEST, protocol_verifier_proof
+from .proof_helpers import protocol_verifier_proof, signed_digest
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -159,7 +159,9 @@ def test_protocol_verifier_address_across_the_fork(
         sender=sender,
         frames=[
             Frame.proof(sender),
-            protocol_verifier_proof(protocol_verifier, sender, msg=DIGEST),
+            protocol_verifier_proof(
+                protocol_verifier, sender, msg=signed_digest(protocol_verifier)
+            ),
             Frame.verify(),
             Frame.sender(target=target, code=target_code),
         ],

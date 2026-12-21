@@ -103,6 +103,8 @@ class EOA(Address, Signer):
     proof_verifier: ClassVar[Address] = SECP256K1_VERIFIER
     signature_length: ClassVar[int] = 65
     """Length of a secp256k1 signature: `v || r || s`."""
+    message_length: ClassVar[int] = 32
+    """Length of a message the secp256k1 verifier checks."""
 
     key: Hash | None
     nonce: Number
@@ -132,13 +134,14 @@ class EOA(Address, Signer):
         instance.nonce = Number(nonce)
         return instance
 
-    def sign_message(self, message: Hash) -> Bytes:
+    def sign_message(self, message: bytes) -> Bytes:
         """
-        Sign `message` with secp256k1 and return `v || r || s`, with `v` in
-        `{0, 1}`.
+        Sign the 32-byte `message` with secp256k1 and return `v || r || s`,
+        with `v` in `{0, 1}`.
         """
         if self.key is None:
             raise ValueError(f"EOA {Address(self)} has no key to sign with")
+        assert len(message) == self.message_length, len(message)
         signature = PrivateKey(self.key).sign_recoverable(bytes(message))
         return Bytes(bytes([signature[64]]) + signature[0:64])
 
@@ -168,6 +171,8 @@ class P256Signer(Address, Signer):
     proof_verifier: ClassVar[Optional[Address]] = None
     signature_length: ClassVar[int] = 128
     """Length of a P256 signature: `r || s || qx || qy`."""
+    message_length: ClassVar[int] = 32
+    """Length of a message `P256VERIFY` checks."""
 
     key: Hash
     public_key: Bytes
@@ -196,12 +201,13 @@ class P256Signer(Address, Signer):
         """
         return (self.key,), {"label": self.label}
 
-    def sign_message(self, message: Hash) -> Bytes:
+    def sign_message(self, message: bytes) -> Bytes:
         """
-        Sign `message` with deterministic (RFC 6979) ECDSA and return
-        `r || s || qx || qy`, with `s` normalized to the lower half of the
-        curve order.
+        Sign the 32-byte `message` with deterministic (RFC 6979) ECDSA and
+        return `r || s || qx || qy`, with `s` normalized to the lower half
+        of the curve order.
         """
+        assert len(message) == self.message_length, len(message)
         return Bytes(bytes(p256_sign(bytes(message), self.key)))
 
 
@@ -216,8 +222,10 @@ class LeanSphincsKey(Bytes, Signer):
     """
 
     proof_verifier: ClassVar[Address] = LEANSPHINCS_VERIFIER
-    signature_length: ClassVar[int] = 5646
+    signature_length: ClassVar[int] = 6772
     """Length of a leanSPHINCS proof: the signature."""
+    message_length: ClassVar[int] = 40
+    """Length of a leanSPHINCS message, as long as a public key."""
 
     seed: Hash
     """The seed the key is grown from, which is its secret key."""
@@ -241,20 +249,12 @@ class LeanSphincsKey(Bytes, Signer):
         """
         return (self.seed,)
 
-    def sign_message(self, message: Hash) -> Bytes:
+    def sign_message(self, message: bytes) -> Bytes:
         """
-        Sign `message` and return the signature. The scheme signs a
-        message four bytes longer than a hash, so the signature is over
-        `message` followed by four zero bytes.
+        Sign the 40-byte `message` as it is and return the signature,
+        without the public key. leanSPHINCS signing is deterministic.
         """
-        return self.signature(bytes(message) + bytes(4))
-
-    def signature(self, message: bytes) -> Bytes:
-        """
-        Return the signature of `message`, a message of the scheme's own
-        length, without the public key; leanSPHINCS signing is
-        deterministic.
-        """
+        assert len(message) == self.message_length, len(message)
         secret_key = _lean_sphincs_secret_key(bytes(self.seed))
         return Bytes(secret_key.sign(bytes(message)))
 

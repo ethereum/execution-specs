@@ -65,6 +65,7 @@ from .proof_helpers import (
     P256_SIGNER,
     SECP256K1_NON_RESIDUE_R,
     SECP256K1N,
+    WIDE_DIGEST,
     LeanSphincsVector,
     has_claim,
     high_s_complement,
@@ -72,6 +73,7 @@ from .proof_helpers import (
     protocol_verifier_proof,
     secp256k1_half_order_proof,
     secp256k1_proof_with_nonce,
+    signed_digest,
     tampered_secp256k1,
 )
 from .spec import Spec, ref_spec_8141
@@ -166,7 +168,7 @@ def leansphincs_proof(**overrides: object) -> Frame:
     """Return a proof frame proving the leanSPHINCS vector's claim."""
     fields: Dict[str, object] = dict(
         key=LEANSPHINCS_PUBLIC_KEY,
-        msg=DIGEST,
+        msg=WIDE_DIGEST,
         proof=LEANSPHINCS_SIGNATURE,
         target=Spec.LEANSPHINCS_VERIFIER,
     )
@@ -180,7 +182,10 @@ def digest_proof(pre: Alloc, verifier: Address, **overrides: Any) -> Frame:
     verifier `verifier`; keyword arguments override frame fields.
     """
     return protocol_verifier_proof(
-        verifier, pre.fund_eoa(amount=0), msg=DIGEST, **overrides
+        verifier,
+        pre.fund_eoa(amount=0),
+        msg=signed_digest(verifier),
+        **overrides,
     )
 
 
@@ -606,9 +611,9 @@ def with_flipped_bit(data: bytes, at: int) -> bytes:
 
 class LeanSphincsProof(ProofVariant):
     """
-    Proofs of `DIGEST` signed by `LEANSPHINCS_KEY`, and the vectors of
-    `LEANSPHINCS_VECTORS`. The claim's key is the public key itself, so
-    a case replacing the public key names the replacement, and the
+    Proofs of `WIDE_DIGEST` signed by `LEANSPHINCS_KEY`, and the vectors
+    of `LEANSPHINCS_VECTORS`. The claim's key is the public key itself,
+    so a case replacing the public key names the replacement, and the
     signature's own checks are reached.
     """
 
@@ -617,10 +622,10 @@ class LeanSphincsProof(ProofVariant):
     # The vectors, by their names in `LEANSPHINCS_VECTORS`.
     SECOND_COUNTER = "second_counter"
     COUNTER = "counter"
-    TOP_LEAF_3FFFF = "top_leaf_3ffff"
+    TOP_LEAF_FFFFF = "top_leaf_fffff"
     SUM_ABOVE_LAYER0 = "sum_above_layer0"
     SUM_BELOW_LAYER2 = "sum_below_layer2"
-    ROOT_BIT143 = "root_bit143"
+    ROOT_BIT159 = "root_bit159"
 
     # A bit flipped at the start of each part of the signature, by the
     # part's name in `LEANSPHINCS_SIGNATURE_PARTS`.
@@ -656,12 +661,15 @@ class LeanSphincsProof(ProofVariant):
     PUBLIC_KEY_END_AS_KEY = "public_key_end_as_key"
     HASHED_PUBLIC_KEY_AS_KEY = "hashed_public_key_as_key"
     PADDED_PUBLIC_KEY_AS_KEY = "padded_public_key_as_key"
-    ZEROS_BEFORE_MSG = "zeros_before_msg"
-    NONZERO_PADDING = "nonzero_padding"
     OTHER_MSG = "other_msg"
-    # The verifier takes a 32-byte `msg` only, even the one it signs.
-    SIGNED_MSG = "signed_msg"
-    WIDE_MSG = "wide_msg"
+    # The verifier takes a 40-byte `msg` only, signed as it is: not one
+    # signed padded to 40 bytes, nor one longer than the signed bytes.
+    PADDED_SHORT_MSG = "padded_short_msg"
+    MSG_41_BYTES = "msg_41_bytes"
+    # The same 80 bytes of key and `msg`, split otherwise by the length
+    # bytes.
+    KEY_32_MSG_48 = "key_32_msg_48"
+    KEY_48_MSG_32 = "key_48_msg_32"
 
     @classmethod
     def verifier_name(cls) -> str:
@@ -680,13 +688,11 @@ class LeanSphincsProof(ProofVariant):
         signature = bytes(LEANSPHINCS_SIGNATURE)
         public_key = bytes(LEANSPHINCS_PUBLIC_KEY)
         key = public_key
-        msg = bytes(DIGEST)
+        msg = bytes(WIDE_DIGEST)
         proof_prefix = proof_suffix = b""
         if self in LEANSPHINCS_VECTOR_PROOFS:
             vector = LEANSPHINCS_VECTOR_PROOFS[self]
-            # The verifier checks `msg` followed by four zero bytes.
-            assert vector.message[32:] == bytes(4)
-            msg = bytes(vector.message[:32])
+            msg = bytes(vector.message)
             key = bytes(vector.public_key)
             signature = bytes(vector.signature)
         elif self in LEANSPHINCS_FLIPPED_PART_PROOFS:
@@ -732,20 +738,19 @@ class LeanSphincsProof(ProofVariant):
                     key = bytes(keccak256(public_key))
                 case LeanSphincsProof.PADDED_PUBLIC_KEY_AS_KEY:
                     key = b"\x00" + public_key
-                case LeanSphincsProof.ZEROS_BEFORE_MSG:
-                    signature = bytes(
-                        LEANSPHINCS_KEY.signature(bytes(4) + msg)
-                    )
-                case LeanSphincsProof.NONZERO_PADDING:
-                    signature = bytes(
-                        LEANSPHINCS_KEY.signature(msg + b"\x00\x00\x00\x01")
-                    )
                 case LeanSphincsProof.OTHER_MSG:
-                    msg = bytes(Hash(2))
-                case LeanSphincsProof.SIGNED_MSG:
-                    msg = msg + bytes(4)
-                case LeanSphincsProof.WIDE_MSG:
-                    msg = msg + bytes(range(1, 9))
+                    msg = bytes(Hash(2)) + msg[32:]
+                case LeanSphincsProof.PADDED_SHORT_MSG:
+                    msg = msg[:32]
+                    signature = bytes(
+                        LEANSPHINCS_KEY.sign_message(msg + bytes(8))
+                    )
+                case LeanSphincsProof.MSG_41_BYTES:
+                    msg = msg + b"\x00"
+                case LeanSphincsProof.KEY_32_MSG_48:
+                    key, msg = (key + msg)[:32], (key + msg)[32:]
+                case LeanSphincsProof.KEY_48_MSG_32:
+                    key, msg = (key + msg)[:48], (key + msg)[48:]
                 case _:
                     raise ValueError(self)
         return leansphincs_proof(

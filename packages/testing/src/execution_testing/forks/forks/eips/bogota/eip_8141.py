@@ -105,7 +105,7 @@ class EIP8141(BaseFork):
             TX_FRAME_INTRINSIC=12_000,
             TX_PER_FRAME=475,
             PROTOCOL_VERIFIER_SECP256K1=3_000,
-            PROTOCOL_VERIFIER_LEANSPHINCS=21_200,
+            PROTOCOL_VERIFIER_LEANSPHINCS=23_500,
         )
 
     @classmethod

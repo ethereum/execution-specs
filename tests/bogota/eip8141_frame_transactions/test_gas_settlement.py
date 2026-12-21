@@ -42,7 +42,7 @@ from .helpers import (
     floor_boundary_tx,
     floor_padding_code,
 )
-from .proof_helpers import DIGEST, protocol_verifier_proof
+from .proof_helpers import DIGEST, protocol_verifier_proof, signed_digest
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -597,7 +597,11 @@ def test_calldata_floor_prices_proof_frames(
         if protocol_verifier != sender.proof_verifier:
             # The default code needs the sender's own proof besides.
             proofs.append(
-                protocol_verifier_proof(protocol_verifier, sender, msg=DIGEST)
+                protocol_verifier_proof(
+                    protocol_verifier,
+                    sender,
+                    msg=signed_digest(protocol_verifier),
+                )
             )
         return proofs + [
             # The default code approves without drawing execution gas.

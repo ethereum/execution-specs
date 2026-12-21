@@ -37,6 +37,7 @@ from tests.benchmark.helper.transactions import (
 from tests.bogota.eip8141_frame_transactions.helpers import APPROVE_ALL
 from tests.bogota.eip8141_frame_transactions.proof_helpers import (
     DIGEST,
+    signed_digest,
     write_claim,
 )
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
@@ -79,7 +80,7 @@ def test_signature_batch_size(
             signer = LeanSphincsKey(Hash(index + 1))
         else:
             raise ValueError(f"no signer for {protocol_verifier}")
-        return Frame.proof(signer, msg=DIGEST)
+        return Frame.proof(signer, msg=signed_digest(protocol_verifier))
 
     proofs = [proof(index) for index in range(batch_size)]
 

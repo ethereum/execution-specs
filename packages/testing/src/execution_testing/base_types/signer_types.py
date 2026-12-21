@@ -2,7 +2,7 @@
 
 from typing import Optional, Protocol, SupportsBytes, runtime_checkable
 
-from .base_types import Address, Bytes, Hash
+from .base_types import Address, Bytes
 from .conversions import BytesConvertible
 
 SECP256K1_VERIFIER = Address(0x81A1, label="SECP256K1_VERIFIER")
@@ -80,6 +80,17 @@ class Signer(SupportsBytes, Protocol):
         """Return the length of the bytes returned by `sign_message`."""
         ...
 
-    def sign_message(self, message: Hash) -> Bytes:
-        """Sign `message` and return the raw signature bytes."""
+    @property
+    def message_length(self) -> int:
+        """
+        Return the length of the messages this signer signs, the `msg` of
+        its claims.
+        """
+        ...
+
+    def sign_message(self, message: bytes) -> Bytes:
+        """
+        Sign `message`, of `message_length` bytes, and return the raw
+        signature bytes.
+        """
         ...

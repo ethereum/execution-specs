@@ -1,5 +1,5 @@
 """
-Generate `leansphincs_vectors.json`: leanSPHINCS signatures that the
+Extract `leansphincs_vectors.json`: leanSPHINCS signatures that the
 signer of the test framework cannot make, for the proof frame tests.
 
 The framework signs through `py-lean-pq`, which signs correctly and only
@@ -7,15 +7,13 @@ as a key of the standard profile. ethereum/lean-sphincs, the repository
 the EIP pins, tests its EVM verifier on more than that: signatures the
 verifier must accept though no standard signer makes them, and
 signatures that one check of the verifier rejects and nothing else does.
-Its vectors sign 36-byte messages that end in other bytes than zero,
-though, and the protocol verifier only checks `msg` followed by four
-zero bytes.
+Its vectors sign 40-byte messages as they are, as the protocol verifier
+does.
 
-This script makes the same vectors over messages the protocol verifier
-can be given. It loads the repository's own recipe, `evm/gen.py`, from a
-checkout at the pinned commit, replaces the last four bytes of each
-message by zeros and changes nothing else, then keeps some of the
-vectors.
+This script reads those vectors from `evm/test/LeanSphincs.t.sol`, which
+the repository's `evm/gen.py` writes, in a checkout at the pinned
+commit, keeps some of them, and checks each against `py-lean-pq` and the
+repository's reference verifier, `evm/sphincs.py`.
 
 Usage, from this directory:
 
@@ -25,21 +23,21 @@ Usage, from this directory:
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
 import py_lean_pq
 
-REFERENCE_COMMIT = "e03316dff00781c6e11a9ddaba15d3f6b63a87d5"
+REFERENCE_COMMIT = "27c690a43fef4df2077002ab50bbbd0fd5c79f49"
 """Commit of ethereum/lean-sphincs that the EIP pins."""
 
 REFERENCE_BLOBS = {
-    "evm/gen.py": "9a41eb27437167ab917d11c092065f88cc90c879",
-    "evm/sphincs.py": "4e2e77201044a7f9855b5dba46e46c14aaf947c4",
-    "scripts/scheme.py": "52afe01a26b354f2aa9b7eaa4dcd8f2e19e6f365",
+    "evm/test/LeanSphincs.t.sol": "a017bcc134e6d1da5abb4917f2d6920d50a56b6c",
+    "evm/sphincs.py": "7c8a3ad1c916365a0f3546648fe0072fc7bb1749",
 }
-"""Git blobs, at `REFERENCE_COMMIT`, of the files the recipe runs."""
+"""Git blobs, at `REFERENCE_COMMIT`, of the files this script reads."""
 
 KEPT = {
     "second_counter": (
@@ -51,7 +49,7 @@ KEPT = {
         "The bottom one-time signature uses a counter whose four bytes "
         "are distinct and not zero."
     ),
-    "top_leaf_3ffff": (
+    "top_leaf_fffff": (
         "A signature at the last leaf of the top tree, which a key of "
         "the standard profile does not keep."
     ),
@@ -63,8 +61,8 @@ KEPT = {
         "The top one-time signature is made at a digit sum one below "
         "the scheme's: only the sum check rejects it."
     ),
-    "root_bit143": (
-        "The public key's root differs in its last bit from the root "
+    "root_bit159": (
+        "The public key's root differs in its first bit from the root "
         "the signature opens: only the comparison of the roots rejects "
         "it."
     ),
@@ -85,48 +83,67 @@ OUTPUT = Path(__file__).parent.parent / "leansphincs_vectors.json"
 Vector = Tuple[bytes, bytes, bytes]
 """A public key, a message and a signature."""
 
+TEST = re.compile(
+    r"function test_python_(\w+)\(\)[^{]*\{\s*(check|refused)\("
+    r"[^;]*?(0x[0-9a-f]{64}),\s*(0x[0-9a-f]{64}),\s*"
+    r"(0x[0-9a-f]{64}),\s*(0x[0-9a-f]{64}),\s*hex\"([0-9a-f]+)\"",
+    re.S,
+)
+"""
+A test of `LeanSphincs.t.sol`: its name, whether it checks a valid
+signature or one the verifier refuses, the words `P`, `root`, `m0` and
+`m1` it calls the verifier with, and the signature.
+"""
 
-def load_recipe(checkout: Path) -> Any:
-    """
-    Return `evm/gen.py` of `checkout` as a module, signing messages that
-    end in four zero bytes.
-    """
-    for name, expected in REFERENCE_BLOBS.items():
-        source = (checkout / name).read_bytes()
-        blob = hashlib.sha1(
-            b"blob %d\x00" % len(source) + source, usedforsecurity=False
-        ).hexdigest()
-        if blob != expected:
-            raise SystemExit(
-                f"{checkout / name} is not the file of {REFERENCE_COMMIT}: "
-                f"blob {blob}, expected {expected}"
-            )
-    path = checkout / "evm/gen.py"
-    spec = importlib.util.spec_from_file_location("recipe", path)
+
+def read_checked(checkout: Path, name: str) -> bytes:
+    """Return the file `name` of `checkout`, if it is the pinned one."""
+    source = (checkout / name).read_bytes()
+    blob = hashlib.sha1(
+        b"blob %d\x00" % len(source) + source, usedforsecurity=False
+    ).hexdigest()
+    if blob != REFERENCE_BLOBS[name]:
+        raise SystemExit(
+            f"{checkout / name} is not the file of {REFERENCE_COMMIT}: "
+            f"blob {blob}, expected {REFERENCE_BLOBS[name]}"
+        )
+    return source
+
+
+def load_reference(checkout: Path) -> Any:
+    """Return `evm/sphincs.py` of `checkout` as a module."""
+    read_checked(checkout, "evm/sphincs.py")
+    path = checkout / "evm/sphincs.py"
+    spec = importlib.util.spec_from_file_location("reference", path)
     assert spec is not None and spec.loader is not None
-    recipe: Any = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(recipe)
-
-    message = recipe.message
-    recipe.message = lambda tag, j: message(tag, j)[:32] + bytes(4)
-    # The recipe ends by writing its vectors into Solidity sources.
-    recipe.verifier_source = lambda: None
-    recipe.test_source = lambda accepted, rejected: (accepted, rejected)
-    return recipe
+    reference: Any = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reference)
+    return reference
 
 
-def named(vectors: Any) -> Dict[str, Vector]:
+def read_vectors(
+    checkout: Path, hash_length: int
+) -> Tuple[Dict[str, Vector], Dict[str, Vector]]:
     """
-    Return the recipe's `vectors` by name, the `counter` vector under
-    that name alone.
+    Return the valid and the refused vectors of `LeanSphincs.t.sol`, by
+    name, the `counter` vector under that name alone.
+
+    The test splits the public key `P || root` and the 40-byte message
+    into words: `P` and `root` fill the top of a word each, `m0` is the
+    message's first 32 bytes and `m1` the top of the word after it.
     """
-    by_name = {}
-    for name, public_key, message, signature in vectors:
-        name = name.removeprefix("python_")
+    source = read_checked(checkout, "evm/test/LeanSphincs.t.sol").decode()
+    valid: Dict[str, Vector] = {}
+    refused: Dict[str, Vector] = {}
+    for name, kind, p, root, m0, m1, signature in TEST.findall(source):
         if name.startswith("counter_"):
             name = "counter"
-        by_name[name] = (public_key, message, signature)
-    return by_name
+        words = [bytes.fromhex(word[2:]) for word in (p, root, m0, m1)]
+        public_key = words[0][:hash_length] + words[1][:hash_length]
+        message = words[2] + words[3][: 2 * hash_length - 32]
+        vector = (public_key, message, bytes.fromhex(signature))
+        (valid if kind == "check" else refused)[name] = vector
+    return valid, refused
 
 
 def binding_verifies(vector: Vector) -> bool:
@@ -185,37 +202,39 @@ def main() -> None:
     """Write the vectors."""
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
-    recipe = load_recipe(Path(sys.argv[1]))
-    reference = recipe.sphincs
-    _, (accepted, rejected) = recipe.sources()
-    valid, invalid = named(accepted), named(rejected)
+    checkout = Path(sys.argv[1])
+    reference = load_reference(checkout)
+    valid, refused = read_vectors(checkout, reference.N)
+    assert set(KEPT) <= set(valid) | set(refused)
 
-    for name, vector in (valid | invalid).items():
-        assert vector[1][32:] == bytes(4), name
+    for name in KEPT:
+        vector = (valid | refused)[name]
+        assert len(vector[1]) == reference.MSG_LEN, name
         assert binding_verifies(vector) == (name in valid), name
+        assert reference.verify(*vector) == (name in valid), name
 
     control_key, control_message, _ = valid[CONTROL]
     for name in ("second_counter", "counter", "sum_above_layer0"):
-        assert (valid | invalid)[name][:2] == (control_key, control_message)
+        assert (valid | refused)[name][:2] == (control_key, control_message)
 
-    # Each rejected vector kept passes every check but the one it is for.
+    # Each refused vector kept passes every check but the one it is for.
     for name in ("sum_above_layer0", "sum_below_layer2"):
-        assert verifies_without_sum_check(reference, invalid[name])
+        assert verifies_without_sum_check(reference, refused[name])
     signer_root = control_key[reference.N :]
-    assert verifies_under_root(reference, signer_root, invalid["root_bit143"])
+    assert verifies_under_root(reference, signer_root, refused["root_bit159"])
 
-    public_key, message, signature = valid["top_leaf_3ffff"]
+    public_key, message, signature = valid["top_leaf_fffff"]
     index, _ = reference.digest(
         signature[: reference.N],
         public_key[: reference.N],
         public_key[reference.N :],
         message,
     )
-    assert reference.position(index, 2) == (0, 0x3FFFF)
+    assert reference.position(index, 2) == (0, 0xFFFFF)
 
     vectors = []
     for name, description in KEPT.items():
-        public_key, message, signature = (valid | invalid)[name]
+        public_key, message, signature = (valid | refused)[name]
         vectors.append(
             {
                 "name": name,

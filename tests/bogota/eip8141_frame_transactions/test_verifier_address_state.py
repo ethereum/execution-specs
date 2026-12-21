@@ -34,7 +34,12 @@ from execution_testing import (
 )
 
 from .helpers import APPROVE_ALL, BASE_FEE, PRIORITY_FEE
-from .proof_helpers import DIGEST, P256_SIGNER, protocol_verifier_proof
+from .proof_helpers import (
+    DIGEST,
+    P256_SIGNER,
+    protocol_verifier_proof,
+    signed_digest,
+)
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -54,7 +59,10 @@ def digest_proof(
     `protocol_verifier` accepts.
     """
     return protocol_verifier_proof(
-        protocol_verifier, pre.fund_eoa(amount=0), msg=DIGEST, **overrides
+        protocol_verifier,
+        pre.fund_eoa(amount=0),
+        msg=signed_digest(protocol_verifier),
+        **overrides,
     )
 
 

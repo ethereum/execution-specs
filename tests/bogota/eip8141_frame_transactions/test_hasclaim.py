@@ -38,6 +38,7 @@ from .proof_helpers import (
     DIGEST,
     LEANSPHINCS_KEY,
     LEANSPHINCS_PUBLIC_KEY,
+    WIDE_DIGEST,
     has_claim,
 )
 from .spec import Spec, ref_spec_8141
@@ -188,9 +189,11 @@ def test_hasclaim_leansphincs_key(
     pre: Alloc,
 ) -> None:
     """
-    Test for a leanSPHINCS claim under the keys it could be taken for:
-    the claim is under the whole 36-byte public key, and under neither the
-    public key's first 32 bytes, nor its last 32 bytes, nor its hash.
+    Test for a leanSPHINCS claim under the keys and messages it could be
+    taken for: the claim is under the whole 40-byte public key, over the
+    whole 40-byte message, and under neither the public key's first 32
+    bytes, nor its last 32 bytes, nor its hash, nor over the message's
+    first 32 bytes.
     """
     sender = pre.fund_eoa()
     public_key = bytes(LEANSPHINCS_PUBLIC_KEY)
@@ -199,20 +202,26 @@ def test_hasclaim_leansphincs_key(
     code = (
         Op.SSTORE(
             storage.store_next(1, "public_key"),
+            has_claim(Spec.LEANSPHINCS_VERIFIER, public_key, WIDE_DIGEST),
+        )
+        + Op.SSTORE(
+            storage.store_next(0, "msg_start"),
             has_claim(Spec.LEANSPHINCS_VERIFIER, public_key, DIGEST),
         )
         + Op.SSTORE(
             storage.store_next(0, "public_key_start"),
-            has_claim(Spec.LEANSPHINCS_VERIFIER, public_key[:32], DIGEST),
+            has_claim(Spec.LEANSPHINCS_VERIFIER, public_key[:32], WIDE_DIGEST),
         )
         + Op.SSTORE(
             storage.store_next(0, "public_key_end"),
-            has_claim(Spec.LEANSPHINCS_VERIFIER, public_key[-32:], DIGEST),
+            has_claim(
+                Spec.LEANSPHINCS_VERIFIER, public_key[-32:], WIDE_DIGEST
+            ),
         )
         + Op.SSTORE(
             storage.store_next(0, "public_key_hash"),
             has_claim(
-                Spec.LEANSPHINCS_VERIFIER, keccak256(public_key), DIGEST
+                Spec.LEANSPHINCS_VERIFIER, keccak256(public_key), WIDE_DIGEST
             ),
         )
         + Op.STOP
@@ -222,7 +231,7 @@ def test_hasclaim_leansphincs_key(
         sender=sender,
         frames=[
             Frame.proof(sender),
-            Frame.proof(LEANSPHINCS_KEY, msg=DIGEST),
+            Frame.proof(LEANSPHINCS_KEY, msg=WIDE_DIGEST),
             Frame.verify(),
             Frame.sender(target=recorder),
         ],
@@ -232,9 +241,6 @@ def test_hasclaim_leansphincs_key(
 
 LONG_KEY = bytes(range(1, 34))
 """A key one byte longer than a word."""
-
-WIDE_DIGEST = bytes(DIGEST) + bytes(range(1, 9))
-"""A `msg` of 40 bytes that is not zero, which stands for itself."""
 
 MAX_KEY = b"\x0c" * Spec.MAX_CLAIM_FIELD_LENGTH
 MAX_MSG = b"\x0d" * Spec.MAX_CLAIM_FIELD_LENGTH

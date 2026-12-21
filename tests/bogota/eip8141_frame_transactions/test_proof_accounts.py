@@ -146,16 +146,31 @@ class Owner:
         """The claim key: the signer's bytes, left-padded to a word."""
         return bytes(self.signer).rjust(32, b"\x00")
 
+    @property
+    def message_length(self) -> int:
+        """The length of the messages the owner's key signs."""
+        return self.signer.message_length
+
+    def message(self, digest: Optional[Hash]) -> Optional[bytes]:
+        """
+        Return `digest` as a message of the owner's length, followed by
+        zero bytes, or `None` for the signature hash.
+        """
+        if digest is None:
+            return None
+        return bytes(digest).ljust(self.message_length, b"\x00")
+
     def proof(self, msg: Optional[Hash] = None) -> Frame:
         """
-        Return the proof frame of the owner's signature of `msg`, the
-        canonical signature hash when unset.
+        Return the proof frame of the owner's signature of `msg`, as a
+        message of the owner's length, the signature hash of that length
+        when unset.
         """
         if self.verifier == self.signer.proof_verifier:
-            return Frame.proof(self.signer, msg=msg)
+            return Frame.proof(self.signer, msg=self.message(msg))
         return Frame.proof(
             self.signer,
-            msg=msg,
+            msg=self.message(msg),
             target=self.verifier,
             gas_limit=CONTRACT_VERIFIER_GAS,
         )
@@ -191,10 +206,13 @@ def make_owner(scheme: str, pre: Alloc, seed: int) -> Owner:
 def claim_holds(owner: Owner, msg: Bytecode | None = None) -> Bytecode:
     """
     Return code leaving whether the transaction proves that `owner`'s key
-    authorizes `msg`, the canonical signature hash when unset, under the
-    owner's verifier.
+    authorizes `msg`, a word followed by zero bytes up to the owner's
+    message length, or the signature hash of that length when unset,
+    under the owner's verifier.
     """
-    return has_claim(owner.verifier, owner.key, msg)
+    return has_claim(
+        owner.verifier, owner.key, msg, msg_length=owner.message_length
+    )
 
 
 def account_code(
@@ -254,7 +272,8 @@ def forged_claim(owner: Owner, pre: Alloc, msg: Optional[Hash]) -> Frame:
     """
     return Frame.proof(
         key=bytes(owner.signer),
-        msg=msg,
+        msg=owner.message(msg),
+        msg_length=owner.message_length,
         proof=b"",
         target=pre.deploy_contract(Op.STOP),
         gas_limit=CONTRACT_VERIFIER_GAS,

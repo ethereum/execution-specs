@@ -298,7 +298,7 @@ are gas-sensitive should set `gas_limit` explicitly.
 
 PROTOCOL_VERIFIER_GAS = {
     SECP256K1_VERIFIER: 3_000,
-    LEANSPHINCS_VERIFIER: 21_200,
+    LEANSPHINCS_VERIFIER: 23_500,
 }
 """The fixed cost of each protocol verifier."""
 
@@ -500,7 +500,7 @@ class Frame(FrameGeneric[HexNumber]):
         *,
         key: Optional[BytesConvertible] = None,
         msg: Optional[BytesConvertible] = None,
-        msg_length: int = 32,
+        msg_length: Optional[int] = None,
         proof: Optional[BytesConvertible] = None,
         **overrides: Any,
     ) -> Self:
@@ -516,11 +516,11 @@ class Frame(FrameGeneric[HexNumber]):
         verifier, the `key` to the signer's identifying bytes, and the
         proof to the signer's signature of `msg`; a signer that no
         protocol verifier checks needs its verifier given as `target`.
-        A `msg` left unset is `msg_length` zero bytes. At 32 or 40 bytes
+        A `msg` left unset is `msg_length` zero bytes, by default the
+        signer's message length, or 32 without a signer. At 32 or 40 bytes
         it stands for the signature hash of that length. The signer signs
-        the 32-byte hash when the transaction is signed; until then the
-        proof is a placeholder of the signature's length, which prices
-        the same.
+        that hash when the transaction is signed; until then the proof is
+        a placeholder of the signature's length, which prices the same.
         An explicit `msg`, which must not be zero, is signed right away.
         The execution budget defaults to exactly what a protocol verifier
         needs.
@@ -536,6 +536,10 @@ class Frame(FrameGeneric[HexNumber]):
                 overrides["target"] = signer.proof_verifier
             if key is None:
                 key = bytes(signer)
+            if msg_length is None:
+                msg_length = signer.message_length
+        if msg_length is None:
+            msg_length = 32
         assert key is not None, "a proof frame needs a key or a signer"
         claim_key = Bytes(key)
         if len(claim_key) < 32:
@@ -548,9 +552,9 @@ class Frame(FrameGeneric[HexNumber]):
                 "a proof frame needs a proof or a signer"
             )
             if msg is None:
-                assert msg_length == 32, (
-                    "a signer signs only the 32-byte signature hash: pass "
-                    "the proof of a 40-byte hash explicitly"
+                assert msg_length == signer.message_length, (
+                    "a signer signs only the signature hash of its own "
+                    "message length: pass the proof explicitly"
                 )
                 proof = bytes(signer.signature_length)
                 sign_later = True
@@ -559,7 +563,7 @@ class Frame(FrameGeneric[HexNumber]):
                     "a zero msg stands for a signature hash: leave msg "
                     "unset, or pass the proof explicitly"
                 )
-                proof = signer.sign_message(Hash(claim_msg))
+                proof = signer.sign_message(claim_msg)
 
         overrides["flags"] = FrameFlag(int(overrides.get("flags", 0)))
         overrides.setdefault("state_gas_limit", 0)
@@ -1485,8 +1489,8 @@ class Transaction(
 
     def _sign_proof_frames(self) -> None:
         """
-        Fill in the proofs of the proof frames whose signer signs the
-        canonical signature hash.
+        Fill in the proofs of the proof frames whose signer signs a
+        signature hash, of the signer's message length.
 
         The hash commits only to the length of each proof, so the
         placeholders the proofs replace give the same hash.
@@ -1502,12 +1506,13 @@ class Transaction(
         unsigned = [f for f in self.frames if f.signed_by is not None]
         if not unsigned:
             return
-        sig_hash = self.signature_hash
+        wide_sig_hash = self.signature_hash_40
         for frame in unsigned:
             signer = frame.signed_by
             assert signer is not None
             frame.data = Bytes(
-                frame.proof_claim + signer.sign_message(sig_hash)
+                frame.proof_claim
+                + signer.sign_message(wide_sig_hash[: signer.message_length])
             )
             # `signed_by` marks a frame still to be signed, so a later
             # `sign()` leaves this one alone.

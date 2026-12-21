@@ -833,7 +833,7 @@ def test_withdrawing_to_protocol_verifiers(
         LeanSphincsKey(b"\x01" * 32),
     ]
     proofs = [
-        Frame.proof(signer, msg=Hash(1))
+        Frame.proof(signer, msg=b"\x01".rjust(signer.message_length, b"\x00"))
         for signer in signers
         if signer.proof_verifier == protocol_verifier
     ]
