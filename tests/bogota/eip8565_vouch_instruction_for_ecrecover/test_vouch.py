@@ -720,6 +720,10 @@ def test_vouch_with_selfdestruct(
     before or after it vouches, is still returned: the account existed
     before the transaction, so it keeps its code, and its vouch storage is
     neither cleared nor closed to later writes.
+
+    The outcome is the same with and without EIP-4758, which only stops
+    the deletion of an account created in the same transaction: no key
+    recovers to such an account, so it cannot be a signer.
     """
     # Without call data the signer self-destructs, with it it vouches.
     signer_code = Conditional(
