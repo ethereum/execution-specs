@@ -76,7 +76,8 @@ def benchmark_loop_frames(
         P           VERIFY   the sender approving execution and payment,
                              carrying `verify_data`
         P+1 .. 62   SENDER   only with `fill_sender_frames`: frames
-                             entering the warm, codeless coinbase
+                             entering the warm, codeless coinbase, so
+                             `FRAMEPARAM` has completed frames to read
         last        DEFAULT  the loop: running `code_generator`'s setup
                              once, then its attack block until its gas
                              runs out
@@ -310,6 +311,12 @@ def test_framedataload(
     benchmark_loop_frames(
         opcode=Op.FRAMEDATALOAD,
         code_generator=JumpLoopGenerator(
+            # Jump to a non-JUMPDEST, halting before the loop, unless the
+            # load returns the frame's first word.
+            setup=Op.JUMPI(
+                0,
+                Op.XOR(Op.FRAMEDATALOAD(0, 0), Hash(data, right_padding=True)),
+            ),
             attack_block=Op.POP(Op.FRAMEDATALOAD(0, 0)),
         ),
         verify_data=data,
@@ -331,6 +338,15 @@ def test_framedatacopy(
     benchmark_loop_frames(
         opcode=Op.FRAMEDATACOPY,
         code_generator=JumpLoopGenerator(
+            # Jump to a non-JUMPDEST, halting before the loop, unless the
+            # copy starts with the frame's first word.
+            setup=Op.FRAMEDATACOPY(
+                0, 0, frame_data_size, 0, data_size=frame_data_size
+            )
+            + Op.JUMPI(
+                0,
+                Op.XOR(Op.MLOAD(0), Hash(data[:32], right_padding=True)),
+            ),
             attack_block=Op.FRAMEDATACOPY(
                 0, 0, frame_data_size, 0, data_size=frame_data_size
             ),
@@ -389,6 +405,14 @@ def test_hasclaim(
             for message in messages
         ],
         code_generator=JumpLoopGenerator(
+            # Jump to a non-JUMPDEST, halting before the loop, unless the
+            # claim tests as the case names.
+            setup=Op.JUMPI(
+                0,
+                Op.HASCLAIM(verifier, key, tested)
+                if claim == "missing"
+                else Op.ISZERO(Op.HASCLAIM(verifier, key, tested)),
+            ),
             attack_block=Op.POP(Op.HASCLAIM(verifier, key, tested)),
         ),
     )

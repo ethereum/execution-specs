@@ -225,12 +225,22 @@ def test_value_transfer_frames(
 
 @pytest.mark.repricing
 @pytest.mark.parametrize(
-    "split,sender_exists",
+    "sender_scope,sender_exists",
     [
-        pytest.param(False, True, id="execution_and_payment-sender_existing"),
-        pytest.param(True, True, id="execution_then_payment-sender_existing"),
         pytest.param(
-            True, False, id="execution_then_payment-sender_nonexistent"
+            Spec.APPROVE_EXECUTION_AND_PAYMENT,
+            True,
+            id="execution_and_payment-sender_existing",
+        ),
+        pytest.param(
+            Spec.APPROVE_EXECUTION,
+            True,
+            id="execution_then_payment-sender_existing",
+        ),
+        pytest.param(
+            Spec.APPROVE_EXECUTION,
+            False,
+            id="execution_then_payment-sender_nonexistent",
         ),
     ],
 )
@@ -238,7 +248,7 @@ def test_approve(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     fork: Fork,
-    split: bool,
+    sender_scope: int,
     sender_exists: bool,
 ) -> None:
     """
@@ -249,22 +259,31 @@ def test_approve(
     Approving payment for an absent sender creates its account. An absent
     sender holds nothing, so only a payer can approve its payment.
     """
-    # No opcode makes this charge: approving payment creates the sender,
-    # priced as `NEW_ACCOUNT`.
-    sender_creation = 0 if sender_exists else fork.gas_costs().NEW_ACCOUNT
+    if sender_exists:
+        sender_code = Op.APPROVE(0, 0, sender_scope)
+        sender_creation = 0
+        nonce = 1
+    else:
+        # An absent sender has no code, so its default code approves once
+        # its signature is proven.
+        sender_code = Bytecode()
+        # `APPROVE` makes this charge when approving payment creates the
+        # sender, priced as `NEW_ACCOUNT`.
+        sender_creation = fork.gas_costs().NEW_ACCOUNT
+        nonce = 0
+    approvals = [
+        Frame.verify(
+            flags=sender_scope,
+            code=sender_code,
+            gas_limit_delta=0,
+            state_gas_limit_delta=0,
+        )
+    ]
     payer: Address | None = None
-    # The default code approves each frame's scope once the sender's
-    # signature is proven.
-    if split:
+    if sender_scope == Spec.APPROVE_EXECUTION:
         approve_payment = Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT)
         payer = pre.deploy_contract(code=approve_payment, balance=10**24)
-        approvals = [
-            Frame.verify(
-                flags=Spec.APPROVE_EXECUTION,
-                code=Bytecode(),
-                gas_limit_delta=0,
-                state_gas_limit_delta=0,
-            ),
+        approvals.append(
             Frame.verify(
                 flags=Spec.APPROVE_PAYMENT,
                 target=payer,
@@ -272,26 +291,22 @@ def test_approve(
                 gas_limit_delta=0,
                 state_gas_limit=sender_creation,
                 state_gas_used=sender_creation,
-            ),
-        ]
-    else:
-        approvals = [
-            Frame.verify(
-                flags=Spec.APPROVE_EXECUTION_AND_PAYMENT,
-                code=Bytecode(),
-                gas_limit_delta=0,
-                state_gas_limit_delta=0,
             )
-        ]
+        )
 
-    # Each transaction has a sender of its own: one approval creates an
-    # absent sender, which exists for the next transaction. `Transaction`
-    # adds the proof frame of the sender's signature.
+    # Approving payment creates an absent sender, so each transaction
+    # needs a sender of its own.
     benchmark_test(
         pre=pre,
         payer=payer,
+        target_opcode=Op.APPROVE,
         tx=lambda: Transaction(
-            sender=pre.fund_eoa(amount=None if sender_exists else 0),
+            sender=(
+                pre.deploy_contract(code=sender_code, balance=10**24)
+                if sender_exists
+                else pre.fund_eoa(amount=0)
+            ),
+            nonce=nonce,
             frames=approvals,
         ),
     )
