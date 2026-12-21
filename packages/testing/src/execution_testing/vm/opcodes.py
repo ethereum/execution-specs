@@ -6084,12 +6084,11 @@ class Opcodes(Opcode, Enum):
     ----
     Push transaction-scoped information of the executing EIP-8141 frame
     transaction (type, nonce, sender, max priority fee per gas, max fee,
-    blob count, signature hash, frame count, current frame index, state
-    gas left).
+    blob count, frame count, current frame index, state gas left).
 
     Inputs
     ----
-    - param: parameter selector (0x00-0x04, 0x07-0x0B)
+    - param: parameter selector (0x00-0x04, 0x07, 0x09-0x0B)
 
     Outputs
     ----
@@ -6205,25 +6204,27 @@ class Opcodes(Opcode, Enum):
         0xB4,
         popped_stack_items=3,
         pushed_stack_items=1,
-        kwargs=["verifier", "key", "msg"],
+        kwargs=["verifier", "offset", "length"],
+        metadata={"data_size": 0, "new_memory_size": 0, "old_memory_size": 0},
     )
     """
-    HASCLAIM(verifier, key, msg)
+    HASCLAIM(verifier, offset, length)
     ----
 
     Description
     ----
     Test whether a proof frame of the executing EIP-8141 frame
-    transaction proves the claim `(verifier, key, msg)`. The operands are
-    compared as whole 32-byte words, and `msg` against the resolved
-    message of each claim: the canonical signature hash where the frame
-    encodes a zero `msg`.
+    transaction proves, under `verifier`, the claim held in memory at
+    `[offset, offset + length)`. The slice is compared byte for byte with
+    each resolved claim `k || m || key || msg`, where a zero `msg` of 32
+    or 40 bytes in the frame stands for the signature hash of that
+    length. `verifier` is compared as a whole 32-byte word.
 
     Inputs
     ----
     - verifier: the claim's verifier, an address left-padded to 32 bytes
-    - key: the claim's key
-    - msg: the claim's resolved message
+    - offset: byte offset in memory of the claim
+    - length: byte length of the claim, both length bytes included
 
     Outputs
     ----
@@ -6233,7 +6234,10 @@ class Opcodes(Opcode, Enum):
     ----
     Bogota
 
-    Gas: 3
+    Gas
+    ----
+    - 3 if `length` is outside 66 to 130, reading no memory
+    - otherwise 3 + 3 * minimum_word_size + memory_expansion_cost
     """
 
 

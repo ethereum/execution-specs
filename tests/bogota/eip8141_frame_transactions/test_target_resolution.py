@@ -44,7 +44,7 @@ from .helpers import (
     identity_gas,
     with_code_at_verifier,
 )
-from .proof_helpers import DIGEST, protocol_verifier_proof
+from .proof_helpers import DIGEST, protocol_verifier_proof, signed_digest
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -648,7 +648,7 @@ def test_protocol_verifier_target(
     placed = place_code_at(pre, protocol_verifier, verifier_code, code=Op.STOP)
     sender = pre.fund_eoa()
     accepted_input = protocol_verifier_proof(
-        protocol_verifier, sender, msg=DIGEST
+        protocol_verifier, sender, msg=signed_digest(protocol_verifier)
     ).data
 
     tx = Transaction(
@@ -706,7 +706,9 @@ def test_verify_frame_protocol_verifier_target(
                 flags=Spec.APPROVE_NONE,
                 target=protocol_verifier,
                 data=protocol_verifier_proof(
-                    protocol_verifier, sender, msg=DIGEST
+                    protocol_verifier,
+                    sender,
+                    msg=signed_digest(protocol_verifier),
                 ).data,
             ),
         ],

@@ -41,7 +41,7 @@ from execution_testing import Macros as Om
 from ...cancun.eip4844_blobs.spec import Spec as Spec4844
 from ...prague.eip7702_set_code_tx.helpers import CodeAt, place_code_at
 from .helpers import APPROVE_ALL, CALL_VALUE, with_code_at_verifier
-from .proof_helpers import DIGEST, protocol_verifier_proof
+from .proof_helpers import protocol_verifier_proof, signed_digest
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -89,7 +89,9 @@ def accepted_input(pre: Alloc, protocol_verifier: Address) -> Bytes:
     as the data of a proof frame.
     """
     return protocol_verifier_proof(
-        protocol_verifier, pre.fund_eoa(amount=0), msg=DIGEST
+        protocol_verifier,
+        pre.fund_eoa(amount=0),
+        msg=signed_digest(protocol_verifier),
     ).data
 
 

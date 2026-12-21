@@ -30,6 +30,7 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
+    Bytes,
     Fork,
     Frame,
     Hash,
@@ -560,6 +561,29 @@ FRAME_CASES = [
         ],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
         id="reserved_frame_flag_bit_3_on_atomic_batch_frame",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        # The elided flag, which only a signature hash preimage carries.
+        [Frame.verify(), Frame.default(flags=Spec.ELIDED_FLAG)],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="elided_flag_on_default_frame",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        [Frame.verify(), Frame.sender(flags=Spec.ELIDED_FLAG)],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="elided_flag_on_sender_frame",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        [
+            Frame.verify(
+                flags=Spec.APPROVE_EXECUTION_AND_PAYMENT | Spec.ELIDED_FLAG
+            )
+        ],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="elided_flag_on_verify_frame",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
@@ -1104,5 +1128,105 @@ def test_gas_limit_cap_from_calldata_floor_transaction(
         frames=calldata_floor_cap_frames(fork, cap_excess),
         error=error,
     )
+
+    transaction_test(pre=pre, tx=tx)
+
+
+def rlp_header(length: int, offset: int) -> bytes:
+    """Encode the RLP header of a payload of `length` bytes."""
+    if length < 56:
+        return bytes([offset + length])
+    size = length.to_bytes((length.bit_length() + 7) // 8, "big")
+    return bytes([offset + 55 + len(size)]) + size
+
+
+def rlp_encode(item: Any) -> bytes:
+    """Encode a nested list of byte strings and integers as RLP."""
+    if isinstance(item, list):
+        payload = b"".join(rlp_encode(element) for element in item)
+        return rlp_header(len(payload), 0xC0) + payload
+    if isinstance(item, bytes):
+        data = bytes(item)
+    else:
+        value = int(item)
+        data = value.to_bytes((value.bit_length() + 7) // 8, "big")
+    if len(data) == 1 and data[0] < 0x80:
+        return data
+    return rlp_header(len(data), 0x80) + data
+
+
+FRAME_ENCODING_CASES = [
+    pytest.param(None, None, id="reencoded"),
+    pytest.param(
+        lambda frame: frame[:5] + [[frame[5]]],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="data_as_list",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        lambda frame: frame[:3] + [frame[3][:1]] + frame[4:],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="limits_one_item",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        lambda frame: frame[:3] + [[*frame[3], 0]] + frame[4:],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="limits_three_items",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        lambda frame: frame[:3] + [frame[3][0]] + frame[4:],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="limits_as_integer",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        lambda frame: frame[:5],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="five_items",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        lambda frame: [*frame, b""],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="seven_items",
+        marks=pytest.mark.exception_test,
+    ),
+]
+"""
+Changes to the encoding of a frame, each against the frame's six items
+with `limits` a two-item list and `data` a byte string, and the valid
+transaction re-encoded unchanged.
+"""
+
+
+@pytest.mark.parametrize("change,error", FRAME_ENCODING_CASES)
+def test_frame_encoding(
+    transaction_test: TransactionTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    change: Optional[Callable[[List[Any]], List[Any]]],
+    error: Optional[TransactionException],
+) -> None:
+    """
+    Reject a transaction holding a frame encoded other than as its six
+    items, with `limits` a two-item list and `data` a byte string.
+    """
+    tx = Transaction(
+        sender=pre.fund_eoa(),
+        frames=[Frame.verify(), Frame.default(data=b"\x01\x02")],
+        error=error,
+    )
+    tx = tx.resolve_frames(fork).with_signature_and_sender()
+    fields = tx.get_rlp_fields()
+    items = tx.to_list(signing=False)
+    frames = items[fields.index("frames")]
+    if change is not None:
+        frames[-1] = change(frames[-1])
+    encoded = tx.get_rlp_prefix() + rlp_encode(items)
+    if change is None:
+        assert encoded == tx.rlp()
+    tx.rlp_override = Bytes(encoded)
 
     transaction_test(pre=pre, tx=tx)

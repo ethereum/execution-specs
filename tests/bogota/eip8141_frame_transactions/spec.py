@@ -26,7 +26,7 @@ class ReferenceSpec:
 
 
 ref_spec_8141 = ReferenceSpec(
-    "EIPS/eip-8141.md", "a4688c54ca77b8189c0876ad53740409def40a38"
+    "EIPS/eip-8141.md", "ae109e3840b60bd184e7386d4646a82d859287dc"
 )
 
 
@@ -62,19 +62,31 @@ class Spec:
     # Flag bit 3, the lowest reserved bit: no frame of any mode may set
     # it. It is no `FrameFlag` member, since it has no meaning.
     RESERVED_FLAG = 0x08
+    # Flag bit 6 marks a proof frame elided in a signature hash preimage.
+    # Valid with no mode, so no frame of a transaction may set it.
+    ELIDED_FLAG = FrameFlag.ELIDED
 
     # Protocol verifiers, at the EIP's provisional devnet addresses,
     # and their fixed costs.
     SECP256K1_VERIFIER = SECP256K1_VERIFIER
     LEANSPHINCS_VERIFIER = LEANSPHINCS_VERIFIER
     SECP256K1_VERIFIER_GAS = 3_000
-    LEANSPHINCS_VERIFIER_GAS = 21_200
+    LEANSPHINCS_VERIFIER_GAS = 23_500
     # The address of the P-256 protocol verifier the EIP removed: an
     # ordinary address again.
     REMOVED_P256_VERIFIER = Address(0x81A2)
-    LEANSPHINCS_PUBLIC_KEY_LENGTH = 36
-    LEANSPHINCS_SIGNATURE_LENGTH = 5_646
-    PROOF_CLAIM_LENGTH = 64
+    LEANSPHINCS_PUBLIC_KEY_LENGTH = 40
+    LEANSPHINCS_MESSAGE_LENGTH = 40
+    LEANSPHINCS_SIGNATURE_LENGTH = 6_772
+    # A claim is `k || m || key || msg`, with both lengths from 32 to 64
+    # bytes; a zero `msg` of 32 or 40 bytes stands for the signature hash
+    # of that length.
+    CLAIM_LENGTHS_SIZE = 2
+    MIN_CLAIM_FIELD_LENGTH = 32
+    MAX_CLAIM_FIELD_LENGTH = 64
+    MIN_CLAIM_LENGTH = 66
+    MAX_CLAIM_LENGTH = 130
+    WIDE_SIG_HASH_LENGTH = 40
 
     STATUS_FAILURE = FrameStatus.FAILURE
     STATUS_SUCCESS = FrameStatus.SUCCESS
@@ -87,14 +99,21 @@ class Spec:
     TXPARAM_MAX_PRIORITY_FEE_PER_GAS = 0x03
     TXPARAM_MAX_FEE = 0x04
     TXPARAM_BLOB_COUNT = 0x07
-    TXPARAM_SIG_HASH = 0x08
     TXPARAM_FRAME_COUNT = 0x09
     TXPARAM_CURRENT_FRAME_INDEX = 0x0A
     TXPARAM_STATE_GAS_LEFT = 0x0B
 
     # Default code
-    SET_DELEGATE_SELECTOR = bytes.fromhex("ca5eb5e1")
-    """The selector of `setDelegate(address)`."""
+    SET_DELEGATE_SELECTOR = b"\x00"
+    """The byte leading the data of the set-delegate operation."""
+    SET_KEY_SELECTOR = b"\x01"
+    """The byte leading the data of the set-key operation."""
+    DEFAULT_ACCOUNT = Address(0x8141)
+    """The address an account delegates to, to run the default code."""
+    KEY_SLOT = (
+        0x4CF110AF0614B7ABFDF5BFD60516D2AF6541BC1D8BEA938B4179B8D8C495C500
+    )
+    """The first storage slot of a keyed account's key."""
 
     # FRAMEPARAM selectors
     FRAMEPARAM_RESOLVED_TARGET = 0x00

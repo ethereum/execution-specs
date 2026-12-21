@@ -39,8 +39,8 @@ class ProtocolVerifier:
 
     verify: Callable[[Bytes], bool]
     """
-    Check whether the proof in the input `key || msg || proof` is a valid
-    signature of `msg` under `key`.
+    Check whether the proof in the input `k || m || key || msg || proof`
+    is a valid signature of `msg` under `key`.
     """
 
 

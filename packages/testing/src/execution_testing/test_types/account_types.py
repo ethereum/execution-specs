@@ -103,6 +103,8 @@ class EOA(Address, Signer):
     proof_verifier: ClassVar[Address] = SECP256K1_VERIFIER
     signature_length: ClassVar[int] = 65
     """Length of a secp256k1 signature: `v || r || s`."""
+    message_length: ClassVar[int] = 32
+    """Length of a message the secp256k1 verifier checks."""
 
     key: Hash | None
     nonce: Number
@@ -132,13 +134,14 @@ class EOA(Address, Signer):
         instance.nonce = Number(nonce)
         return instance
 
-    def sign_message(self, message: Hash) -> Bytes:
+    def sign_message(self, message: bytes) -> Bytes:
         """
-        Sign `message` with secp256k1 and return `v || r || s`, with `v` in
-        `{0, 1}`.
+        Sign the 32-byte `message` with secp256k1 and return `v || r || s`,
+        with `v` in `{0, 1}`.
         """
         if self.key is None:
             raise ValueError(f"EOA {Address(self)} has no key to sign with")
+        assert len(message) == self.message_length, len(message)
         signature = PrivateKey(self.key).sign_recoverable(bytes(message))
         return Bytes(bytes([signature[64]]) + signature[0:64])
 
@@ -160,14 +163,16 @@ class P256Signer(Address, Signer):
 
     Signs the proofs of EIP-8141 proof frames for a contract verifier: no
     protocol verifier checks P-256 signatures, so a proof frame for this
-    signer must name its verifier as `target`. A P256 key cannot
-    authorize a transaction through the default code, so an account using
-    it needs code of its own.
+    signer must name its verifier as `target`. An account it authorizes
+    needs code of its own, or is a keyed account whose stored key names
+    that verifier.
     """
 
     proof_verifier: ClassVar[Optional[Address]] = None
     signature_length: ClassVar[int] = 128
     """Length of a P256 signature: `r || s || qx || qy`."""
+    message_length: ClassVar[int] = 32
+    """Length of a message `P256VERIFY` checks."""
 
     key: Hash
     public_key: Bytes
@@ -196,29 +201,31 @@ class P256Signer(Address, Signer):
         """
         return (self.key,), {"label": self.label}
 
-    def sign_message(self, message: Hash) -> Bytes:
+    def sign_message(self, message: bytes) -> Bytes:
         """
-        Sign `message` with deterministic (RFC 6979) ECDSA and return
-        `r || s || qx || qy`, with `s` normalized to the lower half of the
-        curve order.
+        Sign the 32-byte `message` with deterministic (RFC 6979) ECDSA and
+        return `r || s || qx || qy`, with `s` normalized to the lower half
+        of the curve order.
         """
+        assert len(message) == self.message_length, len(message)
         return Bytes(bytes(p256_sign(bytes(message), self.key)))
 
 
-class LeanSphincsKey(Hash, Signer):
+class LeanSphincsKey(Bytes, Signer):
     """
-    A leanSPHINCS key grown from a 32-byte seed, identified by the hash
-    of its public key, `keccak256(PK.seed || PK.root)`, which is the `key`
-    of its claims.
+    A leanSPHINCS key grown from a 32-byte seed, identified by its public
+    key, `PK.seed || PK.root`, which is the `key` of its claims.
 
     Signs the proofs of EIP-8141 proof frames for the leanSPHINCS
-    verifier. A leanSPHINCS key cannot authorize a transaction through the
-    default code, so an account using it needs code of its own.
+    verifier. An account it authorizes needs code of its own, or is a
+    keyed account whose stored key it is.
     """
 
     proof_verifier: ClassVar[Address] = LEANSPHINCS_VERIFIER
-    signature_length: ClassVar[int] = 5682
-    """Length of a leanSPHINCS proof: `pk || signature`."""
+    signature_length: ClassVar[int] = 6772
+    """Length of a leanSPHINCS proof: the signature."""
+    message_length: ClassVar[int] = 40
+    """Length of a leanSPHINCS message, as long as a public key."""
 
     seed: Hash
     """The seed the key is grown from, which is its secret key."""
@@ -227,12 +234,10 @@ class LeanSphincsKey(Hash, Signer):
     """The public key `PK.seed || PK.root`."""
 
     def __new__(cls, seed: FixedSizeBytesConvertible) -> "LeanSphincsKey":
-        """Derive the key's public key, and from it the key, from `seed`."""
+        """Derive the key's public key, which is the key, from `seed`."""
         secret = Hash(seed)
         public_key = Bytes(_lean_sphincs_secret_key(bytes(secret)).public_key)
-        instance = super(LeanSphincsKey, cls).__new__(
-            cls, keccak256(public_key)
-        )
+        instance = super(LeanSphincsKey, cls).__new__(cls, public_key)
         instance.seed = secret
         instance.public_key = public_key
         return instance
@@ -240,27 +245,16 @@ class LeanSphincsKey(Hash, Signer):
     def __getnewargs__(self) -> Tuple[Hash]:
         """
         Rebuild the key from its seed when copied or pickled, since its
-        bytes are the hash of the public key, not the seed `__new__`
-        expects.
+        bytes are the public key, not the seed `__new__` expects.
         """
         return (self.seed,)
 
-    def sign_message(self, message: Hash) -> Bytes:
+    def sign_message(self, message: bytes) -> Bytes:
         """
-        Sign `message` and return `pk || signature`. The scheme signs a
-        message four bytes longer than a hash, so the signature is over
-        `message` followed by four zero bytes.
+        Sign the 40-byte `message` as it is and return the signature,
+        without the public key. leanSPHINCS signing is deterministic.
         """
-        return Bytes(
-            self.public_key + self.signature(bytes(message) + bytes(4))
-        )
-
-    def signature(self, message: bytes) -> Bytes:
-        """
-        Return the signature of `message`, a message of the scheme's own
-        length, without the public key; leanSPHINCS signing is
-        deterministic.
-        """
+        assert len(message) == self.message_length, len(message)
         secret_key = _lean_sphincs_secret_key(bytes(self.seed))
         return Bytes(secret_key.sign(bytes(message)))
 
