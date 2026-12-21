@@ -390,7 +390,7 @@ def test_failed_frame_between_requests(
         pytest.param(False, id="unrolled"),
     ],
 )
-def test_atomic_batch_between_requests(
+def test_request_in_atomic_batch(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
