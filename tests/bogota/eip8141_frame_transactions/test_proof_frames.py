@@ -849,6 +849,167 @@ def test_protocol_verifier_claims(
     expect_outcome(state_test, pre, fork, sender, target, tx, variant.valid)
 
 
+class ZeroMsgSignature(StrEnum):
+    """What the proof of a claim with a zero `msg` is a signature of."""
+
+    SIG_HASH = "signs_sig_hash"
+    """
+    The signature hash, cut to the signer's message length: the only
+    proof that holds, and only if `msg` has the signer's length too.
+    """
+
+    ZERO_MSG = "signs_zero_msg"
+    """Zero bytes of the signer's message length, taken literally."""
+
+    PADDED_SIG_HASH = "signs_padded_sig_hash"
+    """
+    The signature hash cut to the claim's `msg` length, then right-padded
+    with zero bytes to the signer's message length.
+    """
+
+
+class PaddingSigner:
+    """
+    A signer of messages shorter than its key's: it right-pads each with
+    zero bytes to the key's message length before signing.
+    """
+
+    def __init__(self, signer: LeanSphincsKey, message_length: int) -> None:
+        self.signer = signer
+        self.message_length = message_length
+        self.signature_length = signer.signature_length
+        self.proof_verifier = signer.proof_verifier
+
+    def __bytes__(self) -> bytes:
+        """Return the key of the claims the padded key proves."""
+        return bytes(self.signer)
+
+    def sign_message(self, message: bytes) -> Bytes:
+        """Sign `message` padded to the key's message length."""
+        assert len(message) == self.message_length
+        padding = bytes(self.signer.message_length - len(message))
+        return self.signer.sign_message(message + padding)
+
+
+ZERO_MSG_SIGNER_LENGTHS: Dict[Address, int] = {
+    Spec.SECP256K1_VERIFIER: EOA.message_length,
+    Spec.LEANSPHINCS_VERIFIER: LeanSphincsKey.message_length,
+}
+"""The message length each protocol verifier's signer signs."""
+
+
+def zero_msg_case(
+    verifier: Address, msg_length: int, signature: ZeroMsgSignature
+) -> ParameterSet:
+    """
+    Return the case of a claim with a zero `msg` of `msg_length` bytes
+    under `verifier`, proved by `signature`, marked as an exception test
+    unless it holds.
+    """
+    name = (
+        "secp256k1" if verifier == Spec.SECP256K1_VERIFIER else "leansphincs"
+    )
+    valid = (
+        msg_length == ZERO_MSG_SIGNER_LENGTHS[verifier]
+        and signature == ZeroMsgSignature.SIG_HASH
+    )
+    return pytest.param(
+        verifier,
+        msg_length,
+        signature,
+        valid,
+        id=f"{name}-msg_{msg_length}-{signature}",
+        marks=() if valid else pytest.mark.exception_test,
+    )
+
+
+@pytest.mark.parametrize(
+    "verifier,msg_length,signature,valid",
+    [
+        zero_msg_case(Spec.SECP256K1_VERIFIER, 32, ZeroMsgSignature.SIG_HASH),
+        zero_msg_case(Spec.SECP256K1_VERIFIER, 32, ZeroMsgSignature.ZERO_MSG),
+        # Resolved to the 40-byte hash, then cut to its first 32 bytes.
+        zero_msg_case(Spec.SECP256K1_VERIFIER, 40, ZeroMsgSignature.SIG_HASH),
+        # Cut to 32 zero bytes, then resolved to the 32-byte hash.
+        zero_msg_case(Spec.SECP256K1_VERIFIER, 33, ZeroMsgSignature.SIG_HASH),
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 40, ZeroMsgSignature.SIG_HASH
+        ),
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 40, ZeroMsgSignature.ZERO_MSG
+        ),
+        # Resolved like a 40-byte zero `msg`, or cut to 40 bytes first.
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 41, ZeroMsgSignature.SIG_HASH
+        ),
+        # Cut to the 40 zero bytes the proof signs.
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 41, ZeroMsgSignature.ZERO_MSG
+        ),
+        # Padded to the 40 zero bytes the proof signs.
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 39, ZeroMsgSignature.ZERO_MSG
+        ),
+        # Resolved to the 32-byte hash, then padded to 40 bytes.
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 32, ZeroMsgSignature.PADDED_SIG_HASH
+        ),
+    ],
+)
+def test_protocol_verifier_zero_msg_lengths(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    verifier: Address,
+    msg_length: int,
+    signature: ZeroMsgSignature,
+    valid: bool,
+) -> None:
+    """
+    Prove a claim with a zero `msg` with each protocol verifier. Only a
+    `msg` of the verifier's own length, standing for the signature hash
+    of that length, and a proof signing that hash hold.
+
+    The invalid cases target a client that resolves or verifies a zero
+    `msg` of the wrong length as if it had the verifier's: each proof
+    signs exactly what such a client would verify, so only checking the
+    claim's lengths rejects it.
+    """
+    sender = pre.fund_eoa()
+    target = body_target(pre)
+    signer: EOA | LeanSphincsKey = (
+        pre.fund_eoa(amount=0)
+        if verifier == Spec.SECP256K1_VERIFIER
+        else LEANSPHINCS_KEY
+    )
+    assert signer.proof_verifier == verifier
+    assert signer.message_length == ZERO_MSG_SIGNER_LENGTHS[verifier]
+
+    if signature == ZeroMsgSignature.SIG_HASH:
+        # Filled in over the signature hash when the transaction is signed.
+        proof_bytes = bytes(signer.signature_length)
+        signed_by: Any = signer
+    elif signature == ZeroMsgSignature.ZERO_MSG:
+        proof_bytes = signer.sign_message(bytes(signer.message_length))
+        signed_by = None
+    elif signature == ZeroMsgSignature.PADDED_SIG_HASH:
+        assert isinstance(signer, LeanSphincsKey)
+        proof_bytes = bytes(signer.signature_length)
+        signed_by = PaddingSigner(signer, msg_length)
+    else:
+        raise ValueError(signature)
+
+    proof = Frame.proof(signer, msg=bytes(msg_length), proof=proof_bytes)
+    proof.signed_by = signed_by
+    tx = proving_tx(
+        sender,
+        target,
+        [proof],
+        error=None if valid else INVALID_EXECUTION,
+    )
+    expect_outcome(state_test, pre, fork, sender, target, tx, valid)
+
+
 @pytest.mark.parametrize(
     "verifier",
     [
