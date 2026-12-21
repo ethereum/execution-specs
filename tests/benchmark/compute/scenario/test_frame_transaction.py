@@ -12,6 +12,7 @@ from typing import List
 
 import pytest
 from execution_testing import (
+    Address,
     Alloc,
     BenchmarkTestFiller,
     Bytecode,
@@ -222,46 +223,91 @@ def test_value_transfer_frames(
     )
 
 
-def test_sponsored_frame_transactions(
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "sender_scope,sender_exists",
+    [
+        pytest.param(
+            Spec.APPROVE_EXECUTION_AND_PAYMENT,
+            True,
+            id="execution_and_payment-sender_existing",
+        ),
+        pytest.param(
+            Spec.APPROVE_EXECUTION,
+            True,
+            id="execution_then_payment-sender_existing",
+        ),
+        pytest.param(
+            Spec.APPROVE_EXECUTION,
+            False,
+            id="execution_then_payment-sender_nonexistent",
+        ),
+    ],
+)
+def test_approve(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
+    fork: Fork,
+    sender_scope: int,
+    sender_exists: bool,
 ) -> None:
-    """Fill a block with sponsored frame transactions."""
-    sender = pre.deploy_contract(
-        code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION), balance=10**24
-    )
-    payer = pre.deploy_contract(
-        code=Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT), balance=10**24
-    )
-    target = pre.deploy_contract(code=Op.STOP)
+    """
+    Fill a block with frame transactions whose approvals are granted by
+    the sender's one `APPROVE` of both scopes, or by the sender's
+    execution approval and a payer's payment approval.
 
+    Approving payment for an absent sender creates its account. An absent
+    sender holds nothing, so only a payer can approve its payment.
+    """
+    if sender_exists:
+        sender_code = Op.APPROVE(0, 0, sender_scope)
+        sender_creation = 0
+        nonce = 1
+    else:
+        # An absent sender has no code, so its default code approves once
+        # its signature is proven.
+        sender_code = Bytecode()
+        # `APPROVE` makes this charge when approving payment creates the
+        # sender, priced as `NEW_ACCOUNT`.
+        sender_creation = fork.gas_costs().NEW_ACCOUNT
+        nonce = 0
+    approvals = [
+        Frame.verify(
+            flags=sender_scope,
+            code=sender_code,
+            gas_limit_delta=0,
+            state_gas_limit_delta=0,
+        )
+    ]
+    payer: Address | None = None
+    if sender_scope == Spec.APPROVE_EXECUTION:
+        approve_payment = Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT)
+        payer = pre.deploy_contract(code=approve_payment, balance=10**24)
+        approvals.append(
+            Frame.verify(
+                flags=Spec.APPROVE_PAYMENT,
+                target=payer,
+                code=approve_payment,
+                gas_limit_delta=0,
+                state_gas_limit=sender_creation,
+                state_gas_used=sender_creation,
+            )
+        )
+
+    # Approving payment creates an absent sender, so each transaction
+    # needs a sender of its own.
     benchmark_test(
         pre=pre,
         payer=payer,
-        tx=Transaction(
-            sender=sender,
-            nonce=1,
-            frames=[
-                Frame.verify(
-                    flags=Spec.APPROVE_EXECUTION,
-                    code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION),
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                ),
-                Frame.verify(
-                    flags=Spec.APPROVE_PAYMENT,
-                    target=payer,
-                    code=Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT),
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                ),
-                Frame.sender(
-                    target=target,
-                    code=Op.STOP,
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                ),
-            ],
+        target_opcode=Op.APPROVE,
+        tx=lambda: Transaction(
+            sender=(
+                pre.deploy_contract(code=sender_code, balance=10**24)
+                if sender_exists
+                else pre.fund_eoa(amount=0)
+            ),
+            nonce=nonce,
+            frames=approvals,
         ),
     )
 
