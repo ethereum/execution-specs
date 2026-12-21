@@ -19,7 +19,7 @@ from ethereum.exceptions import InvalidSignatureError
 from ethereum.state import Address
 from ethereum.utils.byte import left_pad_zero_bytes
 
-from ...state_tracker import get_account, get_code
+from ...state_tracker import get_account, get_code, get_vouch_storage
 from ...vm import Evm
 from ...vm.gas import GasCosts, charge_gas
 from ...vm.memory import buffer_read
@@ -37,6 +37,13 @@ def ecrecover(evm: Evm) -> None:
     recovery fails or if the account holds code other than an EIP-7702
     delegation designation, `0xef0100 || address`; protocol rules already
     bar such an account from sending transactions with its original key.
+
+    An account holding such code can still vouch for a single signature: its
+    address is returned while its vouch storage, which only the `VOUCH`
+    instruction executed as the account writes, holds a non-zero value under
+    the hash of the four input words. The account's code, not its original
+    key, then decides whether the signature counts. Looking up the vouch is
+    free and records no access.
     """
     # These imports cause a circular import error
     # if they're not moved inside this method
@@ -92,11 +99,22 @@ def ecrecover(evm: Evm) -> None:
     code = get_code(tx_state, get_account(tx_state, address).code_hash)
 
     # OPERATION
-    # Only empty code and the exact EIP-7702 designation keep the address.
+    # Only empty code and the exact EIP-7702 designation keep the address
+    # without a vouch.
     if code and not (
         len(code) == EOA_DELEGATED_CODE_LENGTH
         and code[:EOA_DELEGATION_MARKER_LENGTH] == EOA_DELEGATION_MARKER
     ):
-        return
+        # The key covers the four words as recovery read them, so call
+        # data that is shorter or longer than 128 bytes vouches as its
+        # zero-padded or truncated form.
+        vouch_key = keccak256(
+            message_hash_bytes
+            + v.to_be_bytes32()
+            + r.to_be_bytes32()
+            + s.to_be_bytes32()
+        )
+        if get_vouch_storage(tx_state, address, vouch_key) == U256(0):
+            return
 
     evm.output = left_pad_zero_bytes(address, 32)

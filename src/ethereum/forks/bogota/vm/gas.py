@@ -304,6 +304,7 @@ class GasCosts:
     OPCODE_EXCHANGE: Final[ExecutionGas] = VERY_LOW
     OPCODE_TLOAD: Final[ExecutionGas] = ExecutionGas(Uint(100))
     OPCODE_TSTORE: Final[ExecutionGas] = ExecutionGas(Uint(100))
+    OPCODE_VOUCH: Final[ExecutionGas] = ExecutionGas(Uint(100))
     OPCODE_TXPARAM: Final[ExecutionGas] = BASE
     OPCODE_FRAMEDATALOAD: Final[ExecutionGas] = VERY_LOW
     OPCODE_FRAMEPARAM: Final[ExecutionGas] = BASE

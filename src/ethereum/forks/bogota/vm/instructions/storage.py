@@ -20,6 +20,7 @@ from ...state_tracker import (
     get_transient_storage,
     set_storage,
     set_transient_storage,
+    set_vouch_storage,
 )
 from .. import Evm
 from ..exceptions import WriteInStaticContext
@@ -224,6 +225,43 @@ def tstore(evm: Evm) -> None:
     # GAS
     charge_gas(evm, GasCosts.OPCODE_TSTORE)
     set_transient_storage(
+        evm.tx_env.state,
+        evm.current_target,
+        key,
+        new_value,
+    )
+
+    # PROGRAM COUNTER
+    evm.pc += Uint(1)
+
+
+def vouch(evm: Evm) -> None:
+    """
+    Stores a value at a certain key in the current account's vouch storage,
+    which only the `ECRECOVER` precompiled contract reads.
+
+    While the value is non-zero, the account vouches for the signature the
+    key was derived from: `ECRECOVER` returns the account's address for
+    that signature although the account's code would otherwise have it
+    withheld. Storing zero withdraws the vouch.
+
+    Parameters
+    ----------
+    evm :
+        The current EVM frame.
+
+    """
+    # STACK
+    key = pop(evm.stack).to_be_bytes32()
+    new_value = pop(evm.stack)
+
+    # GAS
+    charge_gas(evm, GasCosts.OPCODE_VOUCH)
+    if evm.is_static:
+        raise WriteInStaticContext
+
+    # OPERATION
+    set_vouch_storage(
         evm.tx_env.state,
         evm.current_target,
         key,

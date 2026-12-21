@@ -98,6 +98,9 @@ class TransactionState:
     transient_storage: Dict[Tuple[Address, Bytes32], U256] = field(
         default_factory=dict
     )
+    vouch_storage: Dict[Tuple[Address, Bytes32], U256] = field(
+        default_factory=dict
+    )
 
 
 def get_pre_state_account_optional(
@@ -337,6 +340,34 @@ def get_transient_storage(
 
     """
     return tx_state.transient_storage.get((address, key), U256(0))
+
+
+def get_vouch_storage(
+    tx_state: TransactionState, address: Address, key: Bytes32
+) -> U256:
+    """
+    Get a value at a key on an account from vouch storage. Return
+    ``U256(0)`` if the key has not been set previously.
+
+    Vouch storage is not part of the state, so the lookup records no
+    account or storage read.
+
+    Parameters
+    ----------
+    tx_state :
+        The transaction state.
+    address :
+        Address of the account.
+    key :
+        Key to look up.
+
+    Returns
+    -------
+    value : ``U256``
+        Value at the key.
+
+    """
+    return tx_state.vouch_storage.get((address, key), U256(0))
 
 
 def account_exists(tx_state: TransactionState, address: Address) -> bool:
@@ -588,6 +619,33 @@ def set_transient_storage(
         tx_state.transient_storage[(address, key)] = value
 
 
+def set_vouch_storage(
+    tx_state: TransactionState,
+    address: Address,
+    key: Bytes32,
+    value: U256,
+) -> None:
+    """
+    Set a value at a key on an account in vouch storage.
+
+    Parameters
+    ----------
+    tx_state :
+        The transaction state.
+    address :
+        Address of the account.
+    key :
+        Key to set.
+    value :
+        Value to set at the key.
+
+    """
+    if value == U256(0):
+        tx_state.vouch_storage.pop((address, key), None)
+    else:
+        tx_state.vouch_storage[(address, key)] = value
+
+
 def modify_state(
     tx_state: TransactionState,
     address: Address,
@@ -735,7 +793,8 @@ def copy_tx_state(tx_state: TransactionState) -> TransactionState:
     """
     Create a snapshot of the transaction state for rollback.
 
-    Deep-copy writes and transient storage.  The parent reference,
+    Deep-copy writes, transient storage and vouch storage.  The parent
+    reference,
     ``created_accounts``, ``storage_reads``, and ``account_reads``
     are shared (not rolled back).
 
@@ -761,6 +820,7 @@ def copy_tx_state(tx_state: TransactionState) -> TransactionState:
         created_accounts=tx_state.created_accounts,
         storage_clears=set(tx_state.storage_clears),
         transient_storage=dict(tx_state.transient_storage),
+        vouch_storage=dict(tx_state.vouch_storage),
         storage_reads=tx_state.storage_reads,
         account_reads=tx_state.account_reads,
     )
@@ -785,6 +845,7 @@ def restore_tx_state(
     tx_state.code_writes = snapshot.code_writes
     tx_state.storage_clears = snapshot.storage_clears
     tx_state.transient_storage = snapshot.transient_storage
+    tx_state.vouch_storage = snapshot.vouch_storage
 
 
 # -- Lifecycle --------------------------------------------------------------
@@ -841,6 +902,7 @@ def incorporate_tx_into_block(
     tx_state.created_accounts.clear()
     tx_state.storage_clears.clear()
     tx_state.transient_storage.clear()
+    tx_state.vouch_storage.clear()
     tx_state.storage_reads = set()
     tx_state.account_reads = set()
 
