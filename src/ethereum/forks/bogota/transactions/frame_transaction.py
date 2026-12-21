@@ -828,10 +828,14 @@ def calculate_frame_transaction_intrinsic_cost(
 
     The calldata floor prices every byte of every frame, as encoded in
     the transaction payload, at [`TX_FRAME_FLOOR_PER_BYTE`][fpb] on top
-    of the base cost, except the proof of a proof frame whose target is a
-    protocol verifier, priced at [`TX_FRAME_PROOF_FLOOR_PER_BYTE`][pfpb].
-    The target is the frame's own, so a proof frame without one pays the
-    full rate. The per-frame and value transfer costs price work, not
+    of the base cost, except the proof of a proof frame whose target is
+    the secp256k1 or the leanSPHINCS protocol verifier, priced at
+    [`TX_FRAME_PROOF_FLOOR_PER_BYTE`][pfpb]. Each accepts only a valid
+    proof of one length, so its proof cannot carry arbitrary data. A
+    protocol verifier added later is not priced this way unless the
+    proposal adding it says so. The target is the frame's own, so a
+    proof frame without one pays the full rate. The per-frame and value
+    transfer costs price work, not
     bytes, and stay out of it. A proof frame's `data` starts with its
     claim, which the signature hash commits to, so its encoded length
     depends only on the claim and on the committed length of its proof.
@@ -841,8 +845,16 @@ def calculate_frame_transaction_intrinsic_cost(
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
     """  # noqa: E501
     from ..vm.gas import GasCosts
-    from ..vm.protocol_verifiers.mapping import PROTOCOL_VERIFIERS
+    from ..vm.protocol_verifiers import (
+        LEANSPHINCS_VERIFIER_ADDRESS,
+        SECP256K1_VERIFIER_ADDRESS,
+    )
     from . import IntrinsicGasCost, count_tokens_in_data
+
+    proof_floor_verifiers = (
+        SECP256K1_VERIFIER_ADDRESS,
+        LEANSPHINCS_VERIFIER_ADDRESS,
+    )
 
     tokens = Uint(0)
     content_bytes = Uint(0)
@@ -854,7 +866,7 @@ def calculate_frame_transaction_intrinsic_cost(
             proof_length = ulen(frame.data[end:])
             tokens += count_tokens_in_data(frame.data[:end])
             tokens += proof_length * Uint(4)
-            if frame.to in PROTOCOL_VERIFIERS:
+            if frame.to in proof_floor_verifiers:
                 protocol_proof_bytes += proof_length
         else:
             tokens += count_tokens_in_data(frame.data)
