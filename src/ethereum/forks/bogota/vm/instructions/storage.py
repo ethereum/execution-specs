@@ -237,13 +237,11 @@ def tstore(evm: Evm) -> None:
 
 def vouch(evm: Evm) -> None:
     """
-    Stores a value at a certain key in the current account's vouch storage,
-    which only the `ECRECOVER` precompiled contract reads.
+    Stores a value at a certain key in the current context's vouch storage.
 
-    While the value is non-zero, the account vouches for the signature the
-    key was derived from: `ECRECOVER` returns the account's address for
-    that signature although the account's code would otherwise have it
-    withheld. Storing zero withdraws the vouch.
+    A non-zero value vouches for the signature whose four input words hash
+    to the key: `ECRECOVER` then returns the account's address for that
+    signature even though the account holds code. Zero clears the vouch.
 
     Parameters
     ----------
@@ -251,22 +249,18 @@ def vouch(evm: Evm) -> None:
         The current EVM frame.
 
     """
-    # STACK
-    key = pop(evm.stack).to_be_bytes32()
-    new_value = pop(evm.stack)
-
-    # GAS
-    charge_gas(evm, GasCosts.OPCODE_VOUCH)
     if evm.is_static:
         raise WriteInStaticContext
 
+    # STACK
+    key = pop(evm.stack).to_be_bytes32()
+    value = pop(evm.stack)
+
+    # GAS
+    charge_gas(evm, GasCosts.OPCODE_VOUCH)
+
     # OPERATION
-    set_vouch_storage(
-        evm.tx_env.state,
-        evm.current_target,
-        key,
-        new_value,
-    )
+    set_vouch_storage(evm.tx_env.state, evm.current_target, key, value)
 
     # PROGRAM COUNTER
     evm.pc += Uint(1)
