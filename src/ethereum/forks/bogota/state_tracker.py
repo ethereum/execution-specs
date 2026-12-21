@@ -794,9 +794,8 @@ def copy_tx_state(tx_state: TransactionState) -> TransactionState:
     Create a snapshot of the transaction state for rollback.
 
     Deep-copy writes, transient storage and vouch storage.  The parent
-    reference,
-    ``created_accounts``, ``storage_reads``, and ``account_reads``
-    are shared (not rolled back).
+    reference, ``created_accounts``, ``storage_reads``, and
+    ``account_reads`` are shared (not rolled back).
 
     Parameters
     ----------
