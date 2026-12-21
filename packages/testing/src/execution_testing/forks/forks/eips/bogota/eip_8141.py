@@ -100,7 +100,7 @@ class EIP8141(BaseFork):
         """
         return replace(
             super(EIP8141, cls).gas_costs(),
-            TX_FRAME_INTRINSIC=12_000,
+            TX_FRAME_INTRINSIC=9_000,
             TX_PER_FRAME=475,
             PROTOCOL_VERIFIER_SECP256K1=3_000,
             PROTOCOL_VERIFIER_LEANSPHINCS=21_200,
