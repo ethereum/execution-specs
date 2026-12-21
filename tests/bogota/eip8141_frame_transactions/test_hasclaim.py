@@ -404,21 +404,27 @@ def write_memory(data: bytes) -> Tuple[Bytecode, int]:
         pytest.param(encode_claim(bytes(32), DIGEST), False, id="zero_key"),
     ],
 )
+@pytest.mark.parametrize(
+    "offset",
+    [pytest.param(0, id="aligned"), pytest.param(1, id="unaligned")],
+)
 def test_hasclaim_slice_not_one_claim(
     state_test: StateTestFiller,
     pre: Alloc,
     slice_bytes: bytes,
     proven: bool,
+    offset: int,
 ) -> None:
     """
     Test for memory slices that hold a proven claim and more, or no claim
     at all: only a slice that is exactly one claim is resolved and
     compared, so a proven claim with bytes after it is not found, and
-    neither is a slice whose length bytes no claim can have.
+    neither is a slice whose length bytes no claim can have. The slice
+    is read from `offset`, also off a word boundary.
     """
     sender = pre.fund_eoa()
     verifier = pre.deploy_contract(code=Op.STOP)
-    write, memory_size = write_memory(slice_bytes)
+    write, memory_size = write_memory(bytes(offset) + slice_bytes)
     storage = Storage()
     code = (
         Op.SSTORE(
@@ -426,7 +432,7 @@ def test_hasclaim_slice_not_one_claim(
             write
             + Op.HASCLAIM(
                 verifier,
-                0,
+                offset,
                 len(slice_bytes),
                 data_size=len(slice_bytes),
                 old_memory_size=memory_size,
@@ -460,6 +466,8 @@ HASCLAIM_LENGTH_CASES = [
     ),
     pytest.param(2**256 - 1, 2**256 - 1, id="max_offset_max_length"),
     pytest.param(0x1000, Spec.MIN_CLAIM_LENGTH, id="far_min_length"),
+    # Three whole words, so no word is rounded up.
+    pytest.param(0x1000, 96, id="far_whole_words"),
     pytest.param(0x1001, Spec.MAX_CLAIM_LENGTH, id="far_max_length"),
 ]
 """

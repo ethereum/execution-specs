@@ -473,6 +473,12 @@ def test_frameparam_halts(
             Op.POP(Op.TXPARAM(0x0C)),
             id="txparam_former_state_gas_left",
         ),
+        # A slice of a claim's length at the greatest offset cannot pay
+        # for its memory, even when no proof frame proves its claim.
+        pytest.param(
+            Op.POP(Op.HASCLAIM(0, 2**256 - 1, Spec.MIN_CLAIM_LENGTH)),
+            id="hasclaim_max_offset_min_length",
+        ),
         # `HASCLAIM` takes a verifier, an offset and a length, so two
         # operands underflow the stack.
         pytest.param(

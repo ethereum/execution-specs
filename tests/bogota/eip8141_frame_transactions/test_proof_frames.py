@@ -299,6 +299,7 @@ STATIC_CONSTRAINT_CASES = [
             "lengths_only",
             "key_length_only",
             "claim_cut_short",
+            "max_lengths_cut_short",
             "zero_lengths",
             "key_31_bytes",
             "key_65_bytes",
@@ -370,6 +371,10 @@ def static_constraint_tx(
         case "claim_cut_short":
             # The claim's last byte is missing, with no proof after it.
             proof.data = Bytes(proof.data[:-1])
+        case "max_lengths_cut_short":
+            # Longer than the shortest claim, but a byte short of the
+            # lengths its own length bytes give.
+            proof.data = Bytes(encode_claim(b"\x01" * 64, b"\x02" * 64)[:-1])
         case "zero_lengths":
             proof.data = Bytes(bytes(Spec.CLAIM_LENGTHS_SIZE) + proof.data)
         case "key_31_bytes":
@@ -535,6 +540,10 @@ class Secp256k1Proof(ProofVariant):
     LONG_KEY = "long_key"
     LONG_MSG = "long_msg"
     WIDE_MSG = "wide_msg"
+    # The same 129 bytes of key, `msg` and signature, split otherwise by
+    # the length bytes, so the input keeps its length.
+    KEY_32_MSG_33 = "key_32_msg_33"
+    KEY_33_MSG_32 = "key_33_msg_32"
 
     @classmethod
     def verifier_name(cls) -> str:
@@ -597,6 +606,11 @@ class Secp256k1Proof(ProofVariant):
             case Secp256k1Proof.WIDE_MSG:
                 # The signed digest followed by eight more bytes.
                 msg = msg + bytes(range(1, 9))
+            case Secp256k1Proof.KEY_32_MSG_33:
+                msg, proof = msg + proof[:1], proof[1:]
+            case Secp256k1Proof.KEY_33_MSG_32:
+                joined = key + msg + proof
+                key, msg, proof = joined[:33], joined[33:65], joined[65:]
             case _:
                 raise ValueError(self)
         frame.data = Bytes(encode_claim(key, msg) + proof)
@@ -1313,13 +1327,36 @@ def test_verifier_delegated_to_protocol_verifier(
     expect_outcome(state_test, pre, fork, sender, target, tx, False)
 
 
+class EchoSigner:
+    """
+    A signer whose signature of a message is the message itself, so the
+    proof of a claim over a signature hash is that hash.
+    """
+
+    proof_verifier: Address | None = None
+
+    def __init__(self, message_length: int) -> None:
+        self.message_length = message_length
+        self.signature_length = message_length
+
+    def __bytes__(self) -> bytes:
+        """Return the key of the claims this signer proves."""
+        return bytes(Hash(1))
+
+    def sign_message(self, message: bytes) -> Bytes:
+        """Return `message`, of `message_length` bytes, as it is."""
+        assert len(message) == self.message_length
+        return Bytes(message)
+
+
 @pytest.mark.parametrize(
     "msg",
     [
         pytest.param(bytes(32), id="sig_hash"),
         pytest.param(bytes(Spec.WIDE_SIG_HASH_LENGTH), id="wide_sig_hash"),
         pytest.param(bytes(DIGEST), id="digest"),
-        pytest.param(bytes(DIGEST) + bytes(range(1, 9)), id="wide_digest"),
+        pytest.param(bytes(WIDE_DIGEST), id="wide_digest"),
+        pytest.param(bytes(39) + b"\x01", id="zero_40_bytes_but_last"),
         pytest.param(bytes(33), id="zero_33_bytes"),
         pytest.param(bytes(39), id="zero_39_bytes"),
         pytest.param(bytes(41), id="zero_41_bytes"),
@@ -1336,39 +1373,29 @@ def test_contract_verifier_calldata(
     Call a contract verifier with the claim `k || m || key || msg` and
     the proof after it, with no value, as the entry point. A zero `msg`
     of 32 or 40 bytes reaches the verifier as the signature hash of its
-    length, and a zero `msg` of any other length as it is.
+    length, and any other `msg` as it is.
+
+    The proof is the `msg` the verifier should get, the signature hash
+    itself where `msg` stands for one, and the verifier compares the two
+    byte for byte.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
-    proof_bytes = b"\xab" * 40
     claim = encode_claim(Hash(1), msg)
     proof_start = len(claim)
     msg_start = proof_start - len(msg)
-    first_word = Op.CALLDATALOAD(msg_start)
-    last_word = Op.CALLDATALOAD(proof_start - 32)
-    if resolves_literally(msg):
-        msg_checks = [
-            Op.EQ(first_word, int.from_bytes(msg[:32], "big")),
-            Op.EQ(last_word, int.from_bytes(msg[-32:], "big")),
-        ]
-    else:
-        # The verifier cannot read the signature hash, but it is not zero
-        # at either end.
-        msg_checks = [
-            Op.ISZERO(Op.ISZERO(first_word)),
-            Op.ISZERO(Op.ISZERO(last_word)),
-        ]
     checks = [
-        Op.EQ(Op.CALLDATASIZE, len(claim) + len(proof_bytes)),
+        Op.EQ(Op.CALLDATASIZE, len(claim) + len(msg)),
         Op.EQ(
             Op.SHR(240, Op.CALLDATALOAD(0)), int.from_bytes(claim[:2], "big")
         ),
         Op.EQ(Op.CALLDATALOAD(Spec.CLAIM_LENGTHS_SIZE), 1),
         Op.ISZERO(Op.CALLVALUE),
-        *msg_checks,
+        # The first and the last word of `msg` cover all of its bytes.
+        Op.EQ(Op.CALLDATALOAD(msg_start), Op.CALLDATALOAD(proof_start)),
         Op.EQ(
-            Op.CALLDATALOAD(proof_start),
-            int.from_bytes(proof_bytes[:32], "big"),
+            Op.CALLDATALOAD(proof_start - 32),
+            Op.CALLDATALOAD(proof_start + len(msg) - 32),
         ),
     ]
     condition = checks[0]
@@ -1380,7 +1407,12 @@ def test_contract_verifier_calldata(
             condition=condition, if_true=Op.STOP, if_false=Op.REVERT(0, 0)
         ),
     )
-    proof = contract_proof(verifier, proof=proof_bytes, msg=msg)
+    if resolves_literally(msg):
+        proof = contract_proof(verifier, proof=msg, msg=msg)
+    else:
+        proof = Frame.proof(
+            EchoSigner(len(msg)), target=verifier, gas_limit=100_000
+        )
     tx = proving_tx(sender, target, [proof])
     expect_outcome(state_test, pre, fork, sender, target, tx, True)
 
