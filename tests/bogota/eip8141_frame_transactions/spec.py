@@ -103,6 +103,18 @@ class Spec:
     TXPARAM_CURRENT_FRAME_INDEX = 0x0A
     TXPARAM_STATE_GAS_LEFT = 0x0B
 
+    # Default code
+    SET_DELEGATE_SELECTOR = b"\x00"
+    """The byte leading the data of the set-delegate operation."""
+    SET_KEY_SELECTOR = b"\x01"
+    """The byte leading the data of the set-key operation."""
+    DEFAULT_ACCOUNT = Address(0x8141)
+    """The address an account delegates to, to run the default code."""
+    KEY_SLOT = (
+        0x4CF110AF0614B7ABFDF5BFD60516D2AF6541BC1D8BEA938B4179B8D8C495C500
+    )
+    """The first storage slot of a keyed account's key."""
+
     # FRAMEPARAM selectors
     FRAMEPARAM_RESOLVED_TARGET = 0x00
     FRAMEPARAM_EXECUTION_GAS_LIMIT = 0x01

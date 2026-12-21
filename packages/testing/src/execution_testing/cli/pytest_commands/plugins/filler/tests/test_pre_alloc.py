@@ -3,7 +3,13 @@
 import pytest
 
 from execution_testing.base_types import Address
-from execution_testing.forks import Fork, Prague
+from execution_testing.forks import (
+    Bogota,
+    Cancun,
+    DelegationDesignation,
+    Fork,
+    Prague,
+)
 from execution_testing.test_types import Account
 from execution_testing.vm import Op
 
@@ -141,6 +147,35 @@ def test_alloc_fund_eoa_basic() -> None:
     assert account_2 is not None
     assert account_1.balance == 10**18
     assert account_2.balance == 2 * 10**18
+
+
+@pytest.mark.parametrize(
+    "fork,designation,recognized",
+    [
+        (Cancun, DelegationDesignation.ECDSA_ENABLED, False),
+        (Prague, DelegationDesignation.ECDSA_ENABLED, True),
+        (Prague, DelegationDesignation.ECDSA_DISABLED, False),
+        (Bogota, DelegationDesignation.ECDSA_DISABLED, True),
+    ],
+)
+def test_alloc_fund_eoa_delegation_designation(
+    fork: Fork, designation: DelegationDesignation, recognized: bool
+) -> None:
+    """Test `Alloc.fund_eoa` refuses a designation the fork lacks."""
+    pre = create_test_alloc(fork=fork)
+    delegate = pre.deploy_contract(Op.STOP)
+    if recognized:
+        eoa = pre.fund_eoa(
+            delegation=delegate, delegation_designation=designation
+        )
+        account = pre[eoa]
+        assert account is not None
+        assert account.code == designation.designate(delegate)
+    else:
+        with pytest.raises(ValueError, match="not recognized"):
+            pre.fund_eoa(
+                delegation=delegate, delegation_designation=designation
+            )
 
 
 def test_alloc_nonexistent_account() -> None:

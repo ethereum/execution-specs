@@ -83,7 +83,10 @@ from .transactions import (
 from .transactions.frame_transaction import FrameTransaction
 from .utils.address import compute_contract_address
 from .utils.hexadecimal import hex_to_address
-from .vm.eoa_delegation import is_valid_delegation
+from .vm.eoa_delegation import (
+    is_ecdsa_disabled_delegation,
+    is_valid_delegation,
+)
 from .vm.gas import MAX_BLOB_GAS_PER_BLOCK as MAX_BLOB_GAS_PER_BLOCK
 from .vm.gas import (
     GasCosts,
@@ -584,6 +587,8 @@ def check_transaction(
         sender_code
     ):
         raise InvalidSenderError("not EOA")
+    if is_ecdsa_disabled_delegation(sender_code):
+        raise InvalidSenderError("ECDSA-disabled delegation")
 
     # Split the EVM gas into an execution-gas grant (capped by the
     # remaining execution-gas budget) and a state gas reservoir.
