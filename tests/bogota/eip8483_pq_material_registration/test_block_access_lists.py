@@ -16,6 +16,7 @@ from execution_testing import (
     BlockchainTestFiller,
     BlockException,
     BuilderPQRegistrationRequest,
+    EIPChecklist,
     Environment,
     FeeSystemContractRequest,
     Fork,
@@ -201,9 +202,14 @@ def test_bal_full_dequeue_at_minimum_gas_limit(
     )
 
 
+@EIPChecklist.BlockLevelConstraint.Test.Boundary.Under()
+@EIPChecklist.BlockLevelConstraint.Test.Boundary.Exact()
+@EIPChecklist.BlockLevelConstraint.Test.Boundary.Over()
+@EIPChecklist.BlockLevelConstraint.Test.Content.Withdrawals()
 @pytest.mark.parametrize(
     "items_over_cap",
     [
+        pytest.param(-1, id="under_cap"),
         pytest.param(0, id="at_cap"),
         pytest.param(1, id="over_cap", marks=pytest.mark.exception_test),
     ],
@@ -235,13 +241,13 @@ def test_bal_item_cap(
                         index=i,
                         validator_index=0,
                         address=pre.nonexistent_account(),
-                        amount=1,
+                        amount=0,
                     )
                     for i in range(withdrawal_count)
                 ],
                 exception=(
                     BlockException.BLOCK_ACCESS_LIST_GAS_LIMIT_EXCEEDED
-                    if items_over_cap
+                    if items_over_cap > 0
                     else None
                 ),
             )

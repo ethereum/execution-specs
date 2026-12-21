@@ -16,10 +16,13 @@ from execution_testing import (
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
+    BlockException,
     BuilderPQRegistrationRequest,
     EIPChecklist,
+    Environment,
     FactoryDeployment,
     FeeSystemContractRequest,
+    Fork,
     Header,
     Op,
     Requests,
@@ -29,6 +32,7 @@ from execution_testing import (
     TransactionReceipt,
     TransitionFork,
     ValidatorPQRegistrationRequest,
+    Withdrawal,
     compute_create2_address,
 )
 
@@ -277,3 +281,59 @@ def test_registrations_during_fork(
         )
 
     blockchain_test(pre=pre, blocks=blocks, post=post)
+
+
+@pytest.mark.valid_at_transition_to("Bogota")
+@pytest.mark.exception_test
+@EIPChecklist.BlockLevelConstraint.Test.ForkTransition.AcceptedAfterFork()
+@EIPChecklist.BlockLevelConstraint.Test.ForkTransition.RejectedAfterFork()
+def test_bal_item_allowance_starts_at_fork(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: TransitionFork,
+) -> None:
+    """
+    The `BAL_SYSTEM_ITEMS` allowance starts at the fork block: one item over
+    the cap the gas limit pays for is invalid before the fork and valid at
+    it, and the fork block is still invalid one item over the new cap.
+    """
+    before = fork.fork_at(timestamp=fork.at_timestamp - 1)
+    after = fork.fork_at(timestamp=fork.at_timestamp)
+    gas_limit = before.minimum_block_gas_limit()
+
+    def withdrawals_over_cap(block_fork: Fork) -> list[Withdrawal]:
+        """Return zero-amount withdrawals one item over the fork's cap."""
+        count = (
+            block_fork.block_access_list_item_limit(gas_limit)
+            - block_fork.empty_block_bal_item_count()
+            + 1
+        )
+        return [
+            Withdrawal(
+                index=i,
+                validator_index=0,
+                address=pre.nonexistent_account(),
+                amount=0,
+            )
+            for i in range(count)
+        ]
+
+    over_paid_cap = withdrawals_over_cap(before)
+    blockchain_test(
+        pre=pre,
+        post={},
+        genesis_environment=Environment(gas_limit=gas_limit),
+        blocks=[
+            Block(
+                timestamp=fork.at_timestamp - 1,
+                withdrawals=over_paid_cap,
+                exception=BlockException.BLOCK_ACCESS_LIST_GAS_LIMIT_EXCEEDED,
+            ),
+            Block(
+                timestamp=fork.at_timestamp,
+                withdrawals=withdrawals_over_cap(after),
+                exception=BlockException.BLOCK_ACCESS_LIST_GAS_LIMIT_EXCEEDED,
+            ),
+            Block(timestamp=fork.at_timestamp, withdrawals=over_paid_cap),
+        ],
+    )
