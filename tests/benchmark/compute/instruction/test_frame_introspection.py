@@ -21,7 +21,6 @@ from execution_testing import (
     Fork,
     Frame,
     FrameOutcome,
-    Hash,
     JumpLoopGenerator,
     Op,
     Transaction,
@@ -29,7 +28,9 @@ from execution_testing import (
 
 from tests.benchmark.helper.loops import looped_opcode_count
 from tests.benchmark.helper.transactions import even_transaction_gas
-from tests.bogota.eip8141_frame_transactions.proof_helpers import DIGEST
+from tests.bogota.eip8141_frame_transactions.proof_helpers import (
+    write_claim,
+)
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -111,11 +112,6 @@ def loop_frame_gas(
             Op.TXPARAM,
             Op.TXPARAM(Spec.TXPARAM_BLOB_COUNT),
             id="txparam_blob_count",
-        ),
-        pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_SIG_HASH),
-            id="txparam_sig_hash",
         ),
         pytest.param(
             Op.TXPARAM,
@@ -354,18 +350,30 @@ def test_hasclaim(
     tx_gas_limit: int,
 ) -> None:
     """
-    Benchmark `HASCLAIM` testing for a claim that no proof frame proves,
-    so it compares the claim of every proof frame of the transaction.
+    Benchmark `HASCLAIM` testing for a claim of the greatest length that
+    no proof frame proves, so it compares the claim of every proof frame
+    of the transaction.
     """
     sender = pre.fund_eoa()
     verifier = pre.deploy_contract(code=Op.STOP)
-    key = Hash(1)
-    # Every proof frame claims the same verifier and key, so each one
-    # differs from the claim tested only in its message.
-    attack_block = Op.POP(Op.HASCLAIM(verifier, key, 0))
-    loop = JumpLoopGenerator(attack_block=attack_block).deploy_contracts(
-        pre=pre, fork=fork
+    key = b"\x01" * Spec.MAX_CLAIM_FIELD_LENGTH
+    proven_msg = b"\x02" * Spec.MAX_CLAIM_FIELD_LENGTH
+    # Every proof frame claims the same verifier, key and message, which
+    # differs from the claim tested only in its last byte.
+    setup, length, memory_size = write_claim(key, proven_msg[:-1] + b"\x03")
+    attack_block = Op.POP(
+        Op.HASCLAIM(
+            verifier,
+            0,
+            length,
+            data_size=length,
+            old_memory_size=memory_size,
+            new_memory_size=memory_size,
+        )
     )
+    loop = JumpLoopGenerator(
+        setup=setup, attack_block=attack_block
+    ).deploy_contracts(pre=pre, fork=fork)
 
     def transaction(frame_gas: int, **overrides: Any) -> Transaction:
         return Transaction(
@@ -376,7 +384,7 @@ def test_hasclaim(
                     Frame.proof(
                         target=verifier,
                         key=key,
-                        msg=DIGEST,
+                        msg=proven_msg,
                         proof=b"",
                         code=Op.STOP,
                         gas_limit_delta=0,

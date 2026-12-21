@@ -1164,8 +1164,8 @@ def get_transaction_hash(tx: Bytes | LegacyTransaction) -> Hash32:
     etc.).
 
     A `FrameTransaction` is the exception: its hash is not that of its
-    encoding, but binds its canonical signature hash to the digests of its
-    proofs (see [`compute_frame_transaction_hash`][cfth]).
+    encoding, but its canonical signature hash, which elides its proofs
+    (see [`compute_frame_transaction_hash`][cfth]).
 
     [cfth]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_transaction_hash
     """  # noqa: E501
