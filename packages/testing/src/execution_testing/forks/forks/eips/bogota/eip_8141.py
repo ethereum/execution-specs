@@ -237,13 +237,19 @@ class EIP8141(BaseFork):
     def _frame_protocol_proof_size(cls, frame: FrameGasInfo) -> int:
         """
         Return the length of the proof a `PROOF` frame hands its own
-        target when that target is a protocol verifier, and zero for any
-        other frame.
+        target when that target is the secp256k1 or the leanSPHINCS
+        protocol verifier, and zero for any other frame.
+
+        These are named rather than read from `protocol_verifiers()`: an
+        EIP that adds a protocol verifier specifies its own proof floor.
         """
         if int(frame.mode) != PROOF_FRAME_MODE or frame.target is None:
             return 0
-        protocol_verifiers = {bytes(v) for v in cls.protocol_verifiers()}
-        if bytes(Address(frame.target)) not in protocol_verifiers:
+        proof_floor_verifiers = {
+            bytes(SECP256K1_VERIFIER),
+            bytes(LEANSPHINCS_VERIFIER),
+        }
+        if bytes(Address(frame.target)) not in proof_floor_verifiers:
             return 0
         data = Bytes(frame.data)
         return len(data) - claim_length(data)
