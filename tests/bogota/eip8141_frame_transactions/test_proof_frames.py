@@ -4,8 +4,9 @@ Tests for the `PROOF` frames of
 
 A proof frame leads the frame list and proves a claim
 `(verifier, key, msg)`: its verifier, the frame's resolved target, takes
-`key || msg || proof`, the canonical signature hash standing in for a zero
-`msg`. A protocol verifier is evaluated natively, and a contract verifier
+the claim `k || m || key || msg` followed by the proof, a zero `msg` of 32
+or 40 bytes resolved to the signature hash of that length. A protocol
+verifier is evaluated natively, and a contract verifier
 is called in the pure context. The transaction is invalid unless every
 claim holds, and each proof frame is charged its full execution budget.
 """
