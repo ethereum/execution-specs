@@ -692,8 +692,7 @@ def process_frames(
     context's state gas pool for the state dimension. Unused gas is
     not available to later frames. Between frames the transient
     storage is discarded and the environment's origin is rebound to
-    the caller of the frame about to run. The vouch storage is kept,
-    so a vouch made in one frame serves the frames after it.
+    the caller of the frame about to run. The vouch storage is kept.
 
     A failing frame of an atomic batch unrolls the batch, and the
     remaining batch frames are skipped.
