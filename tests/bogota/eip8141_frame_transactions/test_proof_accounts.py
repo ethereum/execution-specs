@@ -851,11 +851,11 @@ PAY_HELPER_CODE = Conditional(
     ),
 )
 """
-The pay path of the EIP's reference paymaster, the logic of
-`assets/eip-8141/CanonicalPaymasterPay.yul`: called through
-`DELEGATECALL` with `owner || verifier`, it approves the calling paymaster
-as payer when the transaction proves the owner's claim over the canonical
-signature hash, and it refuses a direct call.
+The pay path of the reference paymaster the EIP carried, before it
+dropped its assets, as `assets/eip-8141/CanonicalPaymasterPay.yul`: called
+through `DELEGATECALL` with `owner || verifier`, it approves the calling
+paymaster as payer when the transaction proves the owner's claim over the
+canonical signature hash, and it refuses a direct call.
 """
 
 SELF_PLACEHOLDER = slice(1, 33)
@@ -887,9 +887,9 @@ def pay_helper_initcode() -> Bytes:
 
 def paymaster_code(pay_helper: Address) -> Bytecode:
     """
-    Return the code of a paymaster as the `receive` function of
-    `assets/eip-8141/CanonicalPaymaster.sol` behaves: a call with value
-    deposits, and a call without is the pay frame, passed on to
+    Return the code of a paymaster as the `receive` function of the
+    EIP's former `assets/eip-8141/CanonicalPaymaster.sol` behaves: a call
+    with value deposits, and a call without is the pay frame, passed on to
     `pay_helper` with the stored owner and the secp256k1 verifier.
     """
     pay = (
