@@ -811,8 +811,10 @@ def copy_tx_state(tx_state: TransactionState) -> TransactionState:
     Create a snapshot of the transaction state for rollback.
 
     Deep-copy writes and transient storage.  The parent reference,
-    ``created_accounts``, ``storage_reads``, and ``account_reads``
-    are shared (not rolled back).
+    ``created_accounts``, ``accounts_being_created``, ``storage_reads``,
+    and ``account_reads`` are shared (not rolled back).  The creation
+    that marks an account as being created also unmarks it, whether or
+    not it succeeds, so a rollback has nothing to restore there.
 
     Parameters
     ----------
