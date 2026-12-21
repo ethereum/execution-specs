@@ -50,6 +50,7 @@ from .helpers import (
     recover,
     rejected_input,
     signed_input,
+    signed_input_ending_in_zero,
     store_metered_recovery,
     store_recovery,
     vouch_slot,
@@ -314,19 +315,6 @@ def test_vouch_covers_one_signature(
     state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
 
 
-def _signed_input_ending_in_zero(signer: EOA) -> EcrecoverInput:
-    """
-    Return a signature of `signer` whose last byte is zero, so that the
-    input can be passed one byte short.
-    """
-    for counter in range(1, 2**16):
-        digest = Hash(counter)
-        v, r, s = signer.sign_digest(digest)
-        if s % 256 == 0:
-            return EcrecoverInput(int.from_bytes(digest), v, r, s)
-    raise ValueError("no signature ending in a zero byte found")
-
-
 @pytest.mark.parametrize(
     "input_size",
     [
@@ -346,7 +334,7 @@ def test_vouch_key_from_input_words(
     zero-padded or truncated, and not from the call data as it was passed.
     """
     signer = pre.fund_eoa(code=VOUCH_CODE)
-    signed = _signed_input_ending_in_zero(signer)
+    signed = signed_input_ending_in_zero(signer)
     words = bytes(signed)
     if input_size < INPUT_SIZE:
         passed = words[:input_size]
