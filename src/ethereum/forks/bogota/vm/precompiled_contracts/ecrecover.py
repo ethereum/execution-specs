@@ -19,7 +19,7 @@ from ethereum.exceptions import InvalidSignatureError
 from ethereum.state import Address
 from ethereum.utils.byte import left_pad_zero_bytes
 
-from ...state_tracker import get_account, get_code
+from ...state_tracker import get_account, get_code, get_vouch_storage
 from ...vm import Evm
 from ...vm.gas import GasCosts, charge_gas
 from ...vm.memory import buffer_read
@@ -37,6 +37,11 @@ def ecrecover(evm: Evm) -> None:
     recovery fails or if the account holds code other than an EIP-7702
     delegation designation, `0xef0100 || address`; protocol rules already
     bar such an account from sending transactions with its original key.
+
+    An account holding other code is still returned for a signature it
+    vouches for: one for which its vouch storage, written by `VOUCH`, holds
+    a non-zero value at the hash of the four input words. Looking up the
+    vouch is free and records no access.
     """
     # These imports cause a circular import error
     # if they're not moved inside this method
@@ -92,11 +97,16 @@ def ecrecover(evm: Evm) -> None:
     code = get_code(tx_state, get_account(tx_state, address).code_hash)
 
     # OPERATION
-    # Only empty code and the exact EIP-7702 designation keep the address.
-    if code and not (
+    # Empty code and the exact EIP-7702 designation keep the address.
+    is_permitted = len(code) == 0 or (
         len(code) == EOA_DELEGATED_CODE_LENGTH
         and code[:EOA_DELEGATION_MARKER_LENGTH] == EOA_DELEGATION_MARKER
-    ):
-        return
+    )
+    if not is_permitted:
+        # Any other account is returned only if it vouches for the four
+        # input words, zero-padded or truncated as recovery read them.
+        vouch_key = keccak256(buffer_read(data, U256(0), U256(128)))
+        if get_vouch_storage(tx_state, address, vouch_key) == U256(0):
+            return
 
     evm.output = left_pad_zero_bytes(address, 32)
