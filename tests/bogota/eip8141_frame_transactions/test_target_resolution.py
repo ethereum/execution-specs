@@ -23,6 +23,7 @@ from execution_testing import (
     BalBalanceChange,
     BlockAccessListExpectation,
     Bytecode,
+    DelegationDesignation,
     Environment,
     Fork,
     Frame,
@@ -66,6 +67,9 @@ IN_THE_GAP = Address(0x12)
 
 OFF_THE_CURVE = b"\xff" * 128
 """`BN254_ADD` input that is not a pair of curve points."""
+
+DEFAULT_ACCOUNT = Address(0x8141)
+"""Address EIP-8141 reserves for the default code; it holds no code."""
 
 SLOT_CREATED = 0x01
 """Storage slot a worker contract creates."""
@@ -604,6 +608,65 @@ def test_verify_frame_delegated_to_precompile_target(
     )
 
 
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(Spec.MODE_DEFAULT, id="default_mode"),
+        pytest.param(Spec.MODE_SENDER, id="sender_mode"),
+        pytest.param(Spec.MODE_VERIFY, id="verify_mode"),
+    ],
+)
+def test_delegated_to_default_account_target(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    mode: int,
+) -> None:
+    """
+    Follow a frame target's EIP-7702 designation of `DEFAULT_ACCOUNT` as
+    any other: charge its cold access, run its empty code, and record it
+    in the block access list.
+
+    Running the default code instead would skip that access and that
+    entry, and the `VERIFY` frame, which allows no scope, would revert in
+    it and reject the transaction.
+    """
+    sender = pre.fund_eoa()
+    # Pin the EIP-7702 designation: the ECDSA-disabled one of EIP-7851
+    # would run the default code.
+    authority = pre.fund_eoa(
+        delegation=DEFAULT_ACCOUNT,
+        delegation_designation=DelegationDesignation.ECDSA_ENABLED,
+    )
+    builders: Dict[int, Callable[..., Frame]] = {
+        Spec.MODE_DEFAULT: Frame.default,
+        Spec.MODE_SENDER: Frame.sender,
+        Spec.MODE_VERIFY: partial(Frame.verify, flags=Spec.APPROVE_NONE),
+    }
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            builders[mode](target=authority, delegated=True),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            DEFAULT_ACCOUNT: Account.NONEXISTENT,
+        },
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                DEFAULT_ACCOUNT: BalAccountExpectation.empty(),
+            }
+        ),
+    )
+
+
 FRAME_BUILDERS: Dict[int, Callable[..., Frame]] = {
     Spec.MODE_DEFAULT: Frame.default,
     Spec.MODE_SENDER: Frame.sender,
@@ -1020,6 +1083,11 @@ def verify_frame_approval(
         pytest.param(
             "no_account", marks=pytest.mark.exception_test, id="no_account"
         ),
+        pytest.param(
+            "default_account",
+            marks=pytest.mark.exception_test,
+            id="default_account",
+        ),
         pytest.param("not_delegated", id="not_delegated"),
     ],
 )
@@ -1036,23 +1104,35 @@ def test_verify_frame_account_delegated_to_codeless_target(
     without code, although a proof frame proves that account's
     signature: its `VERIFY` frame follows the designation into empty
     code rather than running the default code, and so approves nothing.
-    An account without code gets the default code, which approves.
+    An EIP-7702 designation of `DEFAULT_ACCOUNT` is no exception. An
+    account without code gets the default code, which approves.
     """
-    delegate_eoa: EOA | None
+    delegate_eoa: EOA | None = None
+    delegation: Address | None
+    designation: DelegationDesignation | None = None
     if delegate == "key_only_account":
         delegate_eoa = pre.fund_eoa()
+        delegation = delegate_eoa
     elif delegate == "no_account":
         delegate_eoa = pre.fund_eoa(amount=0)
+        delegation = delegate_eoa
+    elif delegate == "default_account":
+        delegation = DEFAULT_ACCOUNT
+        # Pin the EIP-7702 designation: the ECDSA-disabled one of EIP-7851
+        # would run the default code.
+        designation = DelegationDesignation.ECDSA_ENABLED
     elif delegate == "not_delegated":
-        delegate_eoa = None
+        delegation = None
     else:
         raise ValueError(delegate)
 
-    if delegate_eoa is None:
+    if delegation is None:
         approver = pre.fund_eoa()
         error = None
     else:
-        approver = pre.fund_eoa(delegation=delegate_eoa)
+        approver = pre.fund_eoa(
+            delegation=delegation, delegation_designation=designation
+        )
         error = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
 
     tx, post = verify_frame_approval(
