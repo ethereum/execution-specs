@@ -40,12 +40,6 @@ SENTINEL = 2**256 - 1
 CONTRACT_CODE = Op.SSTORE(0, 1) + Op.STOP
 """Code other than a delegation designation, so its signer is withheld."""
 
-VOUCH_CODE = Op.TSTORE(Op.CALLDATALOAD(0), Op.CALLDATALOAD(32)) + Op.STOP
-"""
-Code of a signer that writes the value in its second call data word to the
-transient storage key in the first, with no authorization of its own.
-"""
-
 SECP256K1N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 """Order of the secp256k1 group."""
 
@@ -54,14 +48,11 @@ SECP256K1_GX = (
 )
 """x-coordinate of the secp256k1 generator."""
 
-# Memory layout of the callers: the 128-byte input, the output word, the
-# two words handed to a signer running `VOUCH_CODE`, then the success flag
-# of a metered recovery.
+# Memory layout of the callers: the 128-byte input, the output word, then
+# the success flag of a metered recovery.
 INPUT_SIZE = 128
 OUTPUT_OFFSET = INPUT_SIZE
-VOUCH_ARGS_OFFSET = OUTPUT_OFFSET + 32
-VOUCH_ARGS_SIZE = 64
-SUCCESS_OFFSET = VOUCH_ARGS_OFFSET + VOUCH_ARGS_SIZE
+SUCCESS_OFFSET = OUTPUT_OFFSET + 32
 
 
 def fund_signer(pre: Alloc, *, has_code: bool) -> EOA:
@@ -220,41 +211,6 @@ def malleated(ecrecover_input: EcrecoverInput) -> EcrecoverInput:
         v=27 + 28 - ecrecover_input.v,
         r=ecrecover_input.r,
         s=SECP256K1N - ecrecover_input.s,
-    )
-
-
-def vouch_slot(ecrecover_input: EcrecoverInput | bytes) -> int:
-    """
-    Return the transient storage key under which the recovered account
-    vouches for the 128-byte `ecrecover_input`.
-    """
-    words = bytes(ecrecover_input)
-    assert len(words) == INPUT_SIZE, "a vouch covers the four input words"
-    return int.from_bytes(Bytes(Spec.VOUCH_PREFIX + words).keccak256())
-
-
-def write_vouch(
-    account: Address,
-    slot: int,
-    *,
-    value: int = 1,
-    call_opcode: Op = Op.CALL,
-    gas: int | Bytecode = Op.GAS,
-) -> Bytecode:
-    """
-    Call `account`, which runs `VOUCH_CODE`, with `gas` to write `value` to
-    the transient storage key `slot`, leaving whether the call succeeded on
-    the stack.
-    """
-    return (
-        Op.MSTORE(VOUCH_ARGS_OFFSET, slot)
-        + Op.MSTORE(VOUCH_ARGS_OFFSET + 32, value)
-        + call_opcode(
-            gas=gas,
-            address=account,
-            args_offset=VOUCH_ARGS_OFFSET,
-            args_size=VOUCH_ARGS_SIZE,
-        )
     )
 
 

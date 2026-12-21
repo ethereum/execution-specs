@@ -21,9 +21,6 @@ from execution_testing import (
 )
 
 from tests.benchmark.helper.precompile import Precompile, SignerKind
-from tests.bogota.eip8151_account_code_restricted_ecrecover.spec import (
-    Spec as AccountCodeSpec,
-)
 from tests.frontier.precompiles.spec import EcrecoverInput
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
 
@@ -424,54 +421,4 @@ def test_ecrecover_success_warm(
         s_step=s_step,
         expected_output=0 if signer_kind.is_rejected else signer,
         access_list=[AccessList(address=signer, storage_keys=[])],
-    )
-
-
-@pytest.mark.repricing
-@pytest.mark.valid_from("EIP8151")
-@pytest.mark.pre_alloc_mutable
-@pytest.mark.parametrize(
-    "vouch", [pytest.param(1, id="nonzero"), pytest.param(0, id="zero")]
-)
-def test_ecrecover_success_warm_vouch(
-    benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    gas_benchmark_value: int,
-    vouch: int,
-) -> None:
-    """
-    Benchmark ECRECOVER recovering the account running the loop, which
-    writes `vouch` to the signature's vouch slot before every call.
-    """
-    # The vouch slot hashes the prefix and the input, so the input follows
-    # the prefix in memory.
-    prefix_size = len(AccountCodeSpec.VOUCH_PREFIX)
-    memory = RecoveryMemory(base=prefix_size)
-    vouch_slot = Op.SHA3(0, memory.s_step, data_size=memory.s_step)
-    # `PUSH1` even for a zero vouch, so both runs execute the same code.
-    body = Op.TSTORE(vouch_slot, Op.PUSH1(vouch)) + stepping_recovery(
-        memory, returns_address=bool(vouch)
-    )
-    code = recovery_loop(
-        setup=Op.MSTORE(
-            0, AccountCodeSpec.VOUCH_PREFIX, new_memory_size=prefix_size
-        ),
-        body=body,
-        recovery_gas=fork.ecrecover_gas(recovered=True, address_warm=True),
-        memory=memory,
-    )
-    signer = pre.fund_eoa(code=code)
-
-    signature, s_step = stepping_input(signer)
-    benchmark_recovery(
-        benchmark_test,
-        pre,
-        fork,
-        gas_benchmark_value,
-        code=code,
-        input_at=lambda index: stepped(signature, s_step, index),
-        s_step=s_step,
-        expected_output=signer if vouch else 0,
-        to=signer,
     )
