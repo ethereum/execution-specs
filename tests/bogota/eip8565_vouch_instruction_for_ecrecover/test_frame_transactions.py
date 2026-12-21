@@ -9,9 +9,6 @@ storage is discarded between frames. A frame that fails and an atomic
 batch that is unrolled restore the vouch storage with the state.
 """
 
-from dataclasses import dataclass
-from typing import Any
-
 import pytest
 from execution_testing import (
     Account,
@@ -45,6 +42,8 @@ from .helpers import (
     HALTING_CALL_GAS,
     LOAD_INPUT,
     VOUCH_CODE,
+    Target,
+    deploy_probe,
     store_recovery,
     vouch_key,
     write_vouch,
@@ -61,36 +60,6 @@ frame_modes = [
     pytest.param(Spec8141.MODE_SENDER, id="sender"),
 ]
 """Modes of a frame that is not static, so that its target can vouch."""
-
-
-@dataclass(frozen=True)
-class Target:
-    """
-    A contract a frame targets: its address, its code, which prices a
-    frame whose receipt is checked, and the storage it holds if its frame
-    is kept.
-    """
-
-    address: Address
-    code: Bytecode
-    storage: Storage
-
-    @property
-    def account(self) -> Account:
-        """Return the account expected after a kept frame."""
-        return Account(storage=self.storage)
-
-    def frame(self, fork: Fork | None = None, **overrides: Any) -> Frame:
-        """
-        Return a `DEFAULT` frame targeting the contract. Given a `fork`,
-        the frame's receipt expects the state gas of the contract's code,
-        and leaves the execution gas open.
-        """
-        overrides.setdefault("target", self.address)
-        if fork is not None:
-            overrides.setdefault("code", self.code)
-            overrides.setdefault("pin_gas", False)
-        return Frame(**overrides)
 
 
 def deploy_writer(
@@ -111,25 +80,6 @@ def deploy_writer(
         storage.store_next(1, "vouch_call"),
         write_vouch(signer, key, value=value),
     )
-    if then is not None:
-        code += then
-    return Target(pre.deploy_contract(code), code, storage)
-
-
-def deploy_probe(
-    pre: Alloc,
-    output: int | Address,
-    *,
-    label: str,
-    then: Bytecode | None = None,
-) -> Target:
-    """
-    Deploy a frame target that recovers the input in its frame's data,
-    expecting `output`, with `SENTINEL` for empty output, and then runs
-    `then`.
-    """
-    storage = Storage()
-    code = LOAD_INPUT + store_recovery(storage, output, label=label)
     if then is not None:
         code += then
     return Target(pre.deploy_contract(code), code, storage)

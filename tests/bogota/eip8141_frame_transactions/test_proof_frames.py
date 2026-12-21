@@ -1785,6 +1785,7 @@ STATIC_CONTEXT_HALTING_OPS = [
     Op.CREATE,
     Op.CREATE2,
     Op.SELFDESTRUCT,
+    Op.SETSELFDELEGATE,
 ]
 """State writes, which halt as in any static call."""
 

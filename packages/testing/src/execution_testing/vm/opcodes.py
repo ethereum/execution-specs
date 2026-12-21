@@ -5274,6 +5274,67 @@ class Opcodes(Opcode, Enum):
     Source: [evm.codes/#A4](https://www.evm.codes/#A4)
     """
 
+    SETSELFDELEGATE = Opcode(
+        0xA7,
+        popped_stack_items=1,
+        kwargs=["delegate_address"],
+        terminating=True,
+        metadata={
+            "indicator_unchanged": False,
+            "authority_being_created": False,
+            "indicator_deposited": False,
+        },
+    )
+    """
+    SETSELFDELEGATE(delegate_address)
+    ----
+
+    Description
+    ----
+    Record `0xef0101 || delegate_address`, an ECDSA-disabled delegation,
+    as the current account's pending delegation indicator and end the
+    frame as an empty `RETURN` would. The indicator is written to the
+    account's code when the top-level frame ends successfully, or when
+    the creation completes if the account is being created. Halts in a
+    static context, in an account whose code is not a delegation
+    indicator unless the account is being created, and on a zero
+    `delegate_address`
+
+    Inputs
+    ----
+    - delegate_address: 20-byte address the account delegates to
+
+    Outputs
+    ----
+    - None
+
+    Fork
+    ----
+    Bogota
+
+    Gas
+    ----
+    - static_gas = 100
+    - dynamic_gas = 9000 unless `0xef0101 || delegate_address` is the
+      account's pending indicator, or its code if none is pending, or
+      the account is being created
+    - the creation of the account charges the deposit of the 23-byte
+      indicator when its initcode completes
+
+    Metadata
+    ----
+    - indicator_unchanged: whether `0xef0101 || delegate_address` is the
+      account's pending indicator, or its code if none is pending
+      (default: False)
+    - authority_being_created: whether the account's initcode is running,
+      so the write is not charged (default: False)
+    - indicator_deposited: whether to add the code deposit of the
+      indicator, which the creation charges when the initcode completes
+      with the indicator pending, once per creation (default: False)
+
+    Source: [EIP-7851](https://eips.ethereum.org/EIPS/eip-7851)
+    """
+
     DUPN = Opcode(
         0xE6,
         pushed_stack_items=1,

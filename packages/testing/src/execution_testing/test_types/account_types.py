@@ -179,9 +179,9 @@ class P256Signer(Address, Signer):
 
     Signs the proofs of EIP-8141 proof frames for a contract verifier: no
     protocol verifier checks P-256 signatures, so a proof frame for this
-    signer must name its verifier as `target`. A P256 key cannot
-    authorize a transaction through the default code, so an account using
-    it needs code of its own.
+    signer must name its verifier as `target`. An account it authorizes
+    needs code of its own, or is a keyed account whose stored key names
+    that verifier.
     """
 
     proof_verifier: ClassVar[Optional[Address]] = None
@@ -233,8 +233,8 @@ class LeanSphincsKey(Bytes, Signer):
     key, `PK.seed || PK.root`, which is the `key` of its claims.
 
     Signs the proofs of EIP-8141 proof frames for the leanSPHINCS
-    verifier. A leanSPHINCS key cannot authorize a transaction through the
-    default code, so an account using it needs code of its own.
+    verifier. An account it authorizes needs code of its own, or is a
+    keyed account whose stored key it is.
     """
 
     proof_verifier: ClassVar[Address] = LEANSPHINCS_VERIFIER

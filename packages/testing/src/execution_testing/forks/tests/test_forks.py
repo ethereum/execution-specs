@@ -504,6 +504,26 @@ def test_ecrecover_gas_at_transition() -> None:
     )
 
 
+def test_setselfdelegate_starts_at_the_transition() -> None:
+    """
+    `SETSELFDELEGATE` is valid, and charges its EIP-7851 access and write
+    costs, only once EIP-7851 is enabled.
+    """
+    fork = AmsterdamToBogotaAtTime15k
+    before = fork.fork_at(timestamp=14_999)
+    after = fork.fork_at(timestamp=15_000)
+    assert not before.is_eip_enabled(7851)
+    assert after.is_eip_enabled(7851)
+    assert Opcodes.SETSELFDELEGATE not in before.valid_opcodes()
+    assert Opcodes.SETSELFDELEGATE in after.valid_opcodes()
+    assert before.gas_costs().OPCODE_SETSELFDELEGATE_ACCESS == 0
+    assert before.gas_costs().OPCODE_SETSELFDELEGATE_WRITE == 0
+    # SETSELFDELEGATE_ACCESS_GAS and SETSELFDELEGATE_WRITE_GAS of EIP-7851.
+    assert after.gas_costs().OPCODE_SETSELFDELEGATE_ACCESS == 100
+    assert after.gas_costs().OPCODE_SETSELFDELEGATE_WRITE == 9_000
+    assert Opcodes.SETSELFDELEGATE.terminating
+
+
 @pytest.mark.parametrize("fork", sorted(ALL_FORKS, key=str), ids=str)
 def test_system_contract_request_types(fork: Fork) -> None:
     """
