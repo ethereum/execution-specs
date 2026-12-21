@@ -665,3 +665,67 @@ def test_fixed_owner_multisig(
         },
         tx=tx,
     )
+
+
+DEVNET_0_VOUCH_PREFIX = bytes.fromhex(
+    "0a49df071b52ad385cf3b868cfb9a22dcb15cf05316eb181a1c94a3b7ef68e19"
+)
+"""Key prefix of the hegota-devnet-0 vouch: `keccak256(b"EIP-8151 vouch")`."""
+
+TSTORE_CODE = Op.TSTORE(Op.CALLDATALOAD(0), Op.CALLDATALOAD(32)) + Op.STOP
+"""Code writing its second call data word to the transient key in the first."""
+
+TSTORE_ARGS_OFFSET = 256
+
+
+@pytest.mark.parametrize(
+    "key_prefix",
+    [
+        # The key under which hegota-devnet-0 returned the signer.
+        pytest.param(DEVNET_0_VOUCH_PREFIX, id="devnet-0-key"),
+        # The EIP-8565 vouch key, which lives in vouch storage instead.
+        pytest.param(b"", id="unprefixed-key"),
+    ],
+)
+@pytest.mark.pre_alloc_mutable
+def test_transient_storage_does_not_vouch(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    key_prefix: bytes,
+) -> None:
+    """
+    Test that a signer with code stays withheld while its own transient
+    storage holds a non-zero value under a key derived from the input, so
+    that the hegota-devnet-0 transient storage vouch is no back door. This
+    is apart from the vouch of EIP-8565, which has storage of its own.
+    """
+    signer = pre.fund_eoa(code=TSTORE_CODE)
+    signed = signed_input(signer)
+    key = Bytes(key_prefix + bytes(signed)).keccak256()
+
+    storage = Storage()
+    caller = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, INPUT_SIZE)
+        + Op.MSTORE(TSTORE_ARGS_OFFSET, key)
+        + Op.MSTORE(TSTORE_ARGS_OFFSET + 32, 1)
+        + Op.SSTORE(
+            storage.store_next(1, "tstore_call"),
+            Op.CALL(
+                gas=Op.GAS,
+                address=signer,
+                args_offset=TSTORE_ARGS_OFFSET,
+                args_size=64,
+            ),
+        )
+        + Op.MSTORE(OUTPUT_OFFSET, SENTINEL)
+        + Op.SSTORE(storage.store_next(1, "success"), recover())
+        + Op.SSTORE(storage.store_next(0, "returndatasize"), Op.RETURNDATASIZE)
+        + Op.SSTORE(
+            storage.store_next(SENTINEL, "output"), Op.MLOAD(OUTPUT_OFFSET)
+        ),
+        storage=storage.canary(),
+    )
+
+    tx = Transaction(to=caller, data=signed, sender=pre.fund_eoa())
+
+    state_test(pre=pre, post={caller: Account(storage=storage)}, tx=tx)
