@@ -69,6 +69,8 @@ def test_block_gas_limit_below_minimum(
                     BlockException.BLOCK_ACCESS_LIST_GAS_LIMIT_EXCEEDED,
                 ]
                 if fork.is_eip_enabled(7928)
+                and fork.block_access_list_item_limit(gas_limit)
+                < fork.empty_block_bal_item_count()
                 else BlockException.INVALID_GASLIMIT
             )
         else:
