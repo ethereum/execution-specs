@@ -680,7 +680,8 @@ def execute_default_code(
     resolved target, charged to the frame's meter.
 
     A frame whose operation reverts or halts keeps none of its state
-    changes or charges, and a halted frame consumes its execution budget.
+    changes or state gas, and a halted frame consumes its execution
+    budget.
     On success the frame's accesses are committed back to the journal's
     warm sets, and its refunds are kept.
     """
