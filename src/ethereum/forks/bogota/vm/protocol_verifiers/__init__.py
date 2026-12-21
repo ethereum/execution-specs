@@ -11,8 +11,9 @@ EVM code and without reading state. The verifier takes the frame's
 resolved claim, `k || m || key || msg`, followed by its proof. If the
 frame's remaining execution gas does not cover the verifier's cost, the
 claim fails without verification. Otherwise the claim holds if and only
-if the verifier accepts its input: both verifiers require a 32-byte
-`msg`, and `proof` must be a valid signature of `msg` under `key`.
+if the verifier accepts its input: the secp256k1 verifier requires a
+32-byte `msg` and the leanSPHINCS verifier a 40-byte one, and `proof`
+must be a valid signature of `msg` under `key`.
 
 [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
 [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
