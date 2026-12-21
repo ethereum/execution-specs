@@ -35,6 +35,7 @@ from .helpers import (
     OUTPUT_OFFSET,
     SENTINEL,
     fund_signer,
+    fund_signer_as,
     recover,
     recoverable_for_any_v,
     recovered_ignoring_v,
@@ -161,11 +162,12 @@ def test_frame_signer_warmth(
 
 
 @pytest.mark.parametrize(
-    "owner_has_code",
+    "owner_code",
     [
-        pytest.param(False, id="balance-only"),
+        pytest.param("balance-only", id="balance-only"),
+        pytest.param("delegated", id="delegated"),
         pytest.param(
-            True,
+            "contract",
             id="contract",
             marks=[pytest.mark.pre_alloc_mutable, pytest.mark.exception_test],
         ),
@@ -174,14 +176,15 @@ def test_frame_signer_warmth(
 def test_verify_frame_recovers_owner(
     state_test: StateTestFiller,
     pre: Alloc,
-    owner_has_code: bool,
+    owner_code: str,
 ) -> None:
     """
     Test that a contract sender whose `VERIFY` frame approves only when
     ecrecover returns its owner invalidates the transaction once the
     owner has code that is not a delegation designation.
     """
-    owner = fund_signer(pre, has_code=owner_has_code)
+    owner = fund_signer_as(pre, owner_code)
+    owner_has_code = owner_code == "contract"
     sender = pre.deploy_contract(
         Op.CALLDATACOPY(0, 0, INPUT_SIZE)
         + Op.POP(recover())

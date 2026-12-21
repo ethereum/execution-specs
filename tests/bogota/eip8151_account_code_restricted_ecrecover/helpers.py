@@ -6,6 +6,7 @@ tests.
 
 from dataclasses import replace
 
+import pytest
 from execution_testing import (
     EOA,
     Address,
@@ -40,12 +41,6 @@ SENTINEL = 2**256 - 1
 CONTRACT_CODE = Op.SSTORE(0, 1) + Op.STOP
 """Code other than a delegation designation, so its signer is withheld."""
 
-VOUCH_CODE = Op.TSTORE(Op.CALLDATALOAD(0), Op.CALLDATALOAD(32)) + Op.STOP
-"""
-Code of a signer that writes the value in its second call data word to the
-transient storage key in the first, with no authorization of its own.
-"""
-
 SECP256K1N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 """Order of the secp256k1 group."""
 
@@ -54,14 +49,11 @@ SECP256K1_GX = (
 )
 """x-coordinate of the secp256k1 generator."""
 
-# Memory layout of the callers: the 128-byte input, the output word, the
-# two words handed to a signer running `VOUCH_CODE`, then the success flag
-# of a metered recovery.
+# Memory layout of the callers: the 128-byte input, the output word, then
+# the success flag of a metered recovery.
 INPUT_SIZE = 128
 OUTPUT_OFFSET = INPUT_SIZE
-VOUCH_ARGS_OFFSET = OUTPUT_OFFSET + 32
-VOUCH_ARGS_SIZE = 64
-SUCCESS_OFFSET = VOUCH_ARGS_OFFSET + VOUCH_ARGS_SIZE
+SUCCESS_OFFSET = OUTPUT_OFFSET + 32
 
 
 def fund_signer(pre: Alloc, *, has_code: bool) -> EOA:
@@ -72,6 +64,31 @@ def fund_signer(pre: Alloc, *, has_code: bool) -> EOA:
     if has_code:
         return pre.fund_eoa(code=CONTRACT_CODE)
     return pre.fund_eoa()
+
+
+def fund_signer_as(pre: Alloc, signer_code: str) -> EOA:
+    """Fund a signer holding the kind of code the case names."""
+    if signer_code == "balance-only":
+        return pre.fund_eoa()
+    elif signer_code == "delegated":
+        return pre.fund_eoa(delegation=pre.deploy_contract(Op.STOP))
+    elif signer_code == "contract":
+        return pre.fund_eoa(code=CONTRACT_CODE)
+    else:
+        raise ValueError(f"unknown signer_code: {signer_code}")
+
+
+signer_code_cases = pytest.mark.parametrize(
+    "signer_code",
+    [
+        pytest.param("balance-only", id="balance-only"),
+        pytest.param("delegated", id="delegated"),
+        pytest.param(
+            "contract", id="contract", marks=pytest.mark.pre_alloc_mutable
+        ),
+    ],
+)
+"""Signers that are returned, and one that is withheld for its code."""
 
 
 def signed_input(signer: EOA, *, v: int | None = None) -> EcrecoverInput:
@@ -139,29 +156,26 @@ REJECTED_INPUTS = (
 
 
 def rejected_input(
-    pre: Alloc, rejection: str, *, code: Bytecode | None = None
+    pre: Alloc, rejection: str
 ) -> tuple[EcrecoverInput, tuple[Address, ...]]:
     """
     Return an input that ecrecover rejects at one check, and every address
-    a precompile skipping or loosening that check could recover from it,
-    each holding `code` when one is given.
+    a precompile skipping or loosening that check could recover from it.
     """
     if rejection in ("v-recovery-id-0", "v-recovery-id-1"):
         # The raw recovery id: read as one, or mapped by its parity as `v`
         # would be, it recovers the signer or the other recovery id's key.
         recovery_id = int(rejection[-1])
-        signer = pre.fund_eoa(code=code)
+        signer = pre.fund_eoa()
         signed = signed_input(signer)
         if signed.v - 27 != recovery_id:
             # The malleated form recovers the signer under the other id.
             signed = malleated(signed)
         other = recovered_ignoring_v(replace(signed, v=55 - signed.v))
-        if code is not None:
-            pre.deploy_contract(code, address=other)
         return replace(signed, v=signed.v - 27), (signer, other)
     if rejection == "v-high-bytes":
         # The right `v` with its high bytes set recovers only the signer.
-        signer = pre.fund_eoa(code=code)
+        signer = pre.fund_eoa()
         signed = signed_input(signer)
         return replace(signed, v=signed.v + 256), (signer,)
     recoverable = recoverable_for_any_v(27)
@@ -182,9 +196,6 @@ def rejected_input(
         recovered_ignoring_v(replace(recoverable, v=27 + recovery_id))
         for recovery_id in range(4)
     )
-    if code is not None:
-        for address in recovered:
-            pre.deploy_contract(code, address=address)
     return ecrecover_input, recovered
 
 
@@ -223,69 +234,6 @@ def malleated(ecrecover_input: EcrecoverInput) -> EcrecoverInput:
     )
 
 
-def vouch_slot(ecrecover_input: EcrecoverInput | bytes) -> int:
-    """
-    Return the transient storage key under which the recovered account
-    vouches for the 128-byte `ecrecover_input`.
-    """
-    words = bytes(ecrecover_input)
-    assert len(words) == INPUT_SIZE, "a vouch covers the four input words"
-    return int.from_bytes(Bytes(Spec.VOUCH_PREFIX + words).keccak256())
-
-
-def write_vouch(
-    account: Address,
-    slot: int,
-    *,
-    value: int = 1,
-    call_opcode: Op = Op.CALL,
-    gas: int | Bytecode = Op.GAS,
-) -> Bytecode:
-    """
-    Call `account`, which runs `VOUCH_CODE`, with `gas` to write `value` to
-    the transient storage key `slot`, leaving whether the call succeeded on
-    the stack.
-    """
-    return (
-        Op.MSTORE(VOUCH_ARGS_OFFSET, slot)
-        + Op.MSTORE(VOUCH_ARGS_OFFSET + 32, value)
-        + call_opcode(
-            gas=gas,
-            address=account,
-            args_offset=VOUCH_ARGS_OFFSET,
-            args_size=VOUCH_ARGS_SIZE,
-        )
-    )
-
-
-def store_recovery(
-    storage: Storage,
-    output: int | Address,
-    *,
-    label: str,
-    success: bool = True,
-    call_opcode: Op = Op.STATICCALL,
-    gas: int | Bytecode = Op.GAS,
-    args_size: int = INPUT_SIZE,
-) -> Bytecode:
-    """
-    Call ecrecover on the input at the start of memory and store whether the
-    call succeeded and the output word, expecting `success` and `output`.
-    Expect `SENTINEL` for empty output.
-    """
-    return (
-        Op.MSTORE(OUTPUT_OFFSET, SENTINEL)
-        + Op.SSTORE(
-            storage.store_next(int(success), f"{label}_success"),
-            recover(call_opcode, gas=gas, args_size=args_size),
-        )
-        + Op.SSTORE(
-            storage.store_next(output, f"{label}_output"),
-            Op.MLOAD(OUTPUT_OFFSET),
-        )
-    )
-
-
 def store_metered_recovery(
     storage: Storage,
     fork: Fork,
@@ -299,9 +247,11 @@ def store_metered_recovery(
     args_size: int = INPUT_SIZE,
 ) -> Bytecode:
     """
-    Do what `store_recovery` does, and first store the gas the precompile
-    consumed, expecting `gas_consumed`: a call forwarding more than the
-    price gets the rest back, and one that runs out of gas spends it all.
+    Call ecrecover on the input at the start of memory and store the gas
+    the precompile consumed, whether the call succeeded and the output word,
+    expecting `gas_consumed`, `success` and `output`, with `SENTINEL` for
+    empty output. A call forwarding more than the price gets the rest back,
+    and one that runs out of gas spends it all.
     """
     call = Op.MSTORE(
         SUCCESS_OFFSET,
