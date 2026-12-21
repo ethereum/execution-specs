@@ -786,13 +786,15 @@ def test_a_nested_creation_deposits_its_own_indicator(
 def test_an_account_created_and_self_destructed_is_deleted(
     state_test: StateTestFiller,
     pre: Alloc,
+    fork: Fork,
     create_opcode: Op,
 ) -> None:
     """
     Delete an account whose initcode records an indicator and then
     self-destructs: the creation deposits the indicator, which the
     account holds until the transaction ends, and EIP-6780 deletes the
-    account all the same.
+    account all the same. Under EIP-4758, which deletes nothing, the
+    account keeps the indicator.
     """
     heir = pre.fund_eoa(amount=0)
     delegate = pre.deploy_contract(code=Op.STOP)
@@ -817,7 +819,11 @@ def test_an_account_created_and_self_destructed_is_deleted(
         tx=Transaction(sender=pre.fund_eoa(), to=factory, data=initcode),
         post={
             factory: Account(storage=storage),
-            created: Account.NONEXISTENT,
+            created: (
+                Account(code=disabled(delegate), balance=0)
+                if fork.is_eip_enabled(4758)
+                else Account.NONEXISTENT
+            ),
             heir: Account(balance=7),
         },
     )
@@ -1062,13 +1068,15 @@ def test_create_opcode_charges_the_deposit(
 def test_the_created_account_redelegates_then_self_destructs(
     state_test: StateTestFiller,
     pre: Alloc,
+    fork: Fork,
     create_opcode: Op,
 ) -> None:
     """
     Delete an account that is created with an indicator and whose
     delegate then redelegates and self-destructs in the same transaction:
     the end of the top-level frame writes the new indicator before
-    EIP-6780 deletes the account.
+    EIP-6780 deletes the account. Under EIP-4758, which deletes nothing,
+    the account keeps the new indicator.
     """
     heir = pre.fund_eoa(amount=0)
     # Redelegates to the first word of its calldata, and self-destructs
@@ -1115,7 +1123,11 @@ def test_the_created_account_redelegates_then_self_destructs(
         ),
         post={
             factory: Account(storage=storage),
-            created: Account.NONEXISTENT,
+            created: (
+                Account(code=disabled(new_delegate), balance=0)
+                if fork.is_eip_enabled(4758)
+                else Account.NONEXISTENT
+            ),
             heir: Account(balance=7),
         },
     )

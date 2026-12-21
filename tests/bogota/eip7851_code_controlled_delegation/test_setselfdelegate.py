@@ -1215,13 +1215,14 @@ def test_accepts_a_protocol_verifier_delegate(
 def test_accepts_a_delegate_created_in_the_transaction(
     state_test: StateTestFiller,
     pre: Alloc,
+    fork: Fork,
     create_opcode: Op,
     self_destructs: bool,
 ) -> None:
     """
     Write a delegate created earlier in the same transaction, also one
     that then self-destructs, which EIP-6780 lets delete its account in
-    the transaction that created it.
+    the transaction that created it, and EIP-4758 does not.
     """
     wallet = pre.deploy_contract(code=WALLET)
     account = pre.fund_eoa(delegation=wallet)
@@ -1252,7 +1253,7 @@ def test_accepts_a_delegate_created_in_the_transaction(
             storage={1: 1},
         ),
     }
-    if self_destructs:
+    if self_destructs and not fork.is_eip_enabled(4758):
         post[created] = Account.NONEXISTENT
     else:
         post[created] = Account(code=deployed)
