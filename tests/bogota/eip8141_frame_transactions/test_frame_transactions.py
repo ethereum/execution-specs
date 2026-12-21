@@ -504,17 +504,17 @@ def test_call_revert_above_approve_discards_the_approval(
 
 
 STATIC_APPROVAL_CASES = [
-    pytest.param(Frame.verify, False, id="verify_frame-approve"),
+    pytest.param(Frame.verify, False, id="approve-verify_frame"),
     pytest.param(
         Frame.verify,
         True,
-        id="verify_frame-sstore_then_approve",
+        id="sstore_then_approve-verify_frame",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
         Frame.default,
         False,
-        id="default_frame-approve",
+        id="approve-default_frame",
         marks=pytest.mark.exception_test,
     ),
 ]
@@ -596,7 +596,7 @@ def test_approve_inside_staticcall(
         pytest.param(
             Frame.sender,
             False,
-            id="sender_frame-approve",
+            id="approve-sender_frame",
             marks=pytest.mark.exception_test,
         ),
     ],

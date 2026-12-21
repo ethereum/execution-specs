@@ -1140,6 +1140,11 @@ def test_total_gas_limit_cap_from_state_gas(
     )
 
 
+@pytest.mark.execute(
+    pytest.mark.skip(
+        reason="Requires block gas limit above TX_MAX_TOTAL_GAS_LIMIT"
+    )
+)
 @pytest.mark.parametrize("anchor,cap_excess,error", TOTAL_GAS_CAP_CASES)
 def test_total_gas_limit_cap_from_state_gas_transaction(
     transaction_test: TransactionTestFiller,
