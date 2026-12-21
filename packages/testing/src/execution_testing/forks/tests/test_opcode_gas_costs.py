@@ -144,6 +144,24 @@ from ..helpers import Fork
             Bogota.gas_costs().OPCODE_SETSELFDELEGATE_ACCESS,
             id="setselfdelegate_indicator_unchanged",
         ),
+        pytest.param(
+            Bogota,
+            Op.SETSELFDELEGATE(authority_being_created=True),
+            Bogota.gas_costs().OPCODE_SETSELFDELEGATE_ACCESS,
+            id="setselfdelegate_authority_being_created",
+        ),
+        pytest.param(
+            Bogota,
+            Op.SETSELFDELEGATE(
+                authority_being_created=True, indicator_deposited=True
+            ),
+            Bogota.gas_costs().OPCODE_SETSELFDELEGATE_ACCESS
+            # The deposit of the 23-byte indicator: one word hashed and
+            # its state gas.
+            + Bogota.gas_costs().OPCODE_KECCAK256_PER_WORD
+            + Bogota.code_deposit_state_gas(code_size=23),
+            id="setselfdelegate_indicator_deposited",
+        ),
         # CODECOPY tests
         pytest.param(
             Osaka,
