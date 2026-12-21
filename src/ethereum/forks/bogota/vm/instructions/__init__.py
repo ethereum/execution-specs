@@ -209,6 +209,9 @@ class Ops(enum.Enum):
     LOG3 = 0xA3
     LOG4 = 0xA4
 
+    # Vouch Operations
+    VOUCH = 0xA5
+
     # Frame Transaction Operations
     APPROVE = 0xAA
     TXPARAM = 0xB0
@@ -295,6 +298,7 @@ op_implementation: Dict[Ops, Callable] = {
     Ops.SSTORE: storage_instructions.sstore,
     Ops.TLOAD: storage_instructions.tload,
     Ops.TSTORE: storage_instructions.tstore,
+    Ops.VOUCH: storage_instructions.vouch,
     Ops.JUMP: control_flow_instructions.jump,
     Ops.JUMPI: control_flow_instructions.jumpi,
     Ops.PC: control_flow_instructions.pc,

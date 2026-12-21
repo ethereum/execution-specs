@@ -176,3 +176,4 @@ class GasCosts:
     OPCODE_CLZ: int = 0
     OPCODE_TLOAD: int = 0
     OPCODE_TSTORE: int = 0
+    OPCODE_VOUCH: int = 0

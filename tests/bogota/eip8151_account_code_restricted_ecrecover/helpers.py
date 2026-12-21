@@ -156,26 +156,29 @@ REJECTED_INPUTS = (
 
 
 def rejected_input(
-    pre: Alloc, rejection: str
+    pre: Alloc, rejection: str, *, code: Bytecode | None = None
 ) -> tuple[EcrecoverInput, tuple[Address, ...]]:
     """
     Return an input that ecrecover rejects at one check, and every address
-    a precompile skipping or loosening that check could recover from it.
+    a precompile skipping or loosening that check could recover from it,
+    each holding `code` when one is given.
     """
     if rejection in ("v-recovery-id-0", "v-recovery-id-1"):
         # The raw recovery id: read as one, or mapped by its parity as `v`
         # would be, it recovers the signer or the other recovery id's key.
         recovery_id = int(rejection[-1])
-        signer = pre.fund_eoa()
+        signer = pre.fund_eoa(code=code)
         signed = signed_input(signer)
         if signed.v - 27 != recovery_id:
             # The malleated form recovers the signer under the other id.
             signed = malleated(signed)
         other = recovered_ignoring_v(replace(signed, v=55 - signed.v))
+        if code is not None:
+            pre.deploy_contract(code, address=other)
         return replace(signed, v=signed.v - 27), (signer, other)
     if rejection == "v-high-bytes":
         # The right `v` with its high bytes set recovers only the signer.
-        signer = pre.fund_eoa()
+        signer = pre.fund_eoa(code=code)
         signed = signed_input(signer)
         return replace(signed, v=signed.v + 256), (signer,)
     recoverable = recoverable_for_any_v(27)
@@ -196,6 +199,9 @@ def rejected_input(
         recovered_ignoring_v(replace(recoverable, v=27 + recovery_id))
         for recovery_id in range(4)
     )
+    if code is not None:
+        for address in recovered:
+            pre.deploy_contract(code, address=address)
     return ecrecover_input, recovered
 
 

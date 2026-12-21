@@ -1465,3 +1465,16 @@ def test_min_gas_for_call_forward(fork: Type[BaseFork], gas: int) -> None:
     assert fork.max_call_gas_forwarded(available_gas) >= gas
     if available_gas > 0:
         assert fork.max_call_gas_forwarded(available_gas - 1) < gas
+
+
+def test_vouch_opcode_at_transition() -> None:
+    """Test that VOUCH becomes a valid opcode, priced as TSTORE, at Bogota."""
+    fork = AmsterdamToBogotaAtTime15k
+    before = fork.fork_at(timestamp=14_999)
+    after = fork.fork_at(timestamp=15_000)
+    assert not before.is_eip_enabled(8565)
+    assert after.is_eip_enabled(8565)
+    assert Opcodes.VOUCH not in before.valid_opcodes()
+    assert Opcodes.VOUCH in after.valid_opcodes()
+    assert after.opcode_gas_map()[Opcodes.VOUCH] == 100
+    assert after.gas_costs().OPCODE_VOUCH == after.gas_costs().OPCODE_TSTORE
