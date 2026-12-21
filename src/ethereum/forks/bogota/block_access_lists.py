@@ -27,6 +27,12 @@ from .exceptions import BlockAccessListGasLimitExceededError
 from .fork_types import BlockAccessIndex
 from .state_tracker import BlockState, TransactionState, get_code
 
+BAL_SYSTEM_ITEMS = Uint(12000)
+"""
+Items a block access list may hold on top of those the block gas limit pays
+for. They absorb the items of system calls, which pay no block gas.
+"""
+
 
 @final
 @slotted_freezable
@@ -861,7 +867,8 @@ def validate_block_access_list_gas_limit(
     Validate that the block access list does not exceed the gas limit.
 
     The total number of items (addresses + unique storage keys) must not
-    exceed ``block_gas_limit // GAS_BLOCK_ACCESS_LIST_ITEM``.
+    exceed ``block_gas_limit // GAS_BLOCK_ACCESS_LIST_ITEM +
+    BAL_SYSTEM_ITEMS``.
     """
     from .vm.gas import GasCosts
 
@@ -881,9 +888,11 @@ def validate_block_access_list_gas_limit(
         # Count each unique storage key as one item
         bal_items += ulen(unique_slots)
 
-    if bal_items > block_gas_limit // GasCosts.BLOCK_ACCESS_LIST_ITEM:
+    max_items = (
+        block_gas_limit // GasCosts.BLOCK_ACCESS_LIST_ITEM + BAL_SYSTEM_ITEMS
+    )
+    if bal_items > max_items:
         raise BlockAccessListGasLimitExceededError(
             f"Block access list exceeds gas limit, {bal_items} items "
-            f"exceeds limit of "
-            f"{block_gas_limit // GasCosts.BLOCK_ACCESS_LIST_ITEM}."
+            f"exceeds limit of {max_items}."
         )

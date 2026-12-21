@@ -210,7 +210,10 @@ SIXTEEN_ADDRS_BRANCH4: Final = (
     82519,
 )
 
-ADDR_EXT_MERGE_TRIO: Final = (65755, 66515, 66334)
+# EXT_MERGE_TRIO's rule over addresses, with the first nibble free of the
+# genesis, sender and coinbase accounts on every fork from Osaka (from Bogota
+# the EIP-8483 predeploys occupy 3, 5 and 8, ruling out nibble 5).
+ADDR_EXT_MERGE_TRIO: Final = (65888, 66716, 65550)
 
 # Smallest addresses outside TWO_ADDRS_EXT4 sharing exactly 1 and exactly
 # 3 nibbles with both: controlled branch parents above the mined group.
@@ -219,8 +222,9 @@ TWO_ADDRS_EXT4_SIBLING_DEPTH3: Final = 68252
 
 # EXT_ABOVE_DEEP_BRANCH's rule over addresses, with n restricted to 1 or
 # e: the first nibbles n and n + 1 must be free of the genesis, sender and
-# coinbase accounts on every fork from Osaka. Prefixes 10, 1f0, 1f8,
-# 201b4 (x2), 201b0, 201c; the sibling 200.
+# coinbase accounts on every fork from Osaka (from Bogota the EIP-8483
+# predeploys occupy 3, 5 and 8). Prefixes 10, 1f0, 1f8, 201b4 (x2), 201b0,
+# 201c; the sibling 200.
 ADDR_EXT_ABOVE_DEEP_BRANCH: Final = (
     65613,
     65872,
@@ -243,7 +247,7 @@ ADDR_EXT_ABOVE_DEEP_BRANCH_SIBLING_DEPTH3: Final = 66634
 # CREATE2-ing onto it and SELFDESTRUCT-ing in the same transaction deletes
 # a committed account leaf (EIP-6780).
 COLLAPSE_SALT: Final = 212508  # shares exactly 4 nibbles with TWO_ADDRS_EXT4
-EXT_MERGE_SALT: Final = 58  # shares exactly 2 nibbles with ADDR_EXT_MERGE_TRIO
+EXT_MERGE_SALT: Final = 32  # shares exactly 2 nibbles with ADDR_EXT_MERGE_TRIO
 SHARE2_SALT: Final = 30  # shares exactly 2 nibbles with TWO_ADDRS_EXT4
 SHARE3_SALT: Final = 2620  # shares exactly 3 nibbles with TWO_ADDRS_EXT4
 

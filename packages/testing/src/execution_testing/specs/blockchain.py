@@ -1522,8 +1522,8 @@ class BlockchainTest(BaseTest):
                 rejected_transactions_accessed_addresses(txs, rejected_indices)
             )
             header.block_access_list_hash = Hash(bal.rlp.keccak256())
-            max_items = (
-                header.gas_limit // fork.gas_costs().BLOCK_ACCESS_LIST_ITEM
+            max_items = fork.block_access_list_item_limit(
+                int(header.gas_limit)
             )
             # A block the transition tool rejects itself is reported below.
             if (

@@ -1498,3 +1498,16 @@ def test_vouch_opcode_at_transition() -> None:
     assert Opcodes.VOUCH in after.valid_opcodes()
     assert after.opcode_gas_map()[Opcodes.VOUCH] == 100
     assert after.gas_costs().OPCODE_VOUCH == after.gas_costs().OPCODE_TSTORE
+
+
+def test_block_access_list_item_limit() -> None:
+    """
+    Test that Bogota allows a fixed number of items on top of those the gas
+    limit pays for, so an empty block no longer sets the minimum gas limit.
+    """
+    assert Amsterdam.block_access_list_item_limit(60_000) == 30
+    assert Bogota.block_access_list_item_limit(60_000) == 12_030
+    assert Amsterdam.minimum_block_gas_limit() == (
+        Amsterdam.empty_block_bal_item_count() * 2000
+    )
+    assert Bogota.minimum_block_gas_limit() == Osaka.minimum_block_gas_limit()
