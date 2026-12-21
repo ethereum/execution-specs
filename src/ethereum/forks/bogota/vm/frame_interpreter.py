@@ -19,6 +19,7 @@ from ethereum_types.numeric import U256, Uint
 
 from ethereum.crypto.hash import Hash32, Hash40
 from ethereum.state import EMPTY_CODE_HASH, Address
+from ethereum.trace import OpEnd, OpException, OpStart, evm_trace
 
 from ..blocks import FrameReceipt, GasUsed, Log
 from ..exceptions import FrameTransactionExecutionError
@@ -76,7 +77,7 @@ from .gas import (
     charge_gas,
     charge_gas_from_meter,
 )
-from .instructions.storage import sload, sstore
+from .instructions import Ops, op_implementation
 from .interpreter import TransactionOutput, process_call
 from .precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
 from .protocol_verifiers import SECP256K1_VERIFIER_ADDRESS, address_key
@@ -399,6 +400,21 @@ def runs_default_code(
     return is_keyed_account(tx_state, resolved_target)
 
 
+def execute_storage_instruction(evm: Evm, op: Ops) -> None:
+    """
+    Execute the storage instruction `op` for the default code, on the
+    operands already on the stack, and trace it as the interpreter traces
+    each instruction it executes.
+    """
+    evm_trace(evm, OpStart(op))
+    try:
+        op_implementation[op](evm)
+    except ExceptionalHalt as error:
+        evm_trace(evm, OpException(error))
+        raise
+    evm_trace(evm, OpEnd())
+
+
 def read_key_word(evm: Evm, index: int) -> Bytes:
     """
     Read word `index` of the current account's key from its storage, as an
@@ -406,7 +422,7 @@ def read_key_word(evm: Evm, index: int) -> Bytes:
     cold access to the frame and warming the slot.
     """
     push(evm.stack, KEY_SLOT + U256(index))
-    sload(evm)
+    execute_storage_instruction(evm, Ops.SLOAD)
     return pop(evm.stack).to_be_bytes32()
 
 
@@ -418,7 +434,7 @@ def write_key_word(evm: Evm, index: int, word: Bytes) -> None:
     """
     push(evm.stack, U256.from_be_bytes(word))
     push(evm.stack, KEY_SLOT + U256(index))
-    sstore(evm)
+    execute_storage_instruction(evm, Ops.SSTORE)
 
 
 def account_key(evm: Evm) -> Optional[Tuple[Address, Bytes]]:
