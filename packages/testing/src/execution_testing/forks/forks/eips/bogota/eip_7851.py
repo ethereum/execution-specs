@@ -57,7 +57,8 @@ class EIP7851(BaseFork):
         the indicator differs from the pending one, or from the code if none
         is pending, and never for an account that is being created. The
         creation of that account deposits the indicator as its code, which
-        the `indicator_deposited` metadata adds.
+        the `indicator_deposited` metadata adds. Only a creation deposits
+        an indicator, so that metadata implies `authority_being_created`.
         """
         gas_costs = cls.gas_costs()
 
@@ -66,6 +67,7 @@ class EIP7851(BaseFork):
             if not (
                 op.metadata["indicator_unchanged"]
                 or op.metadata["authority_being_created"]
+                or op.metadata["indicator_deposited"]
             ):
                 gas += gas_costs.OPCODE_SETSELFDELEGATE_WRITE
             if op.metadata["indicator_deposited"]:

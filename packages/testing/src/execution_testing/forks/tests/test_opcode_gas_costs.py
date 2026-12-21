@@ -4,6 +4,7 @@ import pytest
 
 from execution_testing.vm import Bytecode, Op
 
+from ..forks.eips.bogota.eip_7851 import INDICATOR_LENGTH
 from ..forks.forks import (
     Berlin,
     Bogota,
@@ -156,11 +157,21 @@ from ..helpers import Fork
                 authority_being_created=True, indicator_deposited=True
             ),
             Bogota.gas_costs().OPCODE_SETSELFDELEGATE_ACCESS
-            # The deposit of the 23-byte indicator: one word hashed and
-            # its state gas.
+            # The deposit of the indicator: one word hashed and its
+            # state gas.
             + Bogota.gas_costs().OPCODE_KECCAK256_PER_WORD
-            + Bogota.code_deposit_state_gas(code_size=23),
+            + Bogota.code_deposit_state_gas(code_size=INDICATOR_LENGTH),
             id="setselfdelegate_indicator_deposited",
+        ),
+        pytest.param(
+            Bogota,
+            # Only a creation deposits an indicator, so the write is not
+            # charged either.
+            Op.SETSELFDELEGATE(indicator_deposited=True),
+            Bogota.gas_costs().OPCODE_SETSELFDELEGATE_ACCESS
+            + Bogota.gas_costs().OPCODE_KECCAK256_PER_WORD
+            + Bogota.code_deposit_state_gas(code_size=INDICATOR_LENGTH),
+            id="setselfdelegate_indicator_deposited_implies_being_created",
         ),
         # CODECOPY tests
         pytest.param(
