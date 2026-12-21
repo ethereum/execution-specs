@@ -30,6 +30,7 @@ from execution_testing.base_types import (
     AccessList,
     Address,
     BlobSchedule,
+    FrameMode,
     StateCommitment,
 )
 from execution_testing.base_types.conversions import BytesConvertible
@@ -1393,6 +1394,15 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         """
         Return list of protocol verifiers supported by the fork: the
         addresses valid only as the verifier of a proof frame.
+        """
+        pass
+
+    @classmethod
+    @abstractmethod
+    def frame_modes(cls) -> List[FrameMode]:
+        """
+        Return list of frame modes supported by the fork: the modes a
+        frame of a frame transaction can have.
         """
         pass
 

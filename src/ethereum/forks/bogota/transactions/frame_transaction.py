@@ -700,10 +700,15 @@ def validate_frame_transaction(
     derived instead. The per-transaction gas cap of [EIP-7825] bounds
     the transaction's execution dimension — the larger of its intrinsic
     cost plus the frames' execution gas budgets and its calldata floor —
-    while state gas budgets are exempt from the cap.
+    while state gas budgets are exempt from the cap. That execution
+    dimension plus the state gas budgets is the transaction's total gas
+    limit, `max_gas`, which [`TX_MAX_TOTAL_GAS_LIMIT`] ([EIP-8037])
+    bounds.
 
     [EIP-7825]: https://eips.ethereum.org/EIPS/eip-7825
-    """
+    [EIP-8037]: https://eips.ethereum.org/EIPS/eip-8037
+    [`TX_MAX_TOTAL_GAS_LIMIT`]: ref:ethereum.forks.bogota.vm.gas.GasCosts.TX_MAX_TOTAL_GAS_LIMIT
+    """  # noqa: E501
     from ..vm.gas import GasCosts
     from . import BLOB_COUNT_LIMIT, VERSIONED_HASH_VERSION_KZG
 
@@ -713,9 +718,10 @@ def validate_frame_transaction(
     if tx.nonce >= U256(U64.MAX_VALUE):
         raise NonceOverflowError("Nonce too high")
 
-    if tx.fees.max_fee > Uint(U256.MAX_VALUE):
+    # Both fee fields fit 128 bits, so no fee product overflows 256.
+    if tx.fees.max_fee >= Uint(2**128):
         raise FeeOverflowError("Max fee too high")
-    if tx.fees.max_priority_fee_per_gas > Uint(U256.MAX_VALUE):
+    if tx.fees.max_priority_fee_per_gas >= Uint(2**128):
         raise FeeOverflowError("Max priority fee per gas too high")
 
     blob_count = len(tx.blob_versioned_hashes)
@@ -732,17 +738,11 @@ def validate_frame_transaction(
         raise FrameCountError(actual=frame_count, maximum=MAX_FRAMES_PER_TX)
 
     has_expiry_verifier_frame = False
-    total_frame_gas = Uint(0)
     total_frame_execution_gas = Uint(0)
     total_frame_state_gas = Uint(0)
     for index, frame in enumerate(tx.frames):
         total_frame_execution_gas += Uint(frame.gas_limits.execution)
         total_frame_state_gas += Uint(frame.gas_limits.state)
-        total_frame_gas += Uint(frame.gas_limits.execution) + Uint(
-            frame.gas_limits.state
-        )
-        if total_frame_gas > Uint(U64.MAX_VALUE):
-            raise InvalidFrameError("total frame gas overflows")
 
         if frame.mode != FrameMode.SENDER and frame.value != U256(0):
             raise InvalidFrameError("only sender frames can transfer value")
@@ -799,24 +799,30 @@ def validate_frame_transaction(
                 )
 
     intrinsic = calculate_frame_transaction_intrinsic_cost(tx)
-    standard_gas_limit = Uint(intrinsic.execution) + total_frame_gas
-    max_gas = max(
-        standard_gas_limit,
-        Uint(intrinsic.calldata_floor) + total_frame_state_gas,
+    standard_gas_limit = (
+        Uint(intrinsic.execution)
+        + total_frame_execution_gas
+        + total_frame_state_gas
     )
 
     # The per-transaction gas cap of EIP-7825 bounds the execution
     # dimension alone: the intrinsic cost plus the frames' execution
     # budgets, with the calldata floor checked against the same cap.
-    # State gas is bounded only by the encoding limit and the block's
-    # state gas capacity.
-    execution_gas_cap_usage = max(
+    max_execution_gas = max(
         Uint(intrinsic.execution) + total_frame_execution_gas,
         Uint(intrinsic.calldata_floor),
     )
-    if execution_gas_cap_usage > GasCosts.TX_MAX_GAS_LIMIT:
+    if max_execution_gas > GasCosts.TX_MAX_GAS_LIMIT:
         raise TransactionGasLimitExceededError(
             "Derived execution gas limit exceeds TX_MAX_GAS_LIMIT"
+        )
+
+    # The total gas limit adds the state gas budgets, and must fit the
+    # transaction cap of EIP-8037.
+    max_gas = max_execution_gas + total_frame_state_gas
+    if max_gas > GasCosts.TX_MAX_TOTAL_GAS_LIMIT:
+        raise TransactionGasLimitExceededError(
+            "Derived gas limit exceeds TX_MAX_TOTAL_GAS_LIMIT"
         )
 
     return FrameTransactionValidation(

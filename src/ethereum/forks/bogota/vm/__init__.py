@@ -44,6 +44,7 @@ from ..transactions.frame_transaction import (
     FrameTransaction,
     resolve_frame_target,
 )
+from .exceptions import SenderNonceOverflowError
 from .gas import (
     GasMeter,
     StateGasCosts,
@@ -391,6 +392,11 @@ def attempt_approval(
     needs no warming here: it is the frame's resolved target, whose
     access the frame charged and warmed at frame entry.
 
+    A payment approval that passes every check but finds the sender's
+    nonce already at its maximum, which earlier frames can reach by
+    creating contracts from the sender, halts the current call frame
+    exceptionally instead of incrementing it.
+
     When incrementing the nonce creates the sender account, the
     account creation is charged from the executing frame's state gas
     pool immediately before the increment. A pool that cannot cover
@@ -435,6 +441,12 @@ def attempt_approval(
         # The payer cannot cover the transaction's maximum cost.
         if Uint(payer_balance) < frame_context.max_cost:
             return False
+
+    if approves_payment:
+        # The sender's nonce has no room for the increment.
+        sender_nonce = get_account(tx_env.state, tx.sender).nonce
+        if sender_nonce == U64.MAX_VALUE:
+            raise SenderNonceOverflowError
 
     if approves_execution:
         frame_context.sender_approved = True

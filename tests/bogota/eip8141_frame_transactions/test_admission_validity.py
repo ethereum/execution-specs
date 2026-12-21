@@ -49,7 +49,7 @@ ADMISSION_CASES = [
     pytest.param(
         # The escrow is the worst case plus the largest tip, never the
         # budget itself, so the largest budget is includable.
-        dict(max_fee=2**256 - 1),
+        dict(max_fee=2**128 - 1),
         None,
         id="max_fee_at_max",
     ),

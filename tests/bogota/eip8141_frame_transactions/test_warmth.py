@@ -1309,8 +1309,8 @@ def test_entry_point_cold_after_call_at_depth_zero(
     but no address becomes warm by being a caller.
     """
     sender = pre.fund_eoa()
-    library = pre.deploy_contract(code=Op.STOP)
-    call = Op.POP(call_opcode(gas=Op.GAS, address=library))
+    callee = pre.deploy_contract(code=Op.STOP)
+    call = Op.POP(call_opcode(gas=Op.GAS, address=callee))
     if where == "same_frame":
         code = (
             call

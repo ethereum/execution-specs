@@ -25,6 +25,7 @@ from execution_testing.base_types import (
     Address,
     BlobSchedule,
     Bytes,
+    FrameMode,
     ZeroPaddedHexNumber,
 )
 from execution_testing.base_types.conversions import BytesConvertible
@@ -1099,6 +1100,11 @@ class Frontier(BaseFork):
     @classmethod
     def protocol_verifiers(cls) -> List[Address]:
         """At Genesis, no protocol verifiers are present."""
+        return []
+
+    @classmethod
+    def frame_modes(cls) -> List[FrameMode]:
+        """At Genesis, there are no frame transactions, so no frame modes."""
         return []
 
     @classmethod
