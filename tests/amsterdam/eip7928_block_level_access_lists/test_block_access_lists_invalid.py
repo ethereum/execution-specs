@@ -2638,12 +2638,7 @@ def test_bal_invalid_missing_request_predeploy_accesses(
     self-consistent on state root and gas.
     """
     predeploy = request_class.system_contract_address
-    queue_slots = [
-        request_class.excess_slot,
-        request_class.count_slot,
-        request_class.queue_head_slot,
-        request_class.queue_tail_slot,
-    ]
+    queue_slots = request_class.header_slots()
     blockchain_test(
         pre=pre,
         post={},
