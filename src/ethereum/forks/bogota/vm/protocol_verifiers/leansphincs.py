@@ -32,10 +32,9 @@ def leansphincs_verifier(data: Bytes) -> bool:
 
     The verifier accepts only a `key` that is a public key, the scheme's
     `PK.seed || PK.root`, and a `msg` of the scheme's message length,
-    which it verifies unchanged. The proof is the signature. Every string
-    of the signature's length encodes exactly one signature, and the
-    scheme is strongly unforgeable, so a valid signature cannot be
-    altered without the secret key.
+    which it verifies unchanged. The proof is the signature. The scheme
+    is strongly unforgeable, so another valid signature of the same key
+    and `msg` cannot be made without the secret key.
     """
     key_start = len(LEANSPHINCS_CLAIM_LENGTHS)
     msg_start = key_start + lean_sphincs.PUBLIC_KEY_LENGTH
