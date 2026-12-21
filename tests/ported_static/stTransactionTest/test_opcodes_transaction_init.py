@@ -359,6 +359,10 @@ CASES: dict[Opcodes, Case] = {
         STORE_MARKER,
         prefix=Op.TSTORE(key=0x2, value=STORE_MARKER),
     ),
+    # EIP-8565's vouch storage is read by ecrecover alone, and no key
+    # recovers to a created address, so only the creation succeeding with
+    # empty code shows that `VOUCH` ran.
+    Op.VOUCH: Case(Op.VOUCH(key=0x2, value=STORE_MARKER)),
     # A creation frame has no calldata, so the copy must clear the
     # marker already sitting at the destination.
     Op.CALLDATACOPY: Case(
