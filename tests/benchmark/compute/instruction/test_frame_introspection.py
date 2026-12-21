@@ -115,11 +115,6 @@ def loop_frame_gas(
         ),
         pytest.param(
             Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_SIG_HASH),
-            id="txparam_sig_hash",
-        ),
-        pytest.param(
-            Op.TXPARAM,
             Op.TXPARAM(Spec.TXPARAM_FRAME_COUNT),
             id="txparam_frame_count",
         ),

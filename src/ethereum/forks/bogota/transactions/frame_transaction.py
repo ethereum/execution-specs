@@ -475,22 +475,31 @@ def proves_claim(
     Check whether some [`PROOF`][p] frame of the transaction proves
     `claim` under `verifier`.
 
-    `verifier` is compared as a whole word with a proof frame's resolved
-    target, left-padded, and `claim` byte for byte with the claim that
-    [`resolve_claim`][rc] returns for it, both length bytes included.
-    The message in `claim` is thus the message the verifier checked: a
-    claim over a signature hash is matched by that hash, and a zero
-    message only by a claim over a literal zero. The result depends on the
-    set of claims the proof frames prove, not on their order, on how many
-    prove the same claim, or on their proofs.
+    No frame proves a `claim` that is not exactly one claim, with no
+    bytes after it (see [`claim_length`][cl]). `verifier` is compared as a
+    whole word with a proof frame's resolved target, left-padded. `claim`
+    and the proof frame's claim are both resolved by
+    [`resolve_claim`][rc] and compared byte for byte, both length bytes
+    included. A claim over a signature hash is thus matched by a zero
+    message of that hash's length and by the hash itself. The result
+    depends on the set of claims the proof frames prove, not on their
+    order, on how many prove the same claim, or on their proofs.
 
     A transaction is valid only if every claim holds, and the proof frames
     run before any other frame, so code testing for a claim can treat it
     as verified.
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [cl]: ref:ethereum.forks.bogota.transactions.frame_transaction.claim_length
     [rc]: ref:ethereum.forks.bogota.transactions.frame_transaction.resolve_claim
     """  # noqa: E501
+    try:
+        if claim_length(claim) != len(claim):
+            return False
+    except InvalidFrameError:
+        return False
+    resolved_claim = resolve_claim(claim, signature_hash_40)
+
     for frame in tx.frames:
         if frame.mode != FrameMode.PROOF:
             continue
@@ -499,7 +508,7 @@ def proves_claim(
         )
         if verifier != frame_verifier:
             continue
-        if claim == resolve_claim(frame.data, signature_hash_40):
+        if resolved_claim == resolve_claim(frame.data, signature_hash_40):
             return True
     return False
 
@@ -577,8 +586,7 @@ def compute_frame_transaction_hash(tx: FrameTransaction) -> Hash32:
     only by its digest still reproduces it.
 
     This hash identifies the transaction outside of consensus. The
-    transactions trie stores the transaction's typed encoding, and
-    `TXPARAM` returns the signature hash.
+    transactions trie stores the transaction's typed encoding.
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
     """  # noqa: E501

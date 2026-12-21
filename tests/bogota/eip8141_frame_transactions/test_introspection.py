@@ -108,68 +108,20 @@ def test_txparam(
     )
 
 
-def test_txparam_sender_and_sig_hash(
+def test_txparam_sender(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
-    """
-    Read the sender and the canonical signature hash through `TXPARAM`.
-
-    The canonical hash elides the proof of the sender's proof frame, so
-    it is not the hash that identifies the transaction, which covers
-    that proof.
-    """
+    """Read the sender through `TXPARAM`."""
     sender = pre.fund_eoa()
     probe = pre.deploy_contract(
-        code=Op.SSTORE(SLOT_RESULT, Op.TXPARAM(Spec.TXPARAM_SENDER))
-        + Op.SSTORE(SLOT_RESULT + 1, Op.TXPARAM(Spec.TXPARAM_SIG_HASH))
-        + Op.STOP
+        code=Op.SSTORE(SLOT_RESULT, Op.TXPARAM(Spec.TXPARAM_SENDER)) + Op.STOP
     )
-    tx = probe_transaction(sender, probe)
-    sig_hash = tx.signature_hash
-    assert sig_hash != tx.hash
 
     state_test(
         pre=pre,
-        tx=tx,
-        post={
-            probe: Account(
-                storage={SLOT_RESULT: sender, SLOT_RESULT + 1: sig_hash}
-            )
-        },
-    )
-
-
-def test_txparam_wide_sig_hash(
-    state_test: StateTestFiller,
-    pre: Alloc,
-) -> None:
-    """
-    Read the 40-byte signature hash through `TXPARAM`: its first 32
-    bytes are the canonical signature hash, and its last 32 bytes have a
-    selector of their own.
-    """
-    sender = pre.fund_eoa()
-    probe = pre.deploy_contract(
-        code=Op.SSTORE(SLOT_RESULT, Op.TXPARAM(Spec.TXPARAM_SIG_HASH))
-        + Op.SSTORE(SLOT_RESULT + 1, Op.TXPARAM(Spec.TXPARAM_SIG_HASH_LAST32))
-        + Op.STOP
-    )
-    tx = probe_transaction(sender, probe)
-    wide_sig_hash = tx.signature_hash_40
-    assert len(wide_sig_hash) == Spec.WIDE_SIG_HASH_LENGTH
-
-    state_test(
-        pre=pre,
-        tx=tx,
-        post={
-            probe: Account(
-                storage={
-                    SLOT_RESULT: wide_sig_hash[:32],
-                    SLOT_RESULT + 1: wide_sig_hash[8:],
-                }
-            )
-        },
+        tx=probe_transaction(sender, probe),
+        post={probe: Account(storage={SLOT_RESULT: sender})},
     )
 
 
@@ -495,15 +447,15 @@ def test_frameparam_halts(
             Op.POP(Op.TXPARAM(0x0D)),
             id="txparam_undefined_param",
         ),
-        # The selectors around the last 32 bytes of the 40-byte
-        # signature hash are undefined.
+        # The signature hash selectors were removed: code tests for a
+        # claim over the signature hash with a zero `msg` in `HASCLAIM`.
         pytest.param(
-            Op.POP(Op.TXPARAM(Spec.TXPARAM_SIG_HASH_LAST32 - 1)),
-            id="txparam_below_sig_hash_last32",
+            Op.POP(Op.TXPARAM(0x08)),
+            id="txparam_removed_sig_hash",
         ),
         pytest.param(
-            Op.POP(Op.TXPARAM(Spec.TXPARAM_SIG_HASH_LAST32 + 1)),
-            id="txparam_above_sig_hash_last32",
+            Op.POP(Op.TXPARAM(0x10)),
+            id="txparam_removed_sig_hash_last32",
         ),
         # The per-gas and per-blob-gas fee caps and the maximum cost
         # selectors were removed with the `max_fee` budget.

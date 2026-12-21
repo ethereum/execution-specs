@@ -28,12 +28,6 @@ from .spec import Spec
 DIGEST = Hash(b"\x01" * 32)
 """Explicit `msg` signed by the proofs of explicit-digest claims."""
 
-SIG_HASH = Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
-"""Push the canonical signature hash."""
-
-SIG_HASH_LAST32 = Op.TXPARAM(Spec.TXPARAM_SIG_HASH_LAST32)
-"""Push the last 32 bytes of the 40-byte signature hash."""
-
 ClaimField = int | Bytecode | bytes
 """
 A claim's `key` or `msg`: an integer or code is one 32-byte word, and
@@ -60,20 +54,18 @@ def write_claim(
     Return code writing the claim `k || m || key || msg` to memory from
     offset zero, the claim's length, and the memory size the code leaves.
 
-    A `msg` left unset is the signature hash of `msg_length` bytes, as
-    `TXPARAM` reads it: the 40-byte hash is the canonical one with the
-    last 32 bytes written eight bytes in. The code writes each field
-    after the one before, in whole words, so the claim is exact however
-    memory was used before. The memory sizes it declares, for the gas a
-    test budgets, assume that memory starts empty.
+    A `msg` left unset is `msg_length` zero bytes, which stand for the
+    signature hash of that length when it is 32 or 40. The code writes
+    each field after the one before, in whole words, so the claim is
+    exact however memory was used before. The memory sizes it declares,
+    for the gas a test budgets, assume that memory starts empty.
     """
+    if msg is None:
+        msg = bytes(msg_length)
     key_bytes = _claim_field_bytes(key, is_key=True)
     key_length = 32 if key_bytes is None else len(key_bytes)
-    msg_bytes = None if msg is None else _claim_field_bytes(msg, is_key=False)
-    if msg is not None and msg_bytes is None:
-        msg_length = 32
-    elif msg_bytes is not None:
-        msg_length = len(msg_bytes)
+    msg_bytes = _claim_field_bytes(msg, is_key=False)
+    msg_length = 32 if msg_bytes is None else len(msg_bytes)
     key_start = Spec.CLAIM_LENGTHS_SIZE
     msg_start = key_start + key_length
     length = msg_start + msg_length
@@ -104,13 +96,7 @@ def write_claim(
 
     store(0, (key_length << 248) | (msg_length << 240))
     store_field(key_start, key, key_bytes)
-    if msg is None:
-        assert msg_length in (32, Spec.WIDE_SIG_HASH_LENGTH), msg_length
-        store(msg_start, SIG_HASH)
-        if msg_length == Spec.WIDE_SIG_HASH_LENGTH:
-            store(msg_start + 8, SIG_HASH_LAST32)
-    else:
-        store_field(msg_start, msg, msg_bytes)
+    store_field(msg_start, msg, msg_bytes)
     return code, length, memory_size
 
 

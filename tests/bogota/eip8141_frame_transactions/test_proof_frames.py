@@ -204,12 +204,7 @@ def claim_body(pre: Alloc, proof: Frame) -> Tuple[Address, Frame]:
     code = (
         Op.SSTORE(
             SLOT_EXECUTED,
-            has_claim(
-                proof.target,
-                key,
-                msg if resolves_literally(msg) else None,
-                msg_length=len(msg),
-            ),
+            has_claim(proof.target, key, msg),
         )
         + Op.STOP
     )
@@ -1836,15 +1831,18 @@ def test_sig_hash_elides_proofs(
     proof_bytes: bytes,
 ) -> None:
     """
-    Read the canonical signature hash, which elides each proof to its
-    length, and price the proof by its length alone.
+    Sign the canonical signature hash, which elides each proof to its
+    length, test for the sender's claim over it, and price the proof by
+    its length alone.
 
     The variants share one hash, so a relayer can swap a proof for
     another of the same length without changing it.
     """
     sender = pre.fund_eoa()
     verifier = accepting_verifier(pre)
-    recorder_code = Op.SSTORE(0, Op.TXPARAM(Spec.TXPARAM_SIG_HASH)) + Op.STOP
+    recorder_code = (
+        Op.SSTORE(0, has_claim(Spec.SECP256K1_VERIFIER, sender)) + Op.STOP
+    )
     recorder = pre.deploy_contract(code=recorder_code)
 
     def build(proof: bytes) -> Transaction:
@@ -1869,7 +1867,7 @@ def test_sig_hash_elides_proofs(
         pre=pre,
         tx=tx,
         post={
-            recorder: Account(storage={0: sig_hash}),
+            recorder: Account(storage={0: 1}),
             sender: Account(
                 nonce=1,
                 balance_change=-GasFee(
@@ -1892,13 +1890,20 @@ def test_sig_hash_covers_proof_claims(
 ) -> None:
     """
     Sign the canonical signature hash with a second secp256k1 proof that
-    elides its own proof but commits to its claim and length, and read
-    the hash it signs.
+    elides its own proof but commits to its claim and length, and test
+    for the claims of both signers.
     """
     sender = pre.fund_eoa()
     other = pre.fund_eoa(amount=0)
     recorder = pre.deploy_contract(
-        code=Op.SSTORE(0, Op.TXPARAM(Spec.TXPARAM_SIG_HASH)) + Op.STOP
+        code=Op.SSTORE(0, has_claim(Spec.SECP256K1_VERIFIER, sender))
+        + Op.SSTORE(
+            1,
+            has_claim(
+                Spec.SECP256K1_VERIFIER, other, None if msg_zero else DIGEST
+            ),
+        )
+        + Op.STOP
     )
     tx = Transaction(
         sender=sender,
@@ -1912,7 +1917,7 @@ def test_sig_hash_covers_proof_claims(
     state_test(
         pre=pre,
         tx=tx,
-        post={recorder: Account(storage={0: tx.signature_hash})},
+        post={recorder: Account(storage={0: 1, 1: 1})},
     )
 
 

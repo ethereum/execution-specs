@@ -18,11 +18,11 @@ from execution_testing import (
     BenchmarkTestFiller,
     Bytecode,
     Environment,
-    ExtCallGenerator,
     Fork,
     Frame,
     FrameOutcome,
     Hash,
+    JumpLoopGenerator,
     LeanSphincsKey,
     Op,
     P256Signer,
@@ -35,7 +35,10 @@ from tests.benchmark.helper.transactions import (
     even_transaction_gas,
 )
 from tests.bogota.eip8141_frame_transactions.helpers import APPROVE_ALL
-from tests.bogota.eip8141_frame_transactions.proof_helpers import DIGEST
+from tests.bogota.eip8141_frame_transactions.proof_helpers import (
+    DIGEST,
+    write_claim,
+)
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -728,20 +731,43 @@ def test_signature_hash_reads(
     envelope_bytes: int,
 ) -> None:
     """
-    Fill a block with signature hash reads behind an envelope of
-    `envelope_bytes`.
+    Fill a block with `HASCLAIM` tests for a claim over the signature
+    hash, behind an envelope of `envelope_bytes`.
 
-    The read price ignores the envelope, so a client deriving the hash
-    per read pays its length per read; the empty envelope is the control.
+    A zero `msg` in memory stands for the signature hash, and the
+    instruction's price ignores the envelope, so a client deriving the
+    hash per test pays its length per test. The empty envelope is the
+    control.
     """
     sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
-    read = Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
-    reader = ExtCallGenerator(attack_block=read).deploy_contracts(
-        pre=pre, fork=fork
+    verifier = pre.deploy_contract(code=Op.STOP)
+    key = Hash(1)
+    setup, length, memory_size = write_claim(key)
+    read = Op.POP(
+        Op.HASCLAIM(
+            verifier,
+            0,
+            length,
+            data_size=length,
+            old_memory_size=memory_size,
+            new_memory_size=memory_size,
+        )
     )
+    reader = JumpLoopGenerator(
+        setup=setup, attack_block=read
+    ).deploy_contracts(pre=pre, fork=fork)
 
     def frames(frame_gas: int) -> List[Frame]:
         return [
+            # The proof frame claims the signature hash, so every test
+            # resolves its zero `msg` and finds the claim.
+            Frame.proof(
+                target=verifier,
+                key=key,
+                proof=b"",
+                code=Op.STOP,
+                gas_limit_delta=0,
+            ),
             # The signature hash commits to the envelope as frame data.
             Frame.verify(
                 code=APPROVE_ALL,
@@ -774,12 +800,12 @@ def test_signature_hash_reads(
 
     benchmark_test(
         pre=pre,
-        target_opcode=Op.TXPARAM,
+        target_opcode=Op.HASCLAIM,
         tx=Transaction(
             sender=sender,
             nonce=1,
             frames=frames(frame_gas),
         ),
         expected_opcode_count=copies
-        * looped_opcode_count(Op.TXPARAM, read, frame_gas, fork),
+        * looped_opcode_count(Op.HASCLAIM, read, frame_gas, fork),
     )

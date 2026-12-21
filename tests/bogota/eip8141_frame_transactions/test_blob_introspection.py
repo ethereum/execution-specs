@@ -32,6 +32,7 @@ from .helpers import (
     blob_versioned_hashes,
     fee_budget,
 )
+from .proof_helpers import has_claim
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -60,7 +61,7 @@ the storage slot the probe creates per read would exhaust."""
 SLOT_BLOB_COUNT = 0x01
 SLOT_MAX_FEE = 0x02
 SLOT_ESCROW = 0x03
-SLOT_SIG_HASH = 0x04
+SLOT_SENDER_CLAIM = 0x04
 SLOT_FIRST_BLOBHASH = 0x10
 """`BLOBHASH(i)` is stored at `SLOT_FIRST_BLOBHASH + i`, one index past
 the last blob included."""
@@ -208,11 +209,13 @@ def test_blob_transaction_with_contract_verifier(
     """
     hashes = blob_versioned_hashes(BLOB_COUNT)
     verifier = pre.deploy_contract(code=verifier_code)
+    sender = pre.fund_eoa()
     recorder = pre.deploy_contract(
-        code=Op.SSTORE(SLOT_SIG_HASH, Op.TXPARAM(Spec.TXPARAM_SIG_HASH))
+        code=Op.SSTORE(
+            SLOT_SENDER_CLAIM, has_claim(Spec.SECP256K1_VERIFIER, sender)
+        )
         + Op.STOP
     )
-    sender = pre.fund_eoa()
     valid = verifier_code == Op.STOP
 
     def build(blob_hashes: List[Hash]) -> Transaction:
@@ -249,8 +252,6 @@ def test_blob_transaction_with_contract_verifier(
         tx=tx,
         post={
             sender: Account(nonce=1 if valid else 0),
-            recorder: Account(
-                storage={SLOT_SIG_HASH: sig_hash} if valid else {}
-            ),
+            recorder: Account(storage={SLOT_SENDER_CLAIM: 1} if valid else {}),
         },
     )
