@@ -1123,6 +1123,103 @@ def test_sstore_restoration_reservoir_replenished_inline(
     )
 
 
+@pytest.mark.parametrize(
+    "gas_shortfall",
+    [
+        pytest.param(0, id="exact_gas"),
+        pytest.param(1, id="one_gas_short"),
+    ],
+)
+@pytest.mark.valid_from("EIP8037")
+def test_sstore_restoration_refill_funds_same_basic_block(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_shortfall: int,
+) -> None:
+    """
+    Verify a 0 to x to 0 refill funds the rest of its basic block (EIP-8037).
+    """
+    sstore_state_gas = Op.SSTORE(new_value=1).state_cost(fork)
+    # The gas limit sits below the EIP-7825 cap, so the reservoir is empty:
+    # the set spills its state gas from `gas_left` and the clear credits it
+    # straight back to `gas_left`.
+    set_slot = Op.SSTORE(0, 1)
+    clear_slot = Op.SSTORE(
+        0,
+        0,
+        # gas accounting
+        key_warm=True,
+        original_value=0,
+        current_value=1,
+        new_value=0,
+    )
+    restoration = set_slot + clear_slot
+    assert restoration.state_refund(fork) == sstore_state_gas, (
+        "the clear must refund the set's whole state gas"
+    )
+
+    # Warm BALANCE steps carry no JUMPDEST (unlike GasConsumer's padding),
+    # so the frame stays one basic block: a client that charges a block's
+    # gas up front must still count the refill credited inside it.
+    filler_step = Op.POP(Op.BALANCE(Op.ADDRESS, address_warm=True))
+    filler_step_count = (
+        sstore_state_gas // filler_step.execution_cost(fork) + 1
+    )
+    filler = filler_step * filler_step_count
+    assert filler.execution_cost(fork) > sstore_state_gas, (
+        "the filler must need the refilled gas"
+    )
+    code = (
+        restoration
+        + filler
+        # A nonzero slot is rewritten, so this witness costs no state gas.
+        + Op.SSTORE(
+            1,
+            2,
+            # gas accounting
+            original_value=1,
+            current_value=1,
+            new_value=2,
+        )
+    )
+
+    intrinsic = fork.transaction_intrinsic_cost_calculator()()
+    # The clear returns the set's spill to `gas_left`, so the frame needs
+    # its execution gas alone.
+    exact_gas = intrinsic + code.execution_cost(fork)
+    gas_limit = exact_gas - gas_shortfall
+    gas_left_after_set = gas_limit - intrinsic - set_slot.gas_cost(fork)
+    assert gas_left_after_set > (
+        fork.call_value_stipend() + clear_slot.execution_cost(fork)
+    ), "the clear must run, so any out-of-gas falls after the refill"
+
+    contract = pre.deploy_contract(code=code, storage={1: 1})
+
+    if gas_shortfall == 0:
+        expected_cumulative = sender_gas_used(fork, exact_gas, code)
+        post = {contract: Account(storage={1: 2})}
+    else:
+        expected_cumulative = gas_limit
+        post = {contract: Account(storage={1: 1})}
+
+    tx = Transaction(
+        to=contract,
+        gas_limit=gas_limit,
+        sender=pre.fund_eoa(),
+        expected_receipt=TransactionReceipt(
+            cumulative_gas_used=expected_cumulative
+        ),
+    )
+
+    state_test(
+        pre=pre,
+        post=post,
+        tx=tx,
+        blockchain_test_header_verify=Header(gas_used=gas_limit),
+    )
+
+
 @pytest.mark.with_all_call_opcodes(
     selector=lambda call_opcode: call_opcode != Op.STATICCALL
 )
