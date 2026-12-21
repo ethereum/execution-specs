@@ -6,8 +6,10 @@ from execution_testing import (
     Alloc,
     Block,
     BlockchainTestFiller,
+    Conditional,
     Initcode,
     Op,
+    Storage,
     Transaction,
     compute_create2_address,
 )
@@ -102,3 +104,99 @@ def test_recreate(
     }
 
     blockchain_test(pre=pre, post=post, blocks=blocks)
+
+
+@pytest.mark.with_all_call_opcodes
+@pytest.mark.valid_from("Constantinople")
+@pytest.mark.valid_before("EIP6780")
+def test_recreate_after_revival_between_code_reads(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    call_opcode: Op,
+) -> None:
+    """
+    Test that a transaction sees no code before a CREATE2 re-creation and the
+    new code after it, when earlier transactions of the same block created
+    the contract, destroyed it and revived its address with a value transfer.
+    """
+    sender = pre.fund_eoa()
+    beneficiary = pre.fund_eoa(amount=0)
+
+    # With calldata the contract returns a marker; without, it self-destructs.
+    marker = 0xC0DE
+    deploy_code = Conditional(
+        condition=Op.CALLDATASIZE,
+        if_true=Op.MSTORE(0, marker) + Op.RETURN(0, 32),
+        if_false=Op.SELFDESTRUCT(beneficiary),
+    )
+    initcode = Initcode(deploy_code=deploy_code)
+
+    # The creator CREATE2s its calldata as initcode and returns the address.
+    creator_address = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.MSTORE(0, Op.CREATE2(0, 0, Op.CALLDATASIZE, 0))
+        + Op.RETURN(0, 32)
+    )
+    created_address = compute_create2_address(
+        address=creator_address, salt=0, initcode=initcode
+    )
+
+    # One byte of calldata selects the marker branch.
+    marker_offset = 0x100
+    call_created = call_opcode(
+        address=created_address,
+        args_size=1,
+        ret_offset=marker_offset,
+        ret_size=32,
+    )
+    created_address_offset = 0x200
+    storage = Storage()
+    reader_code = (
+        Op.SSTORE(storage.store_next(1), call_created)
+        # The address has no code yet, so the call returns no data.
+        + Op.SSTORE(storage.store_next(0), Op.MLOAD(marker_offset))
+        + Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.POP(
+            Op.CALL(
+                address=creator_address,
+                args_size=Op.CALLDATASIZE,
+                ret_offset=created_address_offset,
+                ret_size=32,
+            )
+        )
+        + Op.SSTORE(
+            storage.store_next(created_address),
+            Op.MLOAD(created_address_offset),
+        )
+        # The re-created code returns the marker.
+        + Op.SSTORE(storage.store_next(1), call_created)
+        + Op.SSTORE(storage.store_next(marker), Op.MLOAD(marker_offset))
+    )
+    reader_address = pre.deploy_contract(reader_code, storage=storage.canary())
+
+    revival_balance = 1
+    txs = [
+        # An unrelated transfer, so that the creation does not open the
+        # block.
+        Transaction(to=pre.fund_eoa(amount=0), value=1, sender=sender),
+        # Create the contract.
+        Transaction(to=creator_address, data=initcode, sender=sender),
+        # Without calldata, the contract self-destructs.
+        Transaction(to=created_address, sender=sender),
+        # The transfer revives the address as an account without code.
+        Transaction(to=created_address, value=revival_balance, sender=sender),
+        # Call the contract, re-create it, and call it again.
+        Transaction(to=reader_address, data=initcode, sender=sender),
+    ]
+
+    post = {
+        created_address: Account(
+            nonce=1,
+            balance=revival_balance,
+            code=deploy_code,
+            storage={},
+        ),
+        reader_address: Account(storage=storage),
+    }
+
+    blockchain_test(pre=pre, post=post, blocks=[Block(txs=txs)])
