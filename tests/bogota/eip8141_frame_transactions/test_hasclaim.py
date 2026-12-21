@@ -16,6 +16,8 @@ from execution_testing import (
     Account,
     Address,
     Alloc,
+    Block,
+    BlockchainTestFiller,
     Bytecode,
     Conditional,
     Fork,
@@ -180,6 +182,58 @@ def test_hasclaim_operands(
     state_test(
         pre=pre,
         tx=tx,
+        post={recorder: Account(storage=storage)},
+    )
+
+
+SLOT_SIG_HASH = 1
+"""Slot an earlier block stores the signature hash in."""
+
+
+def test_hasclaim_literal_sig_hash(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Test for the sender's claim with the signature hash written out as its
+    `msg`: the zero `msg` of the proof frame stands for that hash, so the
+    claim is found over it.
+    """
+    sender = pre.fund_eoa()
+    storage = Storage()
+    # A transaction cannot read its own signature hash, so an earlier
+    # block stores it.
+    recorder = pre.deploy_contract(
+        code=Conditional(
+            condition=Op.CALLDATASIZE,
+            if_true=Op.SSTORE(SLOT_SIG_HASH, Op.CALLDATALOAD(0)),
+            if_false=Op.SSTORE(
+                storage.store_next(1, "proven"),
+                has_claim(
+                    Spec.SECP256K1_VERIFIER,
+                    sender,
+                    Op.SLOAD(SLOT_SIG_HASH),
+                ),
+            ),
+        )
+        + Op.STOP,
+        storage=storage.canary(),
+    )
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            Frame.verify(),
+            Frame.sender(target=recorder),
+        ],
+    )
+    store = Transaction(
+        sender=pre.fund_eoa(), to=recorder, data=tx.signature_hash
+    )
+    storage[SLOT_SIG_HASH] = tx.signature_hash
+    blockchain_test(
+        pre=pre,
+        blocks=[Block(txs=[store]), Block(txs=[tx])],
         post={recorder: Account(storage=storage)},
     )
 

@@ -45,6 +45,7 @@ from execution_testing import (
 )
 from execution_testing.base_types import HexNumber, encode_claim
 
+from tests.byzantium.eip196_ec_add_mul.spec import Spec as Spec196
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
 from tests.osaka.eip7951_p256verify_precompiles.spec import Spec as Spec7951
 from tests.prague.eip7702_set_code_tx.helpers import (
@@ -396,7 +397,8 @@ def static_constraint_tx(
         case "zero_64_byte_key":
             proof.data = encode_claim(bytes(64), DIGEST)
         case "max_lengths":
-            proof.data = encode_claim(b"\x01" * 64, b"\x02" * 64)
+            # A key zero in all but its last byte is not a zero key.
+            proof.data = encode_claim(bytes(63) + b"\x01", b"\x02" * 64)
             error = None
         case "proof_after_max_lengths":
             proof.data = Bytes(
@@ -697,6 +699,10 @@ class LeanSphincsProof(ProofVariant):
     # bytes.
     KEY_32_MSG_48 = "key_32_msg_48"
     KEY_48_MSG_32 = "key_48_msg_32"
+    # The valid input with one length byte raised: only that byte tells
+    # it apart from the valid input.
+    KEY_40_MSG_41 = "key_40_msg_41"
+    KEY_41_MSG_40 = "key_41_msg_40"
 
     @classmethod
     def verifier_name(cls) -> str:
@@ -778,6 +784,14 @@ class LeanSphincsProof(ProofVariant):
                     key, msg = (key + msg)[:32], (key + msg)[32:]
                 case LeanSphincsProof.KEY_48_MSG_32:
                     key, msg = (key + msg)[:48], (key + msg)[48:]
+                case LeanSphincsProof.KEY_40_MSG_41:
+                    msg, signature = msg + signature[:1], signature[1:]
+                case LeanSphincsProof.KEY_41_MSG_40:
+                    key, msg, signature = (
+                        key + msg[:1],
+                        msg[1:] + signature[:1],
+                        signature[1:],
+                    )
                 case _:
                     raise ValueError(self)
         return leansphincs_proof(
@@ -2771,12 +2785,38 @@ def test_protocol_verifier_in_several_transactions(
     )
 
 
-PRECOMPILE_INPUT_PROOF = bytes(148) + b"\x01"
+def curve_point_after(prefix: bytes) -> bytes:
+    """
+    Return `x || y`, each a word, of the first point of the `ecAdd` curve
+    whose `x` starts with `prefix`.
+    """
+    start = int.from_bytes(prefix.ljust(32, b"\x00"), "big")
+    for x in range(start + 1, start + 2**16):
+        y_squared = (x**3 + 3) % Spec196.P
+        y = pow(y_squared, (Spec196.P + 1) // 4, Spec196.P)
+        if y * y % Spec196.P == y_squared:
+            return x.to_bytes(32, "big") + y.to_bytes(32, "big")
+    raise AssertionError("no point found")
+
+
+PRECOMPILE_INPUT_POINT = curve_point_after(
+    bytes([Spec.MIN_CLAIM_FIELD_LENGTH] * Spec.CLAIM_LENGTHS_SIZE)
+)
 """
-Proof that, after the key 1 and the `msg` 2, makes an input many
-precompiles succeed on: `ecAdd` and `ecMul` read the point (1, 2),
-`BLAKE2F` reads zero rounds and a final block flag in 213 bytes, and
-others succeed whatever they are given.
+A point of the `ecAdd` curve whose `x` starts with the length bytes of a
+claim of a 32-byte key and `msg`.
+"""
+
+PRECOMPILE_INPUT_KEY = Hash(PRECOMPILE_INPUT_POINT[2:34])
+PRECOMPILE_INPUT_MSG = Hash(PRECOMPILE_INPUT_POINT[34:] + bytes(2))
+PRECOMPILE_INPUT_PROOF = bytes(192 - 2 - 32 - 32)
+"""
+Proof that, after `PRECOMPILE_INPUT_KEY` and `PRECOMPILE_INPUT_MSG`,
+makes an input many precompiles succeed on: `ecAdd` adds the point at
+infinity to `PRECOMPILE_INPUT_POINT`, `ecMul` multiplies it by zero,
+`ecPairing` pairs it with the point at infinity, and others succeed
+whatever they are given. The length bytes leading every claim make
+`MODEXP` read lengths and `BLAKE2F` rounds too large for any input.
 """
 
 
@@ -2801,8 +2841,8 @@ def test_other_precompile_as_verifier(
     sender = pre.fund_eoa()
     target = body_target(pre)
     proof = Frame.proof(
-        key=Hash(1),
-        msg=Hash(2),
+        key=PRECOMPILE_INPUT_KEY,
+        msg=PRECOMPILE_INPUT_MSG,
         proof=PRECOMPILE_INPUT_PROOF,
         target=precompile,
         gas_limit=1_000_000,
