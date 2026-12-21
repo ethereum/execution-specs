@@ -8,7 +8,7 @@ through a self-call and store the call's result plus one: 2 for
 success, 1 for a refusal, 0 if the call never ran.
 """
 
-from typing import Callable, Dict, List
+from typing import Dict, List
 
 import pytest
 from execution_testing import (
@@ -20,6 +20,7 @@ from execution_testing import (
     Environment,
     Fork,
     Frame,
+    FrameMode,
     FrameOutcome,
     GasFee,
     Op,
@@ -117,26 +118,29 @@ def test_approve_reached_through_another_contract(
     )
 
 
-@pytest.mark.with_all_call_opcodes(
-    # `CALL` and `STATICCALL` run the callee at its own `ADDRESS`, so
-    # its `APPROVE` is refused and the transaction is invalid.
-    marks=lambda call_opcode: (
-        pytest.mark.exception_test
-        if call_opcode in (Op.CALL, Op.STATICCALL)
-        else None
-    ),
+@pytest.mark.with_all_call_opcodes
+@pytest.mark.with_all_frame_modes(
+    # A proof frame runs its verifier in the pure context, where
+    # `APPROVE` always halts.
+    selector=lambda frame_mode: frame_mode != FrameMode.PROOF
 )
 def test_approve_in_subcall(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     call_opcode: Opcode,
+    frame_mode: FrameMode,
 ) -> None:
     """
     Test that `APPROVE` in another contract's code, run in a subcall of
-    the frame's resolved target, succeeds only while `ADDRESS` is still
-    the resolved target: through `DELEGATECALL` and `CALLCODE`, and not
-    through `CALL` and `STATICCALL`, which reverts the `VERIFY` frame.
+    the frame's resolved target, approves payment only while `ADDRESS`
+    is still the resolved target, in a frame of each mode: through
+    `DELEGATECALL` and `CALLCODE`, and not through `CALL` and
+    `STATICCALL`.
+
+    The payer's frame succeeds whether or not its subcall approves, so
+    a refusal leaves payment to a second payer in the last frame, which
+    could not approve if the payer had.
     """
     if call_opcode in (Op.DELEGATECALL, Op.CALLCODE):
         approves = True
@@ -144,29 +148,46 @@ def test_approve_in_subcall(
         approves = False
     else:
         raise ValueError(f"unknown call_opcode: {call_opcode!r}")
-    callee = pre.deploy_contract(code=APPROVE_ALL, balance=FUNDS)
-    sender_code = Conditional(
-        condition=call_opcode(gas=Op.GAS, address=callee),
-        if_true=Op.STOP,
-        if_false=Op.REVERT(0, 0),
+    sender = pre.fund_eoa()
+    callee = pre.deploy_contract(code=Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT))
+    payer = pre.deploy_contract(
+        code=Op.POP(call_opcode(gas=Op.GAS, address=callee)) + Op.STOP,
+        balance=FUNDS,
     )
-    sender = pre.deploy_contract(code=sender_code, balance=FUNDS)
+    second_payer = pre.fund_eoa(amount=FUNDS)
 
-    tx = Transaction(
-        sender=sender,
-        nonce=1,
-        frames=[Frame.verify(gas_limit=FRAME_GAS, pin_gas=False)],
-        error=(
-            None
-            if approves
-            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
+    frames = [
+        Frame.proof(sender),
+        Frame.verify(flags=Spec.APPROVE_EXECUTION),
+        Frame(
+            mode=frame_mode,
+            flags=Spec.APPROVE_PAYMENT,
+            target=payer,
+            gas_limit=FRAME_GAS,
+            pin_gas=False,
         ),
-    ).resolve_frames(fork)
+    ]
+    if not approves:
+        frames.insert(1, Frame.proof(second_payer))
+        frames.append(
+            Frame.verify(flags=Spec.APPROVE_PAYMENT, target=second_payer)
+        )
+    paying, not_paying = (
+        (payer, second_payer) if approves else (second_payer, payer)
+    )
+    # The receipt names the account that paid. The payer's frame does
+    # not pin its gas, so the fee itself is not checked.
+    tx = Transaction(sender=sender, frames=frames).resolve_frames(
+        fork, payer=paying
+    )
 
     state_test(
         pre=pre,
         tx=tx,
-        post={sender: Account(nonce=2 if approves else 1)},
+        post={
+            sender: Account(nonce=1),
+            not_paying: Account(balance=FUNDS),
+        },
     )
 
 
@@ -1178,16 +1199,34 @@ def test_sender_creation_shortfall_halts_payment_approval(
     ],
 )
 @pytest.mark.parametrize(
-    "sponsored",
+    "payer",
     [
-        pytest.param(False, id="sender_pays"),
-        pytest.param(True, id="sponsor_pays"),
+        pytest.param("sender", id="sender_pays"),
+        pytest.param("contract_sponsor", id="contract_sponsor_pays"),
+        pytest.param("default_code_sponsor", id="default_code_sponsor_pays"),
     ],
+)
+@pytest.mark.with_all_frame_modes(
+    # A proof frame runs its verifier in the pure context, where
+    # `APPROVE` always halts.
+    selector=lambda frame_mode: frame_mode != FrameMode.PROOF
+)
+@pytest.mark.filter_combinations(
+    lambda payer, frame_mode, **_: not (
+        (payer == "sender" and frame_mode == FrameMode.SENDER)
+        or (payer == "default_code_sponsor" and frame_mode != FrameMode.VERIFY)
+    ),
+    reason=(
+        "a sender frame needs execution already approved, so the sender "
+        "cannot approve its own execution there, and the default code "
+        "approves only in a verify frame"
+    ),
 )
 def test_payment_approval_at_max_sender_nonce(
     state_test: StateTestFiller,
     pre: Alloc,
-    sponsored: bool,
+    payer: str,
+    frame_mode: FrameMode,
     nonce_room: int,
 ) -> None:
     """
@@ -1195,12 +1234,17 @@ def test_payment_approval_at_max_sender_nonce(
     `2**64 - 1`, which the sender reaches by creating a contract in an
     earlier frame. One nonce lower, the approval takes the nonce to that
     bound.
+
+    The approval comes from the sender, from a sponsor's code, or from
+    the default code of a sponsor without code, in a frame of each mode
+    that can carry it. Outside a `VERIFY` frame the halt leaves the
+    transaction without a payer, which invalidates it too.
     """
     nonce = 2**64 - 2 - nonce_room
     sender_scope = (
-        Spec.APPROVE_EXECUTION
-        if sponsored
-        else Spec.APPROVE_EXECUTION_AND_PAYMENT
+        Spec.APPROVE_EXECUTION_AND_PAYMENT
+        if payer == "sender"
+        else Spec.APPROVE_EXECUTION
     )
     # Called with data, the sender creates a contract, which increments
     # its own nonce, and called without, it approves.
@@ -1214,20 +1258,33 @@ def test_payment_approval_at_max_sender_nonce(
         nonce=nonce,
     )
     created = compute_create_address(address=sender, nonce=nonce)
-    sponsor = pre.deploy_contract(
-        code=Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT), balance=FUNDS
-    )
-    if sponsored:
-        frames = [
-            Frame.verify(flags=Spec.APPROVE_EXECUTION),
-            Frame.sender(data=Bytes(b"\x01")),
-            Frame.verify(target=sponsor, flags=Spec.APPROVE_PAYMENT),
-        ]
-    else:
+    if payer == "sender":
+        sponsor = None
         frames = [
             Frame.default(data=Bytes(b"\x01")),
-            Frame.verify(flags=Spec.APPROVE_EXECUTION_AND_PAYMENT),
+            Frame(mode=frame_mode, flags=Spec.APPROVE_EXECUTION_AND_PAYMENT),
         ]
+    elif payer in ("contract_sponsor", "default_code_sponsor"):
+        if payer == "contract_sponsor":
+            sponsor = pre.deploy_contract(
+                code=Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT), balance=FUNDS
+            )
+            proofs = []
+        else:
+            sponsor = pre.fund_eoa(amount=FUNDS)
+            proofs = [Frame.proof(sponsor)]
+        frames = [
+            *proofs,
+            Frame.verify(flags=Spec.APPROVE_EXECUTION),
+            Frame.sender(data=Bytes(b"\x01")),
+            Frame(
+                mode=frame_mode,
+                flags=Spec.APPROVE_PAYMENT,
+                target=sponsor,
+            ),
+        ]
+    else:
+        raise ValueError(f"unknown payer: {payer}")
     tx = Transaction(
         sender=sender,
         nonce=nonce,
@@ -1243,7 +1300,7 @@ def test_payment_approval_at_max_sender_nonce(
         sender: Account(nonce=2**64 - 1 if nonce_room else nonce),
         created: Account(nonce=1) if nonce_room else Account.NONEXISTENT,
     }
-    if not (sponsored and nonce_room):
+    if sponsor is not None and not nonce_room:
         # The sponsor approves nothing, so it pays nothing.
         post[sponsor] = Account(balance=FUNDS)
 
@@ -1323,20 +1380,20 @@ def test_payment_reapproval_at_max_sender_nonce_reverts(
         pytest.param(True, Spec.APPROVE_EXECUTION, id="scope_not_allowed"),
     ],
 )
-@pytest.mark.parametrize(
-    "approving_frame",
-    [
-        pytest.param(Frame.default, id="default_frame"),
-        pytest.param(Frame.sender, id="sender_frame"),
-    ],
+@pytest.mark.with_all_frame_modes(
+    # `APPROVE` may write in the static context of a `VERIFY` frame, and
+    # a proof frame runs its verifier in the pure context, where
+    # `APPROVE` always halts.
+    selector=lambda frame_mode: frame_mode
+    not in (FrameMode.PROOF, FrameMode.VERIFY)
 )
 def test_static_payment_approval_halts_outside_verify_frame(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    approving_frame: Callable[..., Frame],
     approver_is_target: bool,
     scope: int,
+    frame_mode: FrameMode,
 ) -> None:
     """
     Test that `APPROVE` in a static context of a frame that is not a
@@ -1359,14 +1416,14 @@ def test_static_payment_approval_halts_outside_verify_frame(
             gas=inner_call_gas, address=pre.deploy_contract(code=approval)
         )
     measure = CodeGasMeasure(code=call, extra_stack_items=1, sstore_key=0)
-    # The frame supplies calldata, the self-call none.
+    # The frame supplies calldata, a self-call none.
     sponsor_code = Conditional(
         condition=Op.CALLDATASIZE,
         if_true=measure + Op.STOP,
         if_false=approval,
     )
-    # The sponsor records the self-call's gas over a canary, a write
-    # that creates no state.
+    # The sponsor records the call's gas over a canary, a write that
+    # creates no state.
     sponsor = pre.deploy_contract(
         code=sponsor_code, balance=FUNDS, storage={0: 0xDEAD}
     )
@@ -1378,7 +1435,8 @@ def test_static_payment_approval_halts_outside_verify_frame(
             Frame.proof(sender),
             Frame.proof(second_payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
-            approving_frame(
+            Frame(
+                mode=frame_mode,
                 flags=Spec.APPROVE_PAYMENT,
                 target=sponsor,
                 data=Bytes(b"\x01"),
