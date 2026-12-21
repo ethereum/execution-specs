@@ -5971,6 +5971,35 @@ class Opcodes(Opcode, Enum):
     Source: [evm.codes/#FF](https://www.evm.codes/#FF)
     """
 
+    # EIP-8565 Vouch Opcode
+
+    VOUCH = Opcode(0xA5, popped_stack_items=2, kwargs=["key", "value"])
+    """
+    VOUCH(key, value)
+    ----
+
+    Description
+    ----
+    Save word to the vouch storage of the executing account, which only
+    the ecrecover precompile reads: while the word is non-zero, the
+    account vouches for the signature `key` was derived from.
+
+    Inputs
+    ----
+    - key: 32-byte key in vouch storage, `keccak256(hash || v || r || s)`
+    - value: 32-byte value to store; zero clears the vouch
+
+    Fork
+    ----
+    Bogota
+
+    Gas
+    ----
+    100
+
+    Source: [EIP-8565](https://eips.ethereum.org/EIPS/eip-8565)
+    """
+
     # EIP-8141 Frame Transaction Opcodes
 
     APPROVE = Opcode(
