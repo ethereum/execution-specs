@@ -19,6 +19,7 @@ from execution_testing import (
     BlockchainTestFiller,
     Bytecode,
     Bytes,
+    Conditional,
     DelegationDesignation,
     Fork,
     Frame,
@@ -40,7 +41,14 @@ from ..eip8141_frame_transactions.spec import ref_spec_8141
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8141.version
 
-pytestmark = pytest.mark.valid_from("EIP7851")
+pytestmark = [
+    pytest.mark.valid_from("EIP7851"),
+    # A live network sets a delegation only through an authorization,
+    # which cannot write the ECDSA-disabled designation.
+    pytest.mark.execute(
+        pytest.mark.skip(reason="Requires an ECDSA-disabled pre-state")
+    ),
+]
 
 INVALID_EXECUTION = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
 
@@ -134,11 +142,12 @@ def key_writes(
     fork: Fork, current: List[Hash], new: List[Hash], *, warm: int
 ) -> Dict[str, int]:
     """
-    Return the execution and state gas of storing `new` over the words
-    `current`, the first `warm` of which are warm.
+    Return the execution gas, state gas and refund of storing `new` over
+    the words `current`, the first `warm` of which are warm.
     """
     execution = 0
     state = 0
+    refund = 0
     for index, word in enumerate(new):
         before = int.from_bytes(current[index]) if index < len(current) else 0
         store = Op.SSTORE.with_metadata(
@@ -149,7 +158,8 @@ def key_writes(
         )
         execution += store.execution_cost(fork)
         state += store.state_cost(fork)
-    return {"execution": execution, "state": state}
+        refund += store.refund(fork)
+    return {"execution": execution, "state": state, "refund": refund}
 
 
 def set_key_data(verifier: Address, key: bytes) -> bytes:
@@ -370,6 +380,59 @@ def test_key_read_runs_out_of_gas(
     )
 
 
+@pytest.mark.parametrize("operation", ["set_delegate", "set_key"])
+@pytest.mark.parametrize("key_length", [43, 44])
+def test_operation_key_read_runs_out_of_gas(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    key_length: int,
+    operation: str,
+) -> None:
+    """
+    Halt a keyed account's set-delegate or set-key frame one gas short of
+    reading its key, consuming the frame's execution budget, while the
+    transaction stays valid.
+    """
+    verifier = pre.deploy_contract(code=Op.STOP)
+    key = make_key(key_length)
+    words = key_words(verifier, key)
+    account = keyed_account(pre, words)
+    if operation == "set_delegate":
+        wallet = pre.deploy_contract(code=Op.STOP)
+        data = FrameSpec.SET_DELEGATE_SELECTOR + wallet
+    elif operation == "set_key":
+        data = set_key_data(verifier, key)
+    else:
+        raise ValueError(operation)
+    tx = Transaction(
+        sender=account,
+        frames=[
+            key_proof(verifier, key),
+            Frame.verify(
+                execution_gas=key_reads(fork, len(words), warm=False)
+            ),
+            # The words the `VERIFY` frame read are warm.
+            Frame.sender(
+                data=data,
+                logs=[],
+                execution_gas=key_reads(fork, len(words), warm=True),
+                gas_limit_delta=-1,
+                state_gas_limit=0,
+                state_gas_used=0,
+                outcome=FrameOutcome.HALT,
+            ),
+        ],
+    ).resolve_frames(fork, pin_total_gas=False)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            account: Account(code=KEYED, storage=key_storage(words), nonce=2)
+        },
+    )
+
+
 @pytest.mark.parametrize("sender", ["exists", "does_not_exist"])
 @pytest.mark.parametrize("key_length", KEY_LENGTHS)
 def test_set_key_makes_an_account_keyed(
@@ -493,6 +556,51 @@ def test_set_key_replaces_the_key(
     )
 
 
+def test_set_key_keeps_the_refund_of_a_cleared_word(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork
+) -> None:
+    """
+    Keep the refund the set-key operation earns when its new key clears a
+    word of the current one, as an `SSTORE` of zero over a non-zero
+    original earns.
+    """
+    verifier = pre.deploy_contract(code=Op.STOP)
+    current_key = make_key(64)
+    current = key_words(verifier, current_key)
+    # The new key's last 21 bytes are zero, so its third word clears the
+    # current key's.
+    new_key = make_key(43, seed=2) + bytes(21)
+    new = key_words(verifier, new_key)
+    account = keyed_account(pre, current)
+    writes = key_writes(fork, current, new, warm=len(current))
+    tx = Transaction(
+        sender=account,
+        frames=[
+            key_proof(verifier, current_key),
+            key_proof(verifier, new_key),
+            Frame.verify(
+                execution_gas=key_reads(fork, len(current), warm=False)
+            ),
+            set_key_frame(
+                set_key_data(verifier, new_key),
+                execution_gas=key_reads(fork, len(current), warm=True)
+                + writes["execution"],
+                state_gas=writes["state"],
+            ),
+        ],
+    ).resolve_frames(fork, refund=writes["refund"])
+    # The premise of the test: the refund lowers the gas the payer is
+    # charged.
+    settlement = tx.frame_settlement(fork, refund=writes["refund"])
+    assert settlement.effective_refund > 0
+    assert not settlement.floor_binds(after_refund=True)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={account: Account(code=KEYED, storage=key_storage(new), nonce=2)},
+    )
+
+
 MALFORMED_SET_KEY = [
     "key_one_byte_short",
     "key_one_byte_long",
@@ -573,6 +681,124 @@ def test_set_key_reverts(
         frames=[*sender_proofs, *proofs, verify, reverts],
     ).resolve_frames(fork, pin_total_gas=False)
     state_test(pre=pre, tx=tx, post={account: after})
+
+
+@pytest.mark.parametrize("stored", ["no_key", "stored_length_65"])
+@pytest.mark.parametrize("operation", ["set_key", "set_delegate"])
+def test_operation_proves_the_stored_key_itself(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    operation: str,
+    stored: str,
+) -> None:
+    """
+    Revert the set-key and set-delegate operations of an account that its
+    wallet approved and then moved to the default code, as no claim
+    proves the key stored for it: the operations test the claim
+    themselves, not the sender's approval. A stored length outside the
+    claim bounds ends the key read at two words.
+    """
+    store = Bytecode()
+    storage: Dict[int, int] = {}
+    if stored == "stored_length_65":
+        word = int.from_bytes(bytes(20) + bytes([65]) + bytes(11))
+        store = Op.SSTORE(FrameSpec.KEY_SLOT, word)
+        storage = {FrameSpec.KEY_SLOT: word}
+    elif stored != "no_key":
+        raise ValueError(stored)
+    # Called without data, the wallet approves, and called with data, it
+    # moves the account to the default code.
+    wallet = pre.deploy_contract(
+        code=Conditional(
+            condition=Op.ISZERO(Op.CALLDATASIZE),
+            if_true=Op.APPROVE(
+                0, 0, FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT
+            ),
+            if_false=store
+            + Op.SETSELFDELEGATE(FrameSpec.DEFAULT_ACCOUNT)
+            + Op.STOP,
+        )
+    )
+    account = pre.fund_eoa(
+        delegation=wallet,
+        delegation_designation=DelegationDesignation.ECDSA_DISABLED,
+    )
+    proofs: List[Frame] = []
+    if operation == "set_key":
+        # Only the claim under the new key is made.
+        new_verifier = pre.deploy_contract(code=Op.STOP)
+        new_key = make_key(40, seed=2)
+        proofs = [key_proof(new_verifier, new_key)]
+        data = set_key_data(new_verifier, new_key)
+    elif operation == "set_delegate":
+        data = FrameSpec.SET_DELEGATE_SELECTOR + pre.deploy_contract(
+            code=Op.STOP
+        )
+    else:
+        raise ValueError(operation)
+    tx = Transaction(
+        sender=account,
+        frames=[
+            *proofs,
+            Frame.verify(gas_limit=BUDGET, pin_gas=False),
+            Frame.sender(
+                data=b"\x01",
+                gas_limit=BUDGET,
+                state_gas_limit=BUDGET,
+                state_gas_used=store.state_cost(fork),
+                pin_gas=False,
+            ),
+            # The wallet's write warmed `KEY_SLOT`.
+            set_key_frame(
+                data,
+                execution_gas=key_reads(fork, 1, warm=bool(storage))
+                + key_reads(fork, 1, warm=False),
+                state_gas=0,
+                outcome=FrameOutcome.REVERT,
+            ),
+        ],
+        prove_sender=False,
+    ).resolve_frames(fork, pin_total_gas=False)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={account: Account(code=KEYED, storage=storage, nonce=2)},
+    )
+
+
+def test_set_key_halts_below_its_state_cost(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork
+) -> None:
+    """
+    Halt the set-key operation one state gas short of its last word,
+    undoing the indicator and the words already written.
+    """
+    verifier = pre.deploy_contract(code=Op.STOP)
+    key = make_key(64)
+    words = key_words(verifier, key)
+    account = pre.fund_eoa()
+    gas = first_key_gas(fork, words)
+    tx = Transaction(
+        sender=account,
+        frames=[
+            Frame.proof(account),
+            key_proof(verifier, key),
+            Frame.verify(),
+            set_key_frame(
+                set_key_data(verifier, key),
+                execution_gas=gas["execution_gas"],
+                state_gas=0,
+                state_gas_limit=gas["state_gas"] - 1,
+                outcome=FrameOutcome.HALT,
+            ),
+        ],
+    ).resolve_frames(fork, pin_total_gas=False)
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={account: Account(code=b"", storage={}, nonce=1)},
+    )
 
 
 def test_set_key_is_undone_with_its_batch(
