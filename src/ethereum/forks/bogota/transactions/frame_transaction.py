@@ -97,6 +97,18 @@ the protocol default code: the selector, a verifier's 20-byte address and
 the new key.
 """
 
+VOUCH_SELECTOR: Final[bytes] = b"\x02"
+"""
+Byte that leads the data of a frame that runs the vouch operation of the
+protocol default code.
+"""
+
+VOUCH_DATA_LENGTH: Final[int] = 65
+"""
+Exact length, in bytes, of a vouch frame's data: the selector followed by
+the 32-byte vouch key and the 32-byte value.
+"""
+
 DEFAULT_ACCOUNT: Final[Address] = Address(
     bytes.fromhex("0000000000000000000000000000000000008141")
 )

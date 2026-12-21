@@ -33,6 +33,7 @@ from ..state_tracker import (
     is_account_alive,
     restore_tx_state,
     set_code,
+    set_vouch_storage,
 )
 from ..transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
@@ -43,6 +44,8 @@ from ..transactions.frame_transaction import (
     SET_DELEGATE_DATA_LENGTH,
     SET_DELEGATE_SELECTOR,
     SET_KEY_SELECTOR,
+    VOUCH_DATA_LENGTH,
+    VOUCH_SELECTOR,
     Frame,
     FrameFlag,
     FrameMode,
@@ -657,6 +660,41 @@ def execute_default_set_delegate_code(evm: Evm, frame: Frame) -> FrameStatus:
     return FrameStatus.SUCCESS
 
 
+def execute_default_vouch_code(evm: Evm, frame: Frame) -> FrameStatus:
+    """
+    Execute the vouch operation of the protocol default code, returning
+    the frame's status: set the sender's [EIP-8565] vouch storage at the
+    key in the frame's data to the value after it, as the `VOUCH`
+    instruction does. A zero value clears the vouch.
+
+    Malformed data, or a transaction that does not prove the sender's key
+    (see `proves_account_key`), reverts the frame. Otherwise the operation
+    charges the gas of `VOUCH` and writes the vouch, which lasts for the
+    rest of the transaction unless a later write clears it or the frame's
+    state is rolled back.
+
+    [EIP-8565]: https://eips.ethereum.org/EIPS/eip-8565
+    """
+    # The selector, the key, then the value.
+    data = frame.data
+    if len(data) != VOUCH_DATA_LENGTH:
+        return FrameStatus.FAILURE
+
+    if not proves_account_key(evm):
+        return FrameStatus.FAILURE
+
+    charge_gas(evm, GasCosts.OPCODE_VOUCH)
+    key_start = len(VOUCH_SELECTOR)
+    value_start = key_start + 32
+    set_vouch_storage(
+        evm.tx_env.state,
+        evm.current_target,
+        Bytes32(data[key_start:value_start]),
+        U256.from_be_bytes(data[value_start:]),
+    )
+    return FrameStatus.SUCCESS
+
+
 def execute_default_code(
     block_env: BlockEnvironment,
     tx_env: TransactionEnvironment,
@@ -856,9 +894,9 @@ def execute_frame(
     target one. As with an ordinary `CALL`, a caller that cannot cover
     the transferred value reverts the frame, consuming the gas charged
     so far. A `SENDER` frame at a sender that runs the default code, whose
-    data starts with the selector of the set-delegate or the set-key
-    operation, then runs that operation. Any other frame at an account
-    that runs the default code executes no code.
+    data starts with the selector of the set-delegate, the set-key or the
+    vouch operation, then runs that operation. Any other frame at an
+    account that runs the default code executes no code.
 
     The frame's receipt reports its usage of both gas dimensions at
     frame exit: the execution gas its meter consumed — the whole
@@ -959,6 +997,8 @@ def execute_frame(
             operation = execute_default_set_delegate_code
         elif frame.data[:1] == SET_KEY_SELECTOR:
             operation = execute_default_set_key_code
+        elif frame.data[:1] == VOUCH_SELECTOR:
+            operation = execute_default_vouch_code
         if operation is not None:
             return execute_default_code(
                 block_env,

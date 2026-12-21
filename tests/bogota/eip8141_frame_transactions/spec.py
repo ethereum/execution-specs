@@ -108,6 +108,8 @@ class Spec:
     """The byte leading the data of the set-delegate operation."""
     SET_KEY_SELECTOR = b"\x01"
     """The byte leading the data of the set-key operation."""
+    VOUCH_SELECTOR = b"\x02"
+    """The byte leading the data of the vouch operation."""
     DEFAULT_ACCOUNT = Address(0x8141)
     """The address an account delegates to, to run the default code."""
     KEY_SLOT = (
