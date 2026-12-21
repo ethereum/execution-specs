@@ -35,6 +35,7 @@ from execution_testing import (
     TransactionType,
 )
 
+from ..eip8141_frame_transactions.proof_helpers import has_claim
 from ..eip8141_frame_transactions.spec import Spec as FrameSpec
 from .spec import ref_spec_7851
 
@@ -44,10 +45,39 @@ REFERENCE_SPEC_VERSION = ref_spec_7851.version
 pytestmark = pytest.mark.valid_from("EIP7851")
 
 PQ_SLOT = 1
-CHECKED_SLOT = 2
+"""The first of the two slots that hold the stored post-quantum key."""
+CHECKED_SLOT = 3
 
 PQ_KEY = LeanSphincsKey(b"\x22" * 32)
-SIG_HASH = Op.TXPARAM(FrameSpec.TXPARAM_SIG_HASH)
+PQ_KEY_WORDS = (
+    bytes(PQ_KEY)[:32],
+    bytes(PQ_KEY)[32:].ljust(32, b"\x00"),
+)
+"""The key as the wallet stores it: two words, the second zero-padded."""
+
+
+def pq_claim(
+    key_head: Bytecode, key_tail: Bytecode, msg_head: Bytecode | int = 0
+) -> Bytecode:
+    """
+    Return code testing for a leanSPHINCS claim of the 40-byte key whose
+    two words are `key_head` and `key_tail`, over the 40-byte `msg` that
+    starts with the word `msg_head` and ends with zero bytes, which stands
+    for the signature hash when `msg_head` is zero.
+    """
+    length = FrameSpec.CLAIM_LENGTHS_SIZE + 2 * len(bytes(PQ_KEY))
+    return (
+        Op.MSTORE(0, (len(bytes(PQ_KEY)) << 248) | (40 << 240))
+        + Op.MSTORE(2, key_head)
+        + Op.MSTORE(34, key_tail)
+        + Op.MSTORE(42, msg_head)
+        + Op.MSTORE(74, 0)
+        + Op.HASCLAIM(LEANSPHINCS_VERIFIER, 0, length)
+    )
+
+
+STORED_PQ_CLAIM = pq_claim(Op.SLOAD(PQ_SLOT), Op.SLOAD(PQ_SLOT + 1))
+"""Test for the stored key's claim over the signature hash."""
 
 
 def require(condition: Bytecode) -> Bytecode:
@@ -59,31 +89,34 @@ def require(condition: Bytecode) -> Bytecode:
 
 VERIFY = Conditional(
     condition=Op.ISZERO(Op.SLOAD(PQ_SLOT)),
-    if_true=require(Op.HASCLAIM(SECP256K1_VERIFIER, Op.ADDRESS, SIG_HASH)),
-    if_false=require(
-        Op.HASCLAIM(LEANSPHINCS_VERIFIER, Op.SLOAD(PQ_SLOT), SIG_HASH)
-    ),
+    if_true=require(has_claim(SECP256K1_VERIFIER, Op.ADDRESS)),
+    if_false=require(STORED_PQ_CLAIM),
 ) + Op.APPROVE(0, 0, FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT)
 """Approve for the ECDSA key until a post-quantum key is stored."""
+
+MIGRATE_DATA_LENGTH = 32 + len(bytes(PQ_KEY))
 
 MIGRATE = (
     require(Op.EQ(Op.CALLER, Op.ADDRESS))
     + require(Op.ISZERO(Op.SLOAD(PQ_SLOT)))
-    + Op.MSTORE(0, Op.ADDRESS)
-    + Op.MSTORE(32, Op.CALLDATALOAD(32))
+    + Op.MSTORE(128, Op.ADDRESS)
+    + Op.MSTORE(160, Op.CALLDATALOAD(0))
     + require(
-        Op.HASCLAIM(LEANSPHINCS_VERIFIER, Op.CALLDATALOAD(0), Op.SHA3(0, 64))
+        pq_claim(
+            Op.CALLDATALOAD(32), Op.CALLDATALOAD(64), Op.SHA3(128, 64)
+        )
     )
-    + Op.SSTORE(PQ_SLOT, Op.CALLDATALOAD(0))
-    + Op.SETSELFDELEGATE(Op.CALLDATALOAD(32))
+    + Op.SSTORE(PQ_SLOT, Op.CALLDATALOAD(32))
+    + Op.SSTORE(PQ_SLOT + 1, Op.CALLDATALOAD(64))
+    + Op.SETSELFDELEGATE(Op.CALLDATALOAD(0))
 )
 """
-`migrate(key, delegate)`: store a key that signed for this account and
+`migrate(delegate, key)`: store a key that signed for this account and
 delegate, then disable ECDSA.
 """
 
 SELF_CHECK = (
-    require(Op.HASCLAIM(LEANSPHINCS_VERIFIER, Op.SLOAD(PQ_SLOT), SIG_HASH))
+    require(STORED_PQ_CLAIM)
     + Op.EXTCODECOPY(Op.ADDRESS, 0, 0, 3)
     + require(
         Op.EQ(
@@ -108,7 +141,7 @@ WALLET = Conditional(
     condition=Op.ISZERO(Op.CALLDATASIZE),
     if_true=VERIFY,
     if_false=Conditional(
-        condition=Op.EQ(Op.CALLDATASIZE, 64),
+        condition=Op.EQ(Op.CALLDATASIZE, MIGRATE_DATA_LENGTH),
         if_true=MIGRATE,
         if_false=Conditional(
             condition=Op.EQ(Op.CALLDATASIZE, 32),
@@ -119,8 +152,8 @@ WALLET = Conditional(
 )
 """
 A wallet for these tests, dispatching on the size of its input: none
-verifies, one word redelegates, two words migrate, anything else is the
-self check.
+verifies, one word redelegates, a word and a key migrate, anything else
+is the self check.
 """
 
 RECORDER = Op.SSTORE(0, Op.CALLER) + Op.STOP
@@ -150,7 +183,7 @@ def retirement(
         check_ends = {**ends[1], **unpinned}
     possession = Bytes(
         Hash(account, left_padding=True) + Hash(wallet, left_padding=True)
-    ).keccak256()
+    ).keccak256() + bytes(8)
     proofs = [
         Frame.proof(account, **unpinned),
         Frame.proof(PQ_KEY, msg=possession, **unpinned),
@@ -167,8 +200,7 @@ def retirement(
             *proofs,
             Frame.verify(gas_limit=60_000, **unpinned),
             Frame.sender(
-                data=Hash(bytes(PQ_KEY), left_padding=True)
-                + Hash(wallet, left_padding=True),
+                data=Hash(wallet, left_padding=True) + bytes(PQ_KEY),
                 flags=flags,
                 gas_limit=200_000,
                 state_gas_limit=200_000,
@@ -229,7 +261,9 @@ def test_key_retirement_in_one_transaction(
     # migration frame's own failure would not look the same.
     migrated = {
         "outcome": FrameOutcome.SUCCESS,
-        "state_gas_used": Op.SSTORE(PQ_SLOT, 1).state_cost(fork),
+        "state_gas_used": (
+            Op.SSTORE(PQ_SLOT, 1) + Op.SSTORE(PQ_SLOT + 1, 1)
+        ).state_cost(fork),
     }
     if self_check_passes:
         checked = {
@@ -257,7 +291,8 @@ def test_key_retirement_in_one_transaction(
         after = Account(
             code=DelegationDesignation.ECDSA_DISABLED.designate(wallet),
             storage={
-                PQ_SLOT: bytes(PQ_KEY),
+                PQ_SLOT: PQ_KEY_WORDS[0],
+                PQ_SLOT + 1: PQ_KEY_WORDS[1],
                 CHECKED_SLOT: int(self_check_passes),
             },
         )
@@ -568,9 +603,7 @@ def test_one_transaction_retires_several_accounts(
     custodial = pre.deploy_contract(
         code=Conditional(
             condition=Op.EQ(Op.CALLDATASIZE, 32),
-            if_true=require(
-                Op.HASCLAIM(SECP256K1_VERIFIER, Op.ADDRESS, SIG_HASH)
-            )
+            if_true=require(has_claim(SECP256K1_VERIFIER, Op.ADDRESS))
             + Op.SETSELFDELEGATE(Op.CALLDATALOAD(0)),
             if_false=Op.REVERT(0, 0),
         )
@@ -654,7 +687,7 @@ def test_the_secp256k1_claim_of_a_disabled_account_still_holds(
     if tested_by == "its_own_delegate":
         delegate = pre.deploy_contract(
             code=redelegating_wallet(
-                require(Op.HASCLAIM(SECP256K1_VERIFIER, Op.ADDRESS, SIG_HASH))
+                require(has_claim(SECP256K1_VERIFIER, Op.ADDRESS))
                 + Op.APPROVE(
                     0,
                     0,
@@ -677,7 +710,7 @@ def test_the_secp256k1_claim_of_a_disabled_account_still_holds(
         delegate = pre.deploy_contract(code=redelegating_wallet(Op.STOP))
         account = pre.fund_eoa(delegation=delegate)
         paymaster = pre.deploy_contract(
-            code=require(Op.HASCLAIM(SECP256K1_VERIFIER, account, SIG_HASH))
+            code=require(has_claim(SECP256K1_VERIFIER, bytes(account)))
             + Op.APPROVE(0, 0, FrameFlag.APPROVE_PAYMENT),
             balance=10**18,
         )
