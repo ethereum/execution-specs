@@ -38,12 +38,10 @@ def ecrecover(evm: Evm) -> None:
     delegation designation, `0xef0100 || address`; protocol rules already
     bar such an account from sending transactions with its original key.
 
-    An account holding such code can still vouch for a single signature: its
-    address is returned while its vouch storage, which only the `VOUCH`
-    instruction executed as the account writes, holds a non-zero value under
-    the hash of the four input words. The account's code, not its original
-    key, then decides whether the signature counts. Looking up the vouch is
-    free and records no access.
+    An account holding other code is still returned for a signature it
+    vouches for: one for which its vouch storage, written by `VOUCH`, holds
+    a non-zero value at the hash of the four input words. Looking up the
+    vouch is free and records no access.
     """
     # These imports cause a circular import error
     # if they're not moved inside this method
@@ -99,21 +97,15 @@ def ecrecover(evm: Evm) -> None:
     code = get_code(tx_state, get_account(tx_state, address).code_hash)
 
     # OPERATION
-    # Only empty code and the exact EIP-7702 designation keep the address
-    # without a vouch.
-    if code and not (
+    # Empty code and the exact EIP-7702 designation keep the address.
+    is_permitted = len(code) == 0 or (
         len(code) == EOA_DELEGATED_CODE_LENGTH
         and code[:EOA_DELEGATION_MARKER_LENGTH] == EOA_DELEGATION_MARKER
-    ):
-        # The key covers the four words as recovery read them, so call
-        # data that is shorter or longer than 128 bytes vouches as its
-        # zero-padded or truncated form.
-        vouch_key = keccak256(
-            message_hash_bytes
-            + v.to_be_bytes32()
-            + r.to_be_bytes32()
-            + s.to_be_bytes32()
-        )
+    )
+    if not is_permitted:
+        # Any other account is returned only if it vouches for the four
+        # input words, zero-padded or truncated as recovery read them.
+        vouch_key = keccak256(buffer_read(data, U256(0), U256(128)))
         if get_vouch_storage(tx_state, address, vouch_key) == U256(0):
             return
 
