@@ -16,6 +16,7 @@ from execution_testing import (
     BlockchainTestFiller,
     BlockException,
     BuilderPQRegistrationRequest,
+    EIPChecklist,
     Environment,
     FeeSystemContractRequest,
     Fork,
@@ -23,6 +24,7 @@ from execution_testing import (
     Requests,
     Transaction,
     ValidatorPQRegistrationRequest,
+    Withdrawal,
 )
 
 from .helpers import (
@@ -140,35 +142,27 @@ def test_bal_registration(
 
 
 @pytest.mark.pre_alloc_mutable
-@pytest.mark.parametrize(
-    "gas_limit_offset",
-    [
-        pytest.param(0, id="at_cap"),
-        pytest.param(-1, id="below_cap", marks=pytest.mark.exception_test),
-    ],
-)
-def test_bal_dequeues_at_item_cap(
+def test_bal_full_dequeue_at_minimum_gas_limit(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
-    gas_limit_offset: int,
 ) -> None:
     """
     The slots a system call reads to dequeue count as items of the block
     access list, though they pay no block gas. A block that only dequeues
-    from both predeploys is valid when its gas limit allows exactly its
-    items, and invalid with one gas less.
+    a full block's worth from both predeploys is valid at the minimum gas
+    limit: the items the cap allows on top of those the gas limit pays for
+    hold every item of the dequeues.
     """
     request_classes: list[type[FeeSystemContractRequest]] = [
         ValidatorPQRegistrationRequest,
         BuilderPQRegistrationRequest,
     ]
-    records_per_contract = 4
     records: list[FeeSystemContractRequest] = []
     read_slots = 0
     account_expectations = {}
     for request_class in request_classes:
-        queued = seeded_records(request_class, records_per_contract)
+        queued = seeded_records(request_class, request_class.max_per_block)
         pre.update_account(
             request_class.system_contract_address,
             storage=queue_storage(queued),
@@ -188,31 +182,76 @@ def test_bal_dequeues_at_item_cap(
             )
         )
     items = fork.empty_block_bal_item_count() + read_slots
-    gas_limit = (
-        items * fork.gas_costs().BLOCK_ACCESS_LIST_ITEM + gas_limit_offset
-    )
-
-    if gas_limit_offset == 0:
-        block = Block(
-            header_verify=Header(requests_hash=Requests(*records)),
-            expected_block_access_list=BlockAccessListExpectation(
-                account_expectations=account_expectations
-            ),
-        )
-    elif gas_limit_offset == -1:
-        block = Block(
-            exception=BlockException.BLOCK_ACCESS_LIST_GAS_LIMIT_EXCEEDED
-        )
-    else:
-        raise ValueError(f"unhandled gas limit offset {gas_limit_offset}")
+    gas_limit = fork.minimum_block_gas_limit()
+    # The premise: the gas limit alone pays for only a few of the items.
+    assert items > gas_limit // fork.gas_costs().BLOCK_ACCESS_LIST_ITEM
+    assert items <= fork.block_access_list_item_limit(gas_limit)
 
     blockchain_test(
         pre=pre,
-        blocks=[block],
+        blocks=[
+            Block(
+                header_verify=Header(requests_hash=Requests(*records)),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations=account_expectations
+                ),
+            )
+        ],
         post={},
         genesis_environment=Environment(gas_limit=gas_limit),
-        # Every block built on genesis dequeues the seeded records and hits
-        # the same access list cap, so no child block can run above the
-        # rejected one.
-        sync_block=gas_limit_offset == 0,
+    )
+
+
+@EIPChecklist.BlockLevelConstraint.Test.Boundary.Under()
+@EIPChecklist.BlockLevelConstraint.Test.Boundary.Exact()
+@EIPChecklist.BlockLevelConstraint.Test.Boundary.Over()
+@EIPChecklist.BlockLevelConstraint.Test.Content.Withdrawals()
+@pytest.mark.parametrize(
+    "items_over_cap",
+    [
+        pytest.param(-1, id="under_cap"),
+        pytest.param(0, id="at_cap"),
+        pytest.param(1, id="over_cap", marks=pytest.mark.exception_test),
+    ],
+)
+def test_bal_item_cap(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    items_over_cap: int,
+) -> None:
+    """
+    The block access list may hold `BAL_SYSTEM_ITEMS` items on top of those
+    the block gas limit pays for, and no more. Withdrawals pay no gas and
+    each adds one item, so they fill an empty block exactly to the cap, and
+    one more makes the block invalid.
+    """
+    gas_limit = fork.minimum_block_gas_limit()
+    withdrawal_count = (
+        fork.block_access_list_item_limit(gas_limit)
+        - fork.empty_block_bal_item_count()
+        + items_over_cap
+    )
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                withdrawals=[
+                    Withdrawal(
+                        index=i,
+                        validator_index=0,
+                        address=pre.nonexistent_account(),
+                        amount=0,
+                    )
+                    for i in range(withdrawal_count)
+                ],
+                exception=(
+                    BlockException.BLOCK_ACCESS_LIST_GAS_LIMIT_EXCEEDED
+                    if items_over_cap > 0
+                    else None
+                ),
+            )
+        ],
+        post={},
+        genesis_environment=Environment(gas_limit=gas_limit),
     )
