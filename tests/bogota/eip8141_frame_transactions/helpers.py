@@ -204,38 +204,30 @@ def fee_budget(
     return FeeBudget(max_gas, required_max_fee, max_cost)
 
 
-class TransactionHashVectorProofInput(CamelModel):
-    """
-    A proof as a partially stripped transaction supplies it: by its
-    digest alone, or by its bytes.
-    """
+class TransactionHashVectorProof(CamelModel):
+    """A vector's proof frame as its signature hash includes it."""
 
-    digest: Optional[Hash] = None
-    proof: Optional[Bytes] = None
-
-
-class TransactionHashVectorPartial(CamelModel):
-    """
-    A vector's transaction with its proofs supplied apart: the signing
-    preimage, and each proof frame's proof, by digest or by bytes.
-    """
-
-    signing_preimage: Bytes
-    proof_inputs: List[TransactionHashVectorProofInput]
+    elided_data: Bytes
 
 
 class TransactionHashVector(CamelModel):
-    """One of the EIP's transaction hash vectors."""
+    """
+    One of the EIP's transaction hash vectors. An entry that is not a
+    valid transaction gives the hashes it projects to, if any.
+    """
 
     name: str
     raw_transaction: Bytes
-    sig_hash: Hash
-    wide_sig_hash: Bytes
-    proof_digests: List[Hash]
-    witness_hash: Hash
-    tx_hash: Hash
-    partial: Optional[TransactionHashVectorPartial] = None
+    signing_preimage: Optional[Bytes] = None
+    sig_hash: Optional[Hash] = None
+    wide_sig_hash: Optional[Bytes] = None
+    tx_hash: Optional[Hash] = None
+    payload_hash: Optional[Hash] = None
+    proofs: List[TransactionHashVectorProof] = []
     resolved_claims: Optional[List[Bytes]] = None
+    valid_transaction: bool = True
+    complete_form: Optional[str] = None
+    note: Optional[str] = None
 
 
 TRANSACTION_HASH_VECTORS_PATH = (

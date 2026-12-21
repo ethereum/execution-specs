@@ -108,6 +108,9 @@ class FrameFlag(IntFlag):
     APPROVE_PAYMENT = 1
     APPROVE_EXECUTION = 2
     ATOMIC_BATCH = 4
+    # Marks a proof frame elided in a signature hash preimage. No mode
+    # admits it, so a transaction whose frame sets it is invalid.
+    ELIDED = 0x40
 
 
 class FrameStatus(IntEnum):
@@ -632,19 +635,23 @@ class Frame(FrameGeneric[HexNumber]):
     def signing_form(self) -> "Frame | List[Any]":
         """
         Return the frame as the canonical signature hash includes it: a
-        proof frame's `data` is replaced by its claim and its proof's
-        length.
+        proof frame's `data` becomes its claim followed by its proof's
+        length in four big-endian bytes, with `FrameFlag.ELIDED` set. A
+        frame already in that form is included as it is.
         """
-        if int(self.mode) != FrameMode.PROOF:
+        if int(self.mode) != FrameMode.PROOF or (
+            int(self.flags) & FrameFlag.ELIDED
+        ):
             return self
-        elided: List[Any] = [self.proof_claim, len(self.proof_bytes)]
+        proof_length = len(self.proof_bytes)
+        assert proof_length < 2**32, "a proof's length must fit four bytes"
         return [
             int(self.mode),
-            int(self.flags),
+            int(self.flags) | FrameFlag.ELIDED,
             self.target,
             [int(self.gas_limit), int(self.state_gas_limit)],
             int(self.value),
-            elided,
+            Bytes(self.proof_claim + proof_length.to_bytes(4, "big")),
         ]
 
     @classmethod
@@ -1963,8 +1970,7 @@ class Transaction(
         """
         Return the 40-byte signature hash of a frame transaction, the
         SHAKE256 output of its signing bytes, whose first 32 bytes are its
-        canonical signature hash and whose last 32 bytes `TXPARAM(0x10)`
-        returns.
+        canonical signature hash.
         """
         assert self.frames is not None, "not a frame transaction"
         return Bytes(
@@ -1976,7 +1982,7 @@ class Transaction(
         """
         Return the canonical signature hash of a frame transaction, the
         first 32 bytes of its 40-byte signature hash, which its proofs
-        sign and `TXPARAM(0x08)` returns.
+        sign and which identifies it.
         """
         return Hash(self.signature_hash_40[:32])
 
@@ -1986,26 +1992,12 @@ class Transaction(
         Returns hash of the transaction.
 
         An EIP-8141 frame transaction is identified by its canonical
-        signature hash and the digest of each of its proofs, in frame
-        order, and not by the hash of its encoding.
+        signature hash, which elides its proofs, and not by the hash of
+        its encoding.
         """
         if self.frames is None:
             return self.rlp().keccak256()
-        # `self.rlp()` signs the transaction in the branch above. Nothing
-        # below encodes the whole transaction, so sign it here before
-        # reading the proofs.
-        self.sign()
-        proof_digests = b"".join(
-            keccak256(frame.proof_bytes)
-            for frame in self.frames
-            if int(frame.mode) == FrameMode.PROOF
-        )
-        signature_hash = self.signature_hash
-        witness_hash = keccak256(proof_digests)
-        return Bytes(
-            self.get_rlp_prefix()
-            + eth_rlp.encode([signature_hash, witness_hash])
-        ).keccak256()
+        return self.signature_hash
 
     @cached_property
     def serializable_list(self) -> Any:

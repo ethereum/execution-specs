@@ -16,13 +16,13 @@ from dataclasses import dataclass
 from enum import STRICT
 from typing import TYPE_CHECKING, Final, Tuple, final
 
-from ethereum_rlp import Extended, rlp
+from ethereum_rlp import rlp
 from ethereum_types.bytes import Bytes, Bytes0, Bytes32
 from ethereum_types.enum import UintEnum, UintFlag
 from ethereum_types.frozen import slotted_freezable
-from ethereum_types.numeric import U64, U256, Uint, ulen
+from ethereum_types.numeric import U32, U64, U256, Uint, ulen
 
-from ethereum.crypto.hash import Hash32, Hash40, keccak256, shake256
+from ethereum.crypto.hash import Hash32, Hash40, shake256
 from ethereum.exceptions import NonceOverflowError
 from ethereum.state import Address
 from ethereum.utils.byte import left_pad_zero_bytes
@@ -193,6 +193,20 @@ APPROVE_SCOPE_MASK: Final[FrameFlag] = (
 """
 The flag bits holding a frame's allowed approval scope.
 """
+
+ELIDED_FLAG: Final[Uint] = Uint(0x40)
+"""
+The flag bit marking a [`PROOF`][p] frame whose proof is elided, in the
+preimage of the [signature hash][sh].
+
+No mode admits it, so it is not a [`FrameFlag`][ff] and a transaction
+whose frame sets it does not decode. A preimage that elides a proof is
+therefore never the encoding of a valid transaction.
+
+[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+[sh]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_signature_hash_40
+[ff]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameFlag
+"""  # noqa: E501
 
 
 @final
@@ -519,32 +533,36 @@ def compute_frame_signature_hash_40(tx: FrameTransaction) -> Hash40:
     32 bytes are its canonical signature hash.
 
     The proof of every [`PROOF`][p] frame is elided: the frame's `data`
-    is replaced by the list of its claim, as encoded and before any
-    message is resolved, and its proof's length, an unsigned integer. A
-    proof over the signature hash cannot commit to its own bytes, but
-    committing to their length fixes what the payer is charged for them.
-    The proof bytes themselves are left unsigned, so code relies on the
-    claims a transaction proves, never on which proof it carries.
+    becomes its claim, as encoded and before any message is resolved,
+    followed by its proof's length in four big-endian bytes, and the
+    frame's flags gain [`ELIDED_FLAG`][ef]. The flag keeps the elided
+    form apart from a frame whose proof is those four bytes. A proof over
+    the signature hash cannot commit to its own bytes, but committing to
+    their length fixes what the payer is charged for them. The proof
+    bytes themselves are left unsigned, so code relies on the claims a
+    transaction proves, never on which proof it carries.
 
     The preimage is hashed with [`shake256`], read to forty bytes.
     Padding or rehashing a 32-byte digest would keep every collision in
     it.
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [ef]: ref:ethereum.forks.bogota.transactions.frame_transaction.ELIDED_FLAG
     [`shake256`]: ref:ethereum.crypto.hash.shake256
     """  # noqa: E501
     frames = []
     for frame in tx.frames:
-        data: Extended = frame.data
+        flags = Uint(frame.flags)
+        data = frame.data
         if frame.mode == FrameMode.PROOF:
             end = claim_length(frame.data)
-            claim = frame.data[:end]
-            proof = frame.data[end:]
-            data = (claim, ulen(proof))
+            proof_length = U32(ulen(frame.data) - Uint(end))
+            flags = flags | ELIDED_FLAG
+            data = frame.data[:end] + proof_length.to_be_bytes4()
         frames.append(
             (
                 frame.mode,
-                frame.flags,
+                flags,
                 frame.to,
                 frame.gas_limits,
                 frame.value,
@@ -576,29 +594,18 @@ def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
 
 def compute_frame_transaction_hash(tx: FrameTransaction) -> Hash32:
     """
-    Compute the identifying hash of a frame transaction, which binds its
-    canonical signature hash to the proofs of its [`PROOF`][p] frames.
+    Compute the identifying hash of a frame transaction: its canonical
+    [signature hash][sh].
 
-    Each proof frame contributes the keccak256 digest of its proof, in
-    frame order, and the digests are hashed together into the witness
-    hash. Replacing a proof therefore changes this hash even though the
-    canonical signature hash does not commit to it, while a proof known
-    only by its digest still reproduces it.
+    Transactions that differ only in proofs of the same length share this
+    hash, so a proof can be replaced, or stripped by aggregation, without
+    changing it. This hash identifies the transaction outside of
+    consensus. The transactions trie stores the transaction's typed
+    encoding, proofs included.
 
-    This hash identifies the transaction outside of consensus. The
-    transactions trie stores the transaction's typed encoding.
-
-    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [sh]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_signature_hash
     """  # noqa: E501
-    proof_digests = b""
-    for frame in tx.frames:
-        if frame.mode == FrameMode.PROOF:
-            proof_digests += keccak256(frame.data[claim_length(frame.data) :])
-    witness_hash = keccak256(proof_digests)
-
-    return keccak256(
-        b"\x06" + rlp.encode((compute_frame_signature_hash(tx), witness_hash))
-    )
+    return compute_frame_signature_hash(tx)
 
 
 @final

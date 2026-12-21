@@ -314,6 +314,12 @@ STATIC_CONSTRAINT_CASES = [
     pytest.param(
         "reserved_flag", id="reserved_flag", marks=pytest.mark.exception_test
     ),
+    pytest.param(
+        "elided_flag", id="elided_flag", marks=pytest.mark.exception_test
+    ),
+    pytest.param(
+        "elided_proof", id="elided_proof", marks=pytest.mark.exception_test
+    ),
 ]
 """
 Cases of the static constraints on proof frames, each invalid one marked
@@ -399,6 +405,13 @@ def static_constraint_tx(
             error = None
         case "reserved_flag":
             proof.flags = HexNumber(Spec.RESERVED_FLAG)
+        case "elided_flag":
+            proof.flags = HexNumber(Spec.ELIDED_FLAG)
+        case "elided_proof":
+            # The frame as a signature hash preimage holds it.
+            proof_length = len(proof.proof_bytes).to_bytes(4, "big")
+            proof.data = Bytes(proof.proof_claim + proof_length)
+            proof.flags = HexNumber(Spec.ELIDED_FLAG)
         case _:
             raise ValueError(case)
 

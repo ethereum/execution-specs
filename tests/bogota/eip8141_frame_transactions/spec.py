@@ -62,6 +62,9 @@ class Spec:
     # Flag bit 3, the lowest reserved bit: no frame of any mode may set
     # it. It is no `FrameFlag` member, since it has no meaning.
     RESERVED_FLAG = 0x08
+    # Flag bit 6 marks a proof frame elided in a signature hash preimage.
+    # Valid with no mode, so no frame of a transaction may set it.
+    ELIDED_FLAG = FrameFlag.ELIDED
 
     # Protocol verifiers, at the EIP's provisional devnet addresses,
     # and their fixed costs.
