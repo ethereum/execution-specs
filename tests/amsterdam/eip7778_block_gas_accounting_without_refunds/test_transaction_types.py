@@ -186,10 +186,8 @@ def test_trailing_tx_admission_all_transaction_types(
     # the block within its gas limit. The grant must also outgrow the
     # refund tx's state gas: the admission gate weighs a full gas limit
     # against the execution budget, so a block sized off the execution
-    # dimension alone would turn the refund tx itself away. Three times
-    # the intrinsic cost, not two: a client without the gate caps the
-    # trailing tx's execution grant at the remaining budget, and a type-4
-    # tx then runs out of gas, burning its whole limit past the block's.
+    # dimension alone would turn the refund tx itself away. Three times,
+    # not two: a type-4 tx also pays its authorization's top-frame gas.
     trailing_tx_gas_limit = (
         3
         * intrinsic_cost_calc(
@@ -217,10 +215,8 @@ def test_trailing_tx_admission_all_transaction_types(
     assert block_gas_limit >= refund_tx.gas_limit, (
         "block must admit the refund transaction itself"
     )
-    # A rejected block must carry the header a client without the rule
-    # would build, or a header mismatch rejects it for any client. Build
-    # the block under a gas limit that admits the trailing tx, then ship
-    # it under the real, smaller gas limit.
+    # Fill with room for the trailing tx, ship the real gas limit: the
+    # header is what a client without the rule builds.
     fill_gas_limit = block_gas_limit - min(
         trailing_tx_block_gas_limit_delta, 0
     )
@@ -231,6 +227,15 @@ def test_trailing_tx_admission_all_transaction_types(
             Block(
                 txs=[refund_tx, trailing_tx],
                 gas_limit=fill_gas_limit,
+                header_verify=Header(
+                    gas_used=refund_tx.block_execution()
+                    + intrinsic_cost_calc(
+                        authorization_list_or_count=trailing_auth
+                    )
+                    + fork.transaction_top_frame_execution_gas(
+                        authorizations=trailing_auth or ()
+                    )
+                ),
                 rlp_modifier=None
                 if trailing_tx_succeeds
                 else Header(gas_limit=block_gas_limit),

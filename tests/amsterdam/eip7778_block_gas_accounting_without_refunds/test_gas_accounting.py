@@ -149,9 +149,9 @@ def test_multi_transaction_gas_accounting(
     Test block gas accounting with refunds per EIP-7778.
 
     When exceed_block_gas_limit=True, we create a scenario where:
-    - Pre-refund gas (gas_used) > block_gas_limit - intrinsic_cost
-      (no room for another tx with correct EIP-7778 accounting)
-    - Post-refund gas (gas_spent) <= block_gas_limit - intrinsic_cost
+    - Pre-refund gas (gas_used) > block_gas_limit - trailing_tx_gas_limit
+      (no room for the trailing tx with correct EIP-7778 accounting)
+    - Post-refund gas (gas_spent) <= block_gas_limit - trailing_tx_gas_limit
       (appears to have room with old refund-based accounting)
 
     This tests that clients correctly use pre-refund gas for block accounting.
@@ -187,9 +187,8 @@ def test_multi_transaction_gas_accounting(
         data_floor_calc(data=trailing_tx_calldata),
     )
 
-    # Slack so a client without the gate admits the trailing tx and still
-    # keeps the block within its gas limit, instead of being caught by the
-    # header gas_used check.
+    # Slack keeps the block a client without the rule builds within its
+    # gas limit.
     trailing_tx_gas_limit = 2 * trailing_tx_intrinsic_gas_cost
     trailing_tx = Transaction(
         to=stop_address,
@@ -206,19 +205,15 @@ def test_multi_transaction_gas_accounting(
     block_state = refund_tx.state_gas
     total_block_gas_used = max(block_execution, block_state)
     # The block gas_limit must accommodate trailing_tx's full gas_limit
-    # against the pre-refund gas. For exceed_block_gas_limit=True it falls
-    # one short, so the trailing_tx fails, while the gas the block would
-    # use with it stays within the limit.
+    # against the pre-refund gas, or fall one short to reject it.
     environment_gas_limit = (
         refund_tx.gas_used_pre_refund
         + trailing_tx_gas_limit
         - (1 if exceed_block_gas_limit else 0)
     )
     assert total_block_gas_used <= environment_gas_limit
-    # A rejected block must carry the header a client without the rule
-    # would build, or a header mismatch rejects it for any client. Build
-    # the block under a gas limit that admits the trailing tx, then ship
-    # it under the real, smaller gas limit.
+    # Fill with room for the trailing tx, ship the real gas limit: the
+    # header is what a client without the rule builds.
     fill_gas_limit = environment_gas_limit + (
         1 if exceed_block_gas_limit else 0
     )
@@ -236,9 +231,7 @@ def test_multi_transaction_gas_accounting(
                 ]
                 if exceed_block_gas_limit
                 else None,
-                expected_gas_used=total_block_gas_used
-                if not exceed_block_gas_limit
-                else None,
+                expected_gas_used=total_block_gas_used,
                 gas_limit=fill_gas_limit,
                 rlp_modifier=Header(gas_limit=environment_gas_limit)
                 if exceed_block_gas_limit

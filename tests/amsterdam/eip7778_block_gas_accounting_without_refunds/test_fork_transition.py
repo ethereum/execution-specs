@@ -115,11 +115,13 @@ def test_trailing_tx_admission_at_fork_transition(
         + trailing_tx_gas_limit
         + block_gas_limit_delta
     )
-    # A rejected block must carry the header a client without the rule
-    # would build, or a header mismatch rejects it for any client. Build
-    # the block under a gas limit that admits the trailing tx, then ship
-    # it under the real, smaller gas limit.
-    fill_gas_limit = block_gas_limit - min(block_gas_limit_delta, 0)
+    # Fill with room for the trailing tx, ship the real gas limit: the
+    # header is what a client without the rule builds.
+    fill_gas_limit = (
+        block_gas_limit - block_gas_limit_delta
+        if block_is_invalid
+        else block_gas_limit
+    )
 
     blockchain_test(
         pre=pre,
@@ -128,6 +130,14 @@ def test_trailing_tx_admission_at_fork_transition(
                 timestamp=timestamp,
                 txs=[refund_tx, trailing_tx],
                 gas_limit=fill_gas_limit,
+                header_verify=Header(
+                    gas_used=intrinsic_cost_calc(calldata=b"")
+                    + (
+                        receipt_gas_used
+                        if timestamp < POST_FORK_TIMESTAMP
+                        else refund_tx.block_execution()
+                    )
+                ),
                 rlp_modifier=Header(gas_limit=block_gas_limit)
                 if block_is_invalid
                 else None,
