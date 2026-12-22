@@ -111,8 +111,9 @@ class EIP8141(BaseFork):
     @classmethod
     def gas_costs(cls) -> GasCosts:
         """
-        Add the frame transaction intrinsic gas constants and the cost of
-        each protocol verifier.
+        Add the frame transaction intrinsic gas constants, the cost of
+        each protocol verifier and the cost of a claim that authorizes a
+        call to the default code.
         """
         return replace(
             super(EIP8141, cls).gas_costs(),
@@ -121,6 +122,7 @@ class EIP8141(BaseFork):
             TX_FRAME_PROOF_FLOOR_PER_BYTE=48,
             PROTOCOL_VERIFIER_SECP256K1=3_000,
             PROTOCOL_VERIFIER_LEANSPHINCS=23_500,
+            DEFAULT_CODE_CALL_CLAIM=100,
         )
 
     @classmethod

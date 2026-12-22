@@ -255,6 +255,14 @@ class GasCosts:
     [v]: ref:ethereum.forks.bogota.vm.protocol_verifiers.leansphincs.leansphincs_verifier
     """  # noqa: E501
 
+    DEFAULT_CODE_CALL_CLAIM: Final[ExecutionGas] = ExecutionGas(Uint(100))
+    """
+    Cost of testing the claim that authorizes a call to an account delegated
+    to the default code, besides reading its key (see [`answer_call`][ac]).
+
+    [ac]: ref:ethereum.forks.bogota.vm.default_code.answer_call
+    """
+
     # Block
     LIMIT_ADJUSTMENT_FACTOR: Final[Uint] = Uint(1024)
     LIMIT_MINIMUM: Final[Uint] = Uint(5000)

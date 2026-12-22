@@ -173,6 +173,29 @@ class StateGasAndRefund:
     """
 
 
+@final
+@dataclass
+class StorageRead:
+    """
+    Trace event that is triggered after native code reads a storage slot.
+
+    A read by an instruction triggers [`OpStart`] and [`OpEnd`] instead.
+
+    [`OpStart`]: ref:ethereum.trace.OpStart
+    [`OpEnd`]: ref:ethereum.trace.OpEnd
+    """
+
+    address: Bytes
+    """
+    Account that holds the slot.
+    """
+
+    key: Bytes
+    """
+    Key of the slot.
+    """
+
+
 TraceEvent = (
     TransactionStart
     | TransactionEnd
@@ -184,6 +207,7 @@ TraceEvent = (
     | EvmStop
     | GasAndRefund
     | StateGasAndRefund
+    | StorageRead
 )
 """
 All possible types of events that an [`EvmTracer`] is expected to handle.

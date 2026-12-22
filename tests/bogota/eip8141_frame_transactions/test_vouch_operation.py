@@ -1,7 +1,8 @@
 """
 Tests of the vouch operation of the EIP-8141 default code, which writes
-the EIP-8565 vouch storage of a sender on the default code, so that a
-keyed account can vouch for an `ecRecover` signature of its own key.
+the EIP-8565 vouch storage of a sender on the default code, so that an
+account delegated to it can vouch for an `ecRecover` signature of its own
+ECDSA key.
 """
 
 from typing import Any, Dict, List
@@ -13,8 +14,6 @@ from execution_testing import (
     Alloc,
     BalAccountExpectation,
     BlockAccessListExpectation,
-    Bytecode,
-    Conditional,
     DelegationDesignation,
     Fork,
     Frame,
@@ -29,16 +28,6 @@ from ..eip7851_code_controlled_delegation.test_default_code import (
     set_delegate,
     set_delegate_frame,
 )
-from ..eip7851_code_controlled_delegation.test_keyed_accounts import (
-    BUDGET,
-    KEYED,
-    key_proof,
-    key_reads,
-    key_storage,
-    key_words,
-    keyed_account,
-    make_key,
-)
 from ..eip8151_account_code_restricted_ecrecover.helpers import (
     SENTINEL,
     signed_input,
@@ -47,6 +36,17 @@ from ..eip8565_vouch_instruction_for_ecrecover.helpers import (
     deploy_probe,
     vouch_key,
 )
+from .keystore_helpers import (
+    BUDGET,
+    call_message,
+    full_row,
+    fund_default_code_account,
+    key_proof,
+    make_key,
+    row_read_gas,
+    set_keystore,
+    vouch_data,
+)
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -54,6 +54,8 @@ REFERENCE_SPEC_VERSION = ref_spec_8141.version
 
 pytestmark = [
     pytest.mark.valid_from("EIP7851"),
+    # The Keystore has a fixed address.
+    pytest.mark.pre_alloc_mutable,
     # A live network sets a delegation only through an authorization,
     # which cannot write the ECDSA-disabled designation.
     pytest.mark.execute(
@@ -63,15 +65,6 @@ pytestmark = [
 
 VOUCH = Op.VOUCH.with_metadata()
 """The `VOUCH` instruction, whose gas the vouch operation charges."""
-
-
-def vouch_data(key: int, value: int = 1) -> bytes:
-    """Return the vouch operation's input."""
-    return (
-        Spec.VOUCH_SELECTOR
-        + key.to_bytes(32, "big")
-        + value.to_bytes(32, "big")
-    )
 
 
 def vouch_frame(data: bytes, *, execution_gas: int, **overrides: Any) -> Frame:
@@ -93,20 +86,24 @@ def vouch_frame(data: bytes, *, execution_gas: int, **overrides: Any) -> Frame:
     return Frame.sender(**fields)
 
 
-def keyed_sender(pre: Alloc, fork: Fork) -> tuple[EOA, List[Frame], int]:
+def approved_sender(
+    pre: Alloc, fork: Fork
+) -> tuple[EOA, bytes, List[Frame], int]:
     """
-    Return a keyed account, the frames that prove its key and approve its
-    transaction, and the gas of reading its key once warm.
+    Return an account delegated to the default code, its key, the frames
+    that prove the key and approve the account's transaction, and the gas of
+    reading the key's row once warm.
     """
     verifier = pre.deploy_contract(code=Op.STOP)
-    key = make_key(44)
-    words = key_words(verifier, key)
-    account = keyed_account(pre, words)
+    key = make_key(40)
+    account = fund_default_code_account(pre)
+    set_keystore(pre, full_row(account, key, verifier))
     frames = [
         key_proof(verifier, key),
-        Frame.verify(execution_gas=key_reads(fork, len(words), warm=False)),
+        Frame.verify(data=key, execution_gas=row_read_gas(fork)),
     ]
-    return account, frames, key_reads(fork, len(words), warm=True)
+    reads = row_read_gas(fork, keystore_warm=True, row_warm=True)
+    return account, key, frames, reads
 
 
 @pytest.mark.parametrize(
@@ -125,11 +122,11 @@ def test_vouch_serves_ecrecover_in_later_frames(
     values: List[int],
 ) -> None:
     """
-    Vouch for a signature of a keyed account's own key, which `ecRecover`
+    Vouch for a signature of an account's own ECDSA key, which `ecRecover`
     then returns the account for in later frames, until a vouch of zero
     clears it.
     """
-    account, sender_frames, reads = keyed_sender(pre, fork)
+    account, name, sender_frames, reads = approved_sender(pre, fork)
     signed = bytes(signed_input(account))
     key = vouch_key(signed)
     vouched = values[-1] != 0
@@ -142,7 +139,7 @@ def test_vouch_serves_ecrecover_in_later_frames(
             before.frame(fork, data=signed),
             *(
                 vouch_frame(
-                    vouch_data(key, value),
+                    vouch_data(key, value, name=name),
                     execution_gas=reads + VOUCH.gas_cost(fork),
                 )
                 for value in values
@@ -167,7 +164,7 @@ def test_clearing_a_vouch_earns_no_refund(
     Vouch and then clear the vouch with a value of zero, which earns no
     refund, with the transaction's gas pinned.
     """
-    account, sender_frames, reads = keyed_sender(pre, fork)
+    account, name, sender_frames, reads = approved_sender(pre, fork)
     key = vouch_key(bytes(signed_input(account)))
     tx = Transaction(
         sender=account,
@@ -175,7 +172,7 @@ def test_clearing_a_vouch_earns_no_refund(
             *sender_frames,
             *(
                 vouch_frame(
-                    vouch_data(key, value),
+                    vouch_data(key, value, name=name),
                     execution_gas=reads + VOUCH.gas_cost(fork),
                 )
                 for value in (1, 0)
@@ -193,7 +190,7 @@ def test_vouch_of_an_account_without_code(
 ) -> None:
     """
     Run the vouch operation for an account without code, whose key is its
-    ECDSA key and which reads no storage. A set-delegate frame then gives
+    ECDSA key and which reads no row. A set-delegate frame then gives
     it code, so `ecRecover` returns it only through the vouch.
     """
     account = pre.fund_eoa()
@@ -225,12 +222,13 @@ def test_vouch_of_an_account_without_code(
             ),
             after.address: after.account,
         },
-        # The operation reads and writes no storage of the account.
+        # The operation reads and writes no storage.
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
                 account: BalAccountExpectation(
                     storage_reads=[], storage_changes=[]
-                )
+                ),
+                Spec.KEYSTORE: None,
             }
         ),
     )
@@ -240,7 +238,7 @@ def test_vouch_of_an_account_without_code(
     "shape",
     [
         "data_one_byte_short",
-        "data_one_byte_long",
+        "name_of_one_byte",
         "selector_alone",
     ],
 )
@@ -251,15 +249,16 @@ def test_vouch_reverts_for_malformed_data(
     shape: str,
 ) -> None:
     """
-    Revert the vouch operation, vouching for nothing, when its data is not
-    the selector followed by two words, before the sender's key is read.
+    Revert the vouch operation, vouching for nothing, when its data is
+    shorter than the selector and two words, or names a key that no row can
+    hold, before a row is read.
     """
-    account, sender_frames, _ = keyed_sender(pre, fork)
+    account, _, sender_frames, _ = approved_sender(pre, fork)
     signed = bytes(signed_input(account))
-    data = vouch_data(vouch_key(signed))
+    data = bytes(vouch_data(vouch_key(signed)))
     if shape == "data_one_byte_short":
         data = data[:-1]
-    elif shape == "data_one_byte_long":
+    elif shape == "name_of_one_byte":
         data = data + b"\x01"
     elif shape == "selector_alone":
         data = Spec.VOUCH_SELECTOR
@@ -277,78 +276,55 @@ def test_vouch_reverts_for_malformed_data(
     state_test(pre=pre, tx=tx, post={after.address: after.account})
 
 
-@pytest.mark.parametrize("stored", ["no_key", "other_key"])
-def test_vouch_proves_the_stored_key_itself(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    stored: str,
+@pytest.mark.parametrize(
+    "shape",
+    ["no_name", "without_a_row", "unproven", "proven_for_a_call"],
+)
+def test_vouch_reverts_without_a_proof_of_the_named_key(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork, shape: str
 ) -> None:
     """
-    Revert the vouch operation of an account that its wallet approved and
-    then moved to the default code, as no claim proves the key stored for
-    it: the operation tests the claim itself, not the sender's approval.
+    Revert the vouch operation, vouching for nothing, when the key its data
+    names is not one that the transaction proves for the sender. A proof
+    over the message of a call with the same data does not count, although
+    the frame has the shape of such a call.
     """
-    store = Bytecode()
-    storage: Dict[int, Any] = {}
-    reads = key_reads(fork, 2, warm=False)
-    if stored == "other_key":
-        verifier = pre.deploy_contract(code=Op.STOP)
-        words = key_words(verifier, make_key(40))
-        storage = key_storage(words)
-        for slot, word in storage.items():
-            store += Op.SSTORE(slot, word)
-        # The wallet's writes warmed the words.
-        reads = key_reads(fork, len(words), warm=True)
-    elif stored != "no_key":
-        raise ValueError(stored)
-    # Called without data, the wallet approves, and called with data, it
-    # moves the account to the default code.
-    wallet = pre.deploy_contract(
-        code=Conditional(
-            condition=Op.ISZERO(Op.CALLDATASIZE),
-            if_true=Op.APPROVE(
-                0, 0, FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT
-            ),
-            if_false=store
-            + Op.SETSELFDELEGATE(Spec.DEFAULT_ACCOUNT)
-            + Op.STOP,
-        )
-    )
-    account = pre.fund_eoa(
-        delegation=wallet,
-        delegation_designation=DelegationDesignation.ECDSA_DISABLED,
-    )
+    verifier = pre.deploy_contract(code=Op.STOP)
+    key = make_key(40)
+    other_key = make_key(40, seed=2)
+    account = fund_default_code_account(pre)
+    rows = full_row(account, key, verifier)
     signed = bytes(signed_input(account))
+    data = vouch_data(vouch_key(signed), name=other_key)
+    proofs = [key_proof(verifier, key)]
+    execution_gas = row_read_gas(fork, keystore_warm=True)
+    if shape == "no_name":
+        data = vouch_data(vouch_key(signed))
+        execution_gas = 0
+    elif shape == "unproven":
+        rows.update(full_row(account, other_key, verifier))
+    elif shape == "proven_for_a_call":
+        rows.update(full_row(account, other_key, verifier))
+        message = call_message(account, vouch_data(vouch_key(signed)))
+        proofs.append(key_proof(verifier, other_key, msg=message))
+    elif shape != "without_a_row":
+        raise ValueError(shape)
+    set_keystore(pre, rows)
     after = deploy_probe(pre, SENTINEL, label="after")
     tx = Transaction(
         sender=account,
         frames=[
-            Frame.verify(gas_limit=BUDGET, pin_gas=False),
-            Frame.sender(
-                data=b"\x01",
-                gas_limit=BUDGET,
-                state_gas_limit=BUDGET,
-                state_gas_used=store.state_cost(fork),
-                pin_gas=False,
-            ),
+            *proofs,
+            Frame.verify(data=key, execution_gas=row_read_gas(fork)),
             vouch_frame(
-                vouch_data(vouch_key(signed)),
-                execution_gas=reads,
+                data,
+                execution_gas=execution_gas,
                 outcome=FrameOutcome.REVERT,
             ),
             after.frame(fork, data=signed),
         ],
-        prove_sender=False,
     ).resolve_frames(fork, pin_total_gas=False)
-    state_test(
-        pre=pre,
-        tx=tx,
-        post={
-            account: Account(code=KEYED, storage=storage, nonce=2),
-            after.address: after.account,
-        },
-    )
+    state_test(pre=pre, tx=tx, post={after.address: after.account})
 
 
 @pytest.mark.parametrize(
@@ -356,7 +332,7 @@ def test_vouch_proves_the_stored_key_itself(
     [
         pytest.param(0, id="exact"),
         pytest.param(-1, id="one_short_of_vouch_gas"),
-        pytest.param(None, id="one_short_of_key_reads"),
+        pytest.param(None, id="one_short_of_row_read"),
     ],
 )
 def test_vouch_halts_below_its_cost(
@@ -367,10 +343,10 @@ def test_vouch_halts_below_its_cost(
 ) -> None:
     """
     Halt the vouch operation, vouching for nothing, when its frame cannot
-    cover the key reads or the gas of `VOUCH` after them, consuming the
+    cover the row's read or the gas of `VOUCH` after it, consuming the
     frame's execution budget, while the transaction stays valid.
     """
-    account, sender_frames, reads = keyed_sender(pre, fork)
+    account, name, sender_frames, reads = approved_sender(pre, fork)
     signed = bytes(signed_input(account))
     cost = reads + VOUCH.gas_cost(fork)
     delta = -1 - VOUCH.gas_cost(fork) if budget is None else budget
@@ -381,7 +357,7 @@ def test_vouch_halts_below_its_cost(
         frames=[
             *sender_frames,
             vouch_frame(
-                vouch_data(vouch_key(signed)),
+                vouch_data(vouch_key(signed), name=name),
                 execution_gas=cost,
                 gas_limit_delta=delta,
                 outcome=FrameOutcome.HALT if halts else FrameOutcome.SUCCESS,
@@ -398,7 +374,7 @@ def test_vouch_is_undone_with_its_batch(
     """
     Undo the vouch when the frame after it in its atomic batch reverts.
     """
-    account, sender_frames, reads = keyed_sender(pre, fork)
+    account, name, sender_frames, reads = approved_sender(pre, fork)
     signed = bytes(signed_input(account))
     reverter = pre.deploy_contract(code=Op.REVERT(0, 0))
     after = deploy_probe(pre, SENTINEL, label="after")
@@ -408,7 +384,7 @@ def test_vouch_is_undone_with_its_batch(
             *sender_frames,
             *Frame.batch(
                 vouch_frame(
-                    vouch_data(vouch_key(signed)),
+                    vouch_data(vouch_key(signed), name=name),
                     execution_gas=reads + VOUCH.gas_cost(fork),
                 ),
                 Frame.sender(
@@ -425,43 +401,36 @@ def test_vouch_is_undone_with_its_batch(
     state_test(pre=pre, tx=tx, post={after.address: after.account})
 
 
-@pytest.mark.parametrize(
-    "shape", ["default_frame", "another_account", "another_keyed_account"]
-)
-def test_only_a_sender_frame_at_the_sender_vouches(
-    state_test: StateTestFiller, pre: Alloc, fork: Fork, shape: str
+def test_a_default_frame_at_an_account_without_code_vouches_nothing(
+    state_test: StateTestFiller, pre: Alloc, fork: Fork
 ) -> None:
     """
-    Run no vouch operation for vouch data in a `DEFAULT` frame at the
-    sender, or in a `SENDER` frame at another account, which run no code,
-    even for a keyed account whose key the transaction proves.
+    Run no code, for the frame's entry access alone, for vouch data in a
+    `DEFAULT` frame at a sender without code whose ECDSA key is proven. A
+    set-delegate frame then gives it code, so `ecRecover` would return it
+    only through a vouch.
     """
-    account, sender_frames, _ = keyed_sender(pre, fork)
-    signer = account
-    proofs: List[Frame] = []
-    if shape == "another_keyed_account":
-        verifier = pre.deploy_contract(code=Op.STOP)
-        key = make_key(44, seed=2)
-        signer = keyed_account(pre, key_words(verifier, key))
-        proofs = [key_proof(verifier, key)]
-    signed = bytes(signed_input(signer))
-    data = vouch_data(vouch_key(signed))
-    if shape == "default_frame":
-        frame = Frame.default(data=data, logs=[], execution_gas=0)
-    elif shape == "another_account":
-        other = pre.fund_eoa(amount=0)
-        frame = vouch_frame(data, execution_gas=0, target=other)
-    elif shape == "another_keyed_account":
-        frame = vouch_frame(data, execution_gas=0, target=signer)
-    else:
-        raise ValueError(shape)
+    account = pre.fund_eoa()
+    delegate = pre.deploy_contract(code=Op.STOP)
+    signed = bytes(signed_input(account))
     after = deploy_probe(pre, SENTINEL, label="after")
     tx = Transaction(
         sender=account,
         frames=[
-            *proofs,
-            *sender_frames,
-            frame,
+            Frame.proof(account),
+            Frame.verify(),
+            Frame.default(
+                target=account,
+                data=vouch_data(vouch_key(signed)),
+                logs=[],
+                execution_gas=0,
+                gas_limit=BUDGET,
+                state_gas_limit=0,
+                state_gas_used=0,
+            ),
+            set_delegate_frame(
+                fork, set_delegate(delegate), flags=FrameFlag(0)
+            ),
             after.frame(fork, data=signed),
         ],
     ).resolve_frames(fork, pin_total_gas=False)

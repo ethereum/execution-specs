@@ -78,6 +78,7 @@ from . import (
     is_pure_context,
     restore_frame_context,
 )
+from .default_code import answer_call, is_delegated_to_default_code
 from .eoa_delegation import resolve_delegated_code_address, set_delegation
 from .exceptions import (
     AddressCollision,
@@ -506,6 +507,13 @@ def process_call(evm: Evm) -> Evm:
                 evm_trace(evm, PrecompileStart(evm.code_address))
                 PRE_COMPILED_CONTRACTS[evm.code_address](evm)
                 evm_trace(evm, PrecompileEnd())
+        elif is_delegated_to_default_code(tx_state, evm.current_target):
+            # Such an account executes no code of its own, and a pending
+            # delegation is not its code yet, so it is always the one that
+            # is called here. A `CALLCODE` or `DELEGATECALL` that names it
+            # keeps the caller as its target, and runs the empty code of
+            # the default account.
+            answer_call(evm)
         else:
             while evm.running and evm.pc < ulen(evm.code):
                 try:
