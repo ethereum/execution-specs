@@ -18,12 +18,12 @@ from execution_testing import (
     BlockchainTestFiller,
     BlockException,
     BuilderPQRegistrationRequest,
-    DynamicFeeSystemContractRequest,
     Environment,
     FeeSystemContractRequest,
     Fork,
     Header,
     Macros,
+    QueuedSystemContractRequest,
     SystemCallPhase,
     SystemContractInteractionTransaction,
     Transaction,
@@ -45,18 +45,20 @@ BLOCK_GAS_LIMIT = 100_000_000
 # Request types whose queue stays empty, so their system calls only read the
 # queue's header. Two blocks' worth of EIP-8483 registrations of either kind
 # don't fit in a block.
-IDLE_REQUEST_TYPES: list[Type[FeeSystemContractRequest]] = [
+IDLE_REQUEST_TYPES: list[Type[QueuedSystemContractRequest]] = [
     ValidatorPQRegistrationRequest,
     BuilderPQRegistrationRequest,
 ]
 
 
-def _queued_request_types(fork: Fork) -> list[Type[FeeSystemContractRequest]]:
+def _queued_request_types(
+    fork: Fork,
+) -> list[Type[QueuedSystemContractRequest]]:
     """Return the fork's queued request classes in request type order."""
     queued_request_types = [
         request_type
         for request_type in fork.system_contract_request_types()
-        if issubclass(request_type, FeeSystemContractRequest)
+        if issubclass(request_type, QueuedSystemContractRequest)
     ]
     return sorted(queued_request_types, key=lambda cls: cls.type)
 
@@ -72,7 +74,7 @@ def _enqueue_requests(
 
 
 def _dequeue_reads(
-    request_class: Type[DynamicFeeSystemContractRequest],
+    request_class: Type[FeeSystemContractRequest],
     start_index: int,
     count: int,
 ) -> list[int]:
@@ -83,14 +85,14 @@ def _dequeue_reads(
 
 
 def _idle_queue_reads(
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[QueuedSystemContractRequest],
 ) -> list[int]:
     """Return the slots the system call of an empty queue reads, ascending."""
     return request_class.header_slots()
 
 
 def _drained_queue_changes(
-    request_class: Type[FeeSystemContractRequest], block_access_index: int
+    request_class: Type[QueuedSystemContractRequest], block_access_index: int
 ) -> list[BalStorageSlot]:
     """Return the head and tail resets of a sweep that drains the queue."""
     return [
@@ -158,7 +160,7 @@ def test_bal_pending_system_call_reads_vs_leftover_gas(
                 _idle_queue_reads(request_class)
             )
             continue
-        assert issubclass(request_class, DynamicFeeSystemContractRequest)
+        assert issubclass(request_class, FeeSystemContractRequest)
         # Block 1 dequeues the first block's worth, block 2 the second.
         requests = _enqueue_requests(
             request_class, 2 * request_class.max_per_block
@@ -245,12 +247,12 @@ def test_bal_pending_system_call_reads_vs_leftover_gas(
 @pytest.mark.exception_test
 # The deposit contract keeps no queue, so it has no slots to read.
 @pytest.mark.with_all_system_contract_request_types(
-    selector=lambda cls: issubclass(cls, FeeSystemContractRequest)
+    selector=lambda cls: issubclass(cls, QueuedSystemContractRequest)
 )
 def test_bal_invalid_phantom_read_on_request_predeploy(
     pre: Alloc,
     blockchain_test: BlockchainTestFiller,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[QueuedSystemContractRequest],
 ) -> None:
     """
     A phantom storage read declared on a request predeploy is rejected. The

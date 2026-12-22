@@ -30,6 +30,7 @@ from execution_testing import (
     Header,
     Op,
     ParameterSet,
+    QueuedSystemContractRequest,
     Requests,
     Storage,
     SystemContractInteractionContract,
@@ -191,7 +192,7 @@ def get_fork_permutations(fork: Fork) -> Generator[ParameterSet, None, None]:
     for rt in request_types:
         if rt in OVER_CAP_EXCLUDED_REQUEST_TYPES:
             continue
-        if issubclass(rt, FeeSystemContractRequest):
+        if issubclass(rt, QueuedSystemContractRequest):
             cap = rt.max_per_block
         else:
             cap = UNCAPPED_REQUEST_SAMPLE
@@ -249,7 +250,8 @@ def invalid_requests_block_combinations(
 
         # Per type: the EOA interaction that triggers it, and the bare request
         # (source-addressed) used to build the block body. Source addressing is
-        # a no-op for fee-less requests (e.g. deposits) whose bytes omit it.
+        # a no-op for requests whose bytes omit `source_address` (e.g.
+        # deposits).
         all_request_types: Dict[
             str,
             Tuple[SystemContractInteractionTransaction, SystemContractRequest],
@@ -578,7 +580,7 @@ def test_system_contract_deployed_and_called_in_same_block(
 
 
 @pytest.mark.with_all_system_contract_request_types(
-    selector=lambda cls: issubclass(cls, FeeSystemContractRequest)
+    selector=lambda cls: issubclass(cls, QueuedSystemContractRequest)
 )
 @pytest.mark.parametrize(
     "forwarded_share",
@@ -591,7 +593,7 @@ def test_system_contract_deployed_and_called_in_same_block(
 def test_withdrawals_credited_before_request_system_call(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: type[FeeSystemContractRequest],
+    request_class: type[QueuedSystemContractRequest],
     forwarded_share: str,
 ) -> None:
     """
@@ -642,13 +644,13 @@ def test_withdrawals_credited_before_request_system_call(
 
 
 @pytest.mark.with_all_system_contract_request_types(
-    selector=lambda cls: issubclass(cls, FeeSystemContractRequest)
+    selector=lambda cls: issubclass(cls, QueuedSystemContractRequest)
 )
 @pytest.mark.pre_alloc_mutable
 def test_system_contract_delegated_to_canonical_code(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: type[FeeSystemContractRequest],
+    request_class: type[QueuedSystemContractRequest],
 ) -> None:
     """
     Test a request contract whose designator points at its canonical code.
@@ -664,11 +666,9 @@ def test_system_contract_delegated_to_canonical_code(
     pre.update_account(system_contract, code=designator)
 
     sender = pre.fund_eoa()
-    request = (
-        request_class.from_index(0)
-        .copy(fee=request_class.get_fee(0))
-        .with_source_address(sender)
-    )
+    request = request_class.from_index(0).with_source_address(sender)
+    if isinstance(request, FeeSystemContractRequest):
+        request = request.copy(fee=request.get_fee(0))
 
     # The dequeue empties the queue, which resets the head and tail, and
     # leaves the record slots in place.
@@ -699,13 +699,13 @@ def test_system_contract_delegated_to_canonical_code(
 
 
 @pytest.mark.with_all_system_contract_request_types(
-    selector=lambda cls: issubclass(cls, FeeSystemContractRequest)
+    selector=lambda cls: issubclass(cls, QueuedSystemContractRequest)
 )
 @pytest.mark.pre_alloc_mutable
 def test_system_contract_delegated_to_empty_account(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: type[FeeSystemContractRequest],
+    request_class: type[QueuedSystemContractRequest],
 ) -> None:
     """
     Test a request contract whose designator points at an empty account.

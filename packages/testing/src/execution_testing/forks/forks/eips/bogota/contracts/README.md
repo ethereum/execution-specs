@@ -4,43 +4,51 @@
 
 Bogota pre-allocates the runtime bytecode of the two EIP-8483 registration
 predeploys and the standalone leanXMSS verifier they call via `STATICCALL`.
-All three come from `ethereum/sys-asm` `main` at `38c6ece0`, with the
-verifier vendored verbatim from `ethereum/lean-xmss` `main` at `627950c6`, and
-the validator interface matching `ethereum/EIPs` `master` at `f34250ba`
-(`#12927`):
+All three come from `ethereum/sys-asm#64` (`ff99c158`), with the verifier
+vendored verbatim from `ethereum/lean-xmss` `main` at `3b90ffe0`, matching
+`ethereum/EIPs#12998` (`abd19634`, `hegota-devnet-2`). Once those PRs merge,
+re-pin the commits below, `ref_spec_8483` in
+`tests/bogota/eip8483_pq_material_registration/spec.py`, and
+`ethpandaops/ethereum-genesis-generator`:
 
 | File | Contract | Source |
 | --- | --- | --- |
-| `validator_pq_registration_request.bin` | Validator registrations and consolidations (570 bytes) | sys-asm `bytecode/pq_validator_registrations/main.hex` |
-| `builder_pq_registration_request.bin` | Builder registrations (504 bytes) | sys-asm `bytecode/pq_builder_registrations/main.hex` |
-| `leanxmss_verifier.bin` | Standalone leanXMSS verifier (908 bytes) | sys-asm `bytecode/lean-xmss/leanxmss.hex` (`lean-xmss` `evm/bytecode/leanxmss.hex`) |
+| `validator_pq_registration_request.bin` | Validator registrations and consolidations (547 bytes) | sys-asm `bytecode/pq_validator_registrations/main.hex` |
+| `builder_pq_registration_request.bin` | Builder registrations (477 bytes) | sys-asm `bytecode/pq_builder_registrations/main.hex` |
+| `leanxmss_verifier.bin` | Standalone leanXMSS verifier (780 bytes) | sys-asm `bytecode/lean-xmss/leanxmss.hex` (`lean-xmss` `evm/bytecode/leanxmss.hex`) |
 
 The verifier runtime has keccak256
-`0x34334d08c800f1af261fec61ad580792487f1113de46147bb9c4587a167972ac` and
+`0xd3ac6a26159bcd73f8cca31bc226f7d03d16c3ade23630c7f7f2073e1a85a560` and
 implements `verify(bytes pk, bytes message, bytes sig) -> bool` (selector
 `0xde8f50a1`) for the `n=20, H=32, v=80, w=4, T=160` leanXMSS scheme (40-byte
 public keys `P || root`, 40-byte messages, 2,264-byte signatures starting with
-a 4-byte big-endian leaf index).
+a 4-byte big-endian leaf index), enforcing the exact 2,596-byte canonical ABI
+encoding.
 
 Both registration contracts accept leanXMSS proofs of possession at any leaf
 index (2,264-byte signature: 4-byte big-endian leaf index followed by
-`R || 80 chains || 32 siblings`), charge a constant fee of 0.0005 ETH before
-and after activation, use storage slot 0 solely as the inhibitor flag, and
-leave slot 1 unused so the queue starts at slot 2. Their constructors write no
-storage.
+`R || 80 chains || 32 siblings`), charge no fee and expose no fee getter
+(non-system calls require `msg.value == 0` and empty calldata reverts), use
+storage slot 0 solely as the inhibitor flag, and leave slot 1 unused so the
+queue starts at slot 2. Their constructors are non-payable and write no
+storage. A system call with non-empty calldata short-circuits before reading
+the queue, storing `INHIBITOR` in slot 0 and returning empty data without
+dequeuing or updating queue pointers.
 
-Validator requests share a 5-slot queue layout (slot 0 packs
-`sweep_threshold (2 B) ++ 0x00 * 10 ++ source_address (20 B)`) and 150-byte
-`LOG0`/dequeue records (`source_address ++ validator_pubkey ++ pq_data ++
-sweep_threshold`), through two write paths:
+Validator requests share a 5-slot queue layout (each record's first slot at
+`4 + 5 * i` packs `sweep_threshold (2 B BE) ++ 0x00 * 10 ++ source_address
+(20 B)`) and 150-byte records through two write paths:
 
 - Registrations (2,394 bytes): 48-byte `validator_pubkey`, 80-byte `pq_data`
   (40-byte leanXMSS public key + 40 unsigned bytes, with `pq_data[0:32]` not
-  all zero), 2-byte little-endian `sweep_threshold`, and 2,264-byte signature.
+  all zero), 2-byte big-endian `sweep_threshold`, and 2,264-byte signature.
 - Consolidations (128 bytes): 48-byte `validator_pubkey`, 32 zero bytes, and
   48-byte target validator BLS public key. No proof of possession is checked,
-  the verifier is not called, and `sweep_threshold` is stored and logged as
-  `0x0000`.
+  the verifier is not called, and `sweep_threshold` is stored, logged, and
+  dequeued as `0x0000`.
+
+`LOG0` emits `sweep_threshold` big-endian as in calldata; the system call
+dequeues `sweep_threshold` little-endian (matching SSZ `uint16`).
 
 Builder requests carry 40 bytes of `pq_data` (40-byte leanXMSS public key,
 108-byte records in 4 slots, 2,352-byte calldata) and have no consolidations,
@@ -52,38 +60,40 @@ queues, `leanxmss_initcode.hex` for the verifier) lives in
 deployed through the EIP-7997 factory
 `0x4e59b44847b379578588920cA78FbF26c0B4956C`:
 
-- Verifier: salt `5845599` (`0x...0059325f`) ->
-  `0x0435CdB9d078c10dD7bf49838f916C1A260c8483` (ends in `0c8483`, hardcoded in
-  sys-asm `src/common/pq_pop.eas`, trie nibble `3`).
-- Validator registrations: salt `20016546` (`0x...01316da2`) ->
-  `0x8874C93c00294137fc7f76089058d1cdf40A8483` (ends in `0a8483`, trie nibble
+- Verifier: salt `8465200` (`0x...00812b30`) ->
+  `0xF6CC809047689a1aDf3cee4F53D6F1aA980c8483` (ends in `0c8483`, hardcoded in
+  sys-asm `src/common/pq_pop.eas`, trie nibble `a`).
+- Validator registrations: salt `79058036` (`0x...04b65474`) ->
+  `0x49712d0f0EB49256e45299F9b50F1Df6080A8483` (ends in `0a8483`, trie nibble
+  `d`).
+- Builder registrations: salt `58387999` (`0x...037aee1f`) ->
+  `0x6314E499445033fc9Cd5facdde35275e550B8483` (ends in `0b8483`, trie nibble
   `5`).
-- Builder registrations: salt `11116990` (`0x...00a9a1be`) ->
-  `0xB02e5E352e1aBbD14eBB6968110CAc90270b8483` (ends in `0b8483`, trie nibble
-  `8`).
 
 Changing the verifier salt or init code changes its address, which changes
-both queue runtimes, their init code, and their `CREATE2` addresses. This
-branch targets `ethereum/sys-asm` `main` (`38c6ece0`), `ethereum/EIPs`
-`master` (`f34250ba`, `#12927`), and `ethereum/lean-xmss` `main`
-(`627950c6`); re-sync `ref_spec_8483` and
-`ethpandaops/ethereum-genesis-generator` once the EIP bytecode and address
-update lands.
+both queue runtimes, their init code, and their `CREATE2` addresses.
 
 ## Proofs of possession
 
-Both registration contracts require a valid leanXMSS proof of possession over
+Each registration contract requires a valid leanXMSS proof of possession over
 `m0 || bytes8(0)`, where
-`m0 = keccak256(keccak256("leanXMSS registration proof of possession v1") || uint256(chainid) || bls_pubkey || xmss_pubkey)`.
+`m0 = keccak256(pop_domain || uint256(chainid) || bls_pubkey || xmss_pubkey)`
+with role-specific domains:
+
+- Validator: `keccak256("leanXMSS validator registration proof of possession v1")`
+- Builder: `keccak256("leanXMSS builder registration proof of possession v1")`
+
 Because `fill` uses chain ID 1, `leanxmss_pop_chain_1.json` holds five valid
-proofs for chain 1 at leaves `0x00000000`, `0xa5c37e19`, `0xffffffff`,
-`0x6ae60bcd`, and `0x9b226a10`.
+validator proofs (`validatorProofs`) and five valid builder proofs
+(`builderProofs`) for chain 1 at leaves `0x00000000`, `0xa5c37e19`,
+`0xffffffff`, `0x6ae60bcd`, and `0x9b226a10`, generated with distinct seeds per
+role so no leanXMSS key reuses a leaf across domains.
 
 Each entry is generated deterministically from `ethereum/lean-xmss` at
-`627950c6` using `evm/xmss.py`:
+`3b90ffe0` using `evm/xmss.py`:
 
-- `seed = keccak256(f"eip8483-chain1-seed-{i}")`
-- `bls_pubkey = keccak256(f"eip8483-chain1-bls0-{i}") || keccak256(f"eip8483-chain1-bls1-{i}")[:16]`
+- `seed = keccak256(f"eip8483-chain1-{role}-seed-{i}")`
+- `bls_pubkey = keccak256(f"eip8483-chain1-{role}-bls0-{i}") || keccak256(f"eip8483-chain1-{role}-bls1-{i}")[:16]`
 - `xmss_pubkey, sk = xmss.keygen_range(seed, leaf, leaf)`
 - `signature = xmss.sign(sk, leaf, m0 + bytes(8))` (2,264 bytes starting with
   `leaf.to_bytes(4, "big")`, checked with `xmss.verify`)

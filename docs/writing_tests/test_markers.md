@@ -273,7 +273,7 @@ def test_something_with_all_system_contract_request_types(
 
 In this example, the test will be parameterized for parameter `request_class` with value `[ConsolidationRequest, WithdrawalRequest, DepositRequest]` for fork Prague.
 
-Pass `selector=lambda cls: issubclass(cls, FeeSystemContractRequest)` (also exported from `execution_testing`) to keep only the request types that queue through a fee-charging system contract; `DepositRequest` is log-driven and keeps no queue.
+Pass `selector=lambda cls: issubclass(cls, QueuedSystemContractRequest)` (also exported from `execution_testing`) to keep all request types backed by a queued system contract, or `FeeSystemContractRequest` when testing fee-charging queues specifically; `DepositRequest` is log-driven and keeps no queue.
 
 ### `@pytest.mark.with_all_refund_types`
 

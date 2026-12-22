@@ -21,12 +21,10 @@ from execution_testing import (
     EIPChecklist,
     Environment,
     FactoryDeployment,
-    FeeSystemContractRequest,
     Fork,
     Header,
-    Op,
+    QueuedSystemContractRequest,
     Requests,
-    Storage,
     SystemContractInteractionTransaction,
     Transaction,
     TransactionReceipt,
@@ -37,10 +35,14 @@ from execution_testing import (
 )
 
 from .helpers import (
+    REJECTED_ETH_VALUES,
     PQRequestClass,
+    RelayCall,
+    deploy_relay,
     factory_deployment_path,
     leanxmss_verifier_factory_deployment_path,
     record_storage,
+    relay,
 )
 from .spec import Spec, ref_spec_8483
 
@@ -56,7 +58,7 @@ REQUEST_CLASSES: list[PQRequestClass] = [
 @pytest.mark.valid_at_transition_to("Bogota")
 @pytest.mark.pre_alloc_mutable
 @EIPChecklist.SystemContract.Test.ForkTransition.CallBeforeFork()
-@EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Under()
+@EIPChecklist.SystemContract.Test.ValueTransfer.NoFee()
 @EIPChecklist.SystemContract.Test.InputLengths.Zero()
 def test_registrations_during_fork(
     blockchain_test: BlockchainTestFiller,
@@ -66,9 +68,9 @@ def test_registrations_during_fork(
     """
     Deploy the standalone leanXMSS verifier and both registration predeploys
     through the EIP-7997 factory before the fork and verify that all three
-    constructors write no storage, pre-fork registrations queue at the fixed
-    fee, the fork block dequeues them, and post-fork registrations continue
-    at the same fixed fee.
+    constructors write no storage, pre-fork zero-value registrations and
+    consolidations queue while empty calldata and non-zero value revert, the
+    fork block dequeues them, and post-fork zero-value registrations continue.
     """
     genesis_predeploys = Alloc.model_validate(
         fork.transitions_to().pre_allocation_blockchain()
@@ -86,10 +88,10 @@ def test_registrations_during_fork(
     deployments: list[Transaction] = [
         verifier_deployment.deploy_transaction(deployer)
     ]
-    senders: dict[type[FeeSystemContractRequest], EOA] = {}
-    # One registration per block for each class, all paying the fixed fee.
+    senders: dict[type[QueuedSystemContractRequest], EOA] = {}
     registrations: dict[
-        type[FeeSystemContractRequest], Sequence[FeeSystemContractRequest]
+        type[QueuedSystemContractRequest],
+        Sequence[QueuedSystemContractRequest],
     ] = {}
     for request_class in REQUEST_CLASSES:
         del pre[request_class.system_contract_address]
@@ -111,9 +113,7 @@ def test_registrations_during_fork(
                 request_class.consolidation_from_index(i)
                 if request_class is ValidatorPQRegistrationRequest and i == 1
                 else request_class.from_index(i)
-            )
-            .copy(fee=request_class.fixed_fee)
-            .with_source_address(senders[request_class])
+            ).with_source_address(senders[request_class])
             for i in range(4)
         ]
 
@@ -127,62 +127,46 @@ def test_registrations_during_fork(
             ).transactions()
         ]
 
-    # Single shared fee-getter contract: calldata is `slot (32 B) || predeploy
-    # (32 B)` and writes `(success, return_size, fee)` to `slot..slot+2`.
-    getter_storage = Storage()
-    getter_calldata: dict[
-        tuple[type[FeeSystemContractRequest], str], bytes
-    ] = {}
-    for request_class in REQUEST_CLASSES:
-        # The fee is fixed before, on, and after activation.
-        for when in ("pre_fork", "fork_block", "post_fork"):
-            slot = getter_storage.store_next(1)
-            getter_storage.store_next(32)
-            getter_storage.store_next(request_class.fixed_fee)
-            getter_calldata[request_class, when] = slot.to_bytes(
-                32, "big"
-            ) + bytes(request_class.system_contract_address).rjust(32, b"\x00")
-    fee_getter = pre.deploy_contract(
-        Op.SSTORE(
-            Op.CALLDATALOAD(0),
-            Op.CALL(Op.GAS, Op.CALLDATALOAD(32), 0, 0, 0, 0, 32),
-        )
-        + Op.SSTORE(Op.ADD(Op.CALLDATALOAD(0), 1), Op.RETURNDATASIZE)
-        + Op.SSTORE(Op.ADD(Op.CALLDATALOAD(0), 2), Op.MLOAD(0)),
-        storage=getter_storage.canary(),
-    )
-    getter_sender = pre.fund_eoa()
+    # Empty calldata and non-zero value calls revert before, on, and after
+    # activation.
+    rejected_sender = pre.fund_eoa()
 
-    def getter_transactions(when: str) -> list[Transaction]:
+    def empty_calldata_transactions() -> list[Transaction]:
         return [
             Transaction(
-                sender=getter_sender,
-                to=fee_getter,
-                data=getter_calldata[request_class, when],
+                sender=rejected_sender,
+                to=request_class.system_contract_address,
+                value=0,
+                data=b"",
+                expected_receipt=TransactionReceipt(status=0, logs=[]),
             )
             for request_class in REQUEST_CLASSES
         ]
 
-    # Registrations paying one wei less than the fixed fee revert before fork.
-    underpaid_sender = pre.fund_eoa()
-    underpaid_transactions = [
-        Transaction(
-            sender=underpaid_sender,
-            to=request_class.system_contract_address,
-            value=request_class.fixed_fee - 1,
-            data=request_class.from_index(4).calldata,
-            expected_receipt=TransactionReceipt(status=0, logs=[]),
-        )
-        for request_class in REQUEST_CLASSES
-    ]
+    def nonzero_value_transactions() -> list[Transaction]:
+        return [
+            Transaction(
+                sender=rejected_sender,
+                to=request_class.system_contract_address,
+                value=value,
+                data=request_class.from_index(4).calldata,
+                expected_receipt=TransactionReceipt(status=0, logs=[]),
+            )
+            for request_class in REQUEST_CLASSES
+            for value in REJECTED_ETH_VALUES[:2]
+        ]
 
-    # Fork block has one fee-getter tx and one registration tx per class.
-    fork_sys_idx = 2 * len(REQUEST_CLASSES) + 1
+    # Fork block has empty-calldata, non-zero value, and registration txs.
+    # Rejected non-zero value txs precede the registrations and touch no
+    # storage on the predeploys.
+    reg_start = len(REQUEST_CLASSES) + 2 * len(REQUEST_CLASSES) + 1
+    fork_sys_idx = reg_start + len(REQUEST_CLASSES)
     fork_block_bal = BlockAccessListExpectation(
         account_expectations={
             Spec.LEANXMSS_VERIFIER: BalAccountExpectation.empty(),
             **{
                 request_class.system_contract_address: BalAccountExpectation(
+                    balance_changes=[],
                     storage_reads=[
                         request_class.inhibitor_slot,
                         request_class.queue_head_slot,
@@ -190,7 +174,7 @@ def test_registrations_during_fork(
                     storage_changes=[
                         BalStorageSlot.from_changes(
                             request_class.queue_tail_slot,
-                            (len(REQUEST_CLASSES) + idx + 1, 3),
+                            (reg_start + idx, 3),
                             (fork_sys_idx, 0),
                         ),
                     ],
@@ -223,8 +207,8 @@ def test_registrations_during_fork(
         ),
         Block(
             timestamp=fork.at_timestamp - 2,
-            txs=getter_transactions("pre_fork")
-            + underpaid_transactions
+            txs=empty_calldata_transactions()
+            + nonzero_value_transactions()
             + registration_transactions(0),
             header_verify=Header(requests_hash=Requests()),
         ),
@@ -235,7 +219,8 @@ def test_registrations_during_fork(
         ),
         Block(
             timestamp=fork.at_timestamp,
-            txs=getter_transactions("fork_block")
+            txs=empty_calldata_transactions()
+            + nonzero_value_transactions()
             + registration_transactions(2),
             header_verify=Header(
                 requests_hash=Requests(
@@ -250,7 +235,8 @@ def test_registrations_during_fork(
         ),
         Block(
             timestamp=fork.at_timestamp + 1,
-            txs=getter_transactions("post_fork")
+            txs=empty_calldata_transactions()
+            + nonzero_value_transactions()
             + registration_transactions(3),
             header_verify=Header(
                 requests_hash=Requests(
@@ -270,7 +256,6 @@ def test_registrations_during_fork(
     genesis_verifier = genesis_predeploys[Spec.LEANXMSS_VERIFIER]
     assert genesis_verifier is not None
     post: dict[Address, Account] = {
-        fee_getter: Account(storage=getter_storage),
         Spec.LEANXMSS_VERIFIER: Account(nonce=1, code=genesis_verifier.code),
     }
     for request_class in REQUEST_CLASSES:
@@ -283,13 +268,190 @@ def test_registrations_during_fork(
         post[predeploy] = Account(
             nonce=1,
             code=genesis_predeploy.code,
-            balance=sum(record.value for record in records),
+            balance=0,
             storage=record_storage(records[1], 1)
             | record_storage(records[2], 2)
             | record_storage(records[3], 0),
         )
 
     blockchain_test(pre=pre, blocks=blocks, post=post)
+
+
+@pytest.mark.valid_at_transition_to("Bogota")
+@pytest.mark.pre_alloc_mutable
+@pytest.mark.parametrize(
+    "request_class",
+    [
+        pytest.param(ValidatorPQRegistrationRequest, id="validator"),
+        pytest.param(BuilderPQRegistrationRequest, id="builder"),
+    ],
+)
+def test_pre_fork_value_guard_and_inhibitor_short_circuit(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: TransitionFork,
+    request_class: PQRequestClass,
+) -> None:
+    """
+    Before activation (no end-of-block EIP-8483 system calls), BAL isolates
+    exact storage touches: a non-zero value call reverts before reading
+    `INHIBITOR_STORAGE_SLOT` (`storage_reads=[]`), and a non-empty system call
+    short-circuits touching only `INHIBITOR_STORAGE_SLOT` (`storage_reads=[]`,
+    queue pointers preserved) until the fork block's empty system call clears
+    it and dequeues the preserved records in FIFO order.
+    """
+    predeploy = request_class.system_contract_address
+    deployer = pre.fund_eoa()
+    del pre[Spec.LEANXMSS_VERIFIER]
+    del pre[predeploy]
+    verifier_deployment = FactoryDeployment.model_validate_json(
+        leanxmss_verifier_factory_deployment_path().read_text()
+    )
+    queue_deployment = FactoryDeployment.model_validate_json(
+        factory_deployment_path(request_class).read_text()
+    )
+
+    user = pre.fund_eoa()
+    records = [
+        request_class.from_index(i).with_source_address(user) for i in range(2)
+    ]
+
+    # Relay placed at SYSTEM_ADDRESS invokes the predeploy with non-empty
+    # calldata in a pre-fork block, isolating the short-circuit storage writes.
+    sys_made = relay(predeploy, RelayCall(b"\x01", 0, success=True))
+    sys_addr = Address(Spec.SYSTEM_ADDRESS)
+    pre[sys_addr] = Account(
+        code=sys_made.code,
+        storage=sys_made.storage.canary(),
+    )
+    blocked_relay, blocked_made = deploy_relay(
+        pre, predeploy, RelayCall(records[0].calldata, 0, success=False)
+    )
+    driver = pre.fund_eoa()
+
+    stored_records = record_storage(records[0], 0) | record_storage(
+        records[1], 1
+    )
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                timestamp=fork.at_timestamp - 4,
+                txs=[
+                    verifier_deployment.deploy_transaction(deployer),
+                    queue_deployment.deploy_transaction(deployer),
+                ],
+                header_verify=Header(requests_hash=Requests()),
+            ),
+            # Non-zero value reverts before reading INHIBITOR_STORAGE_SLOT.
+            Block(
+                timestamp=fork.at_timestamp - 3,
+                txs=[
+                    Transaction(
+                        sender=user,
+                        to=predeploy,
+                        value=1,
+                        data=records[0].calldata,
+                        expected_receipt=TransactionReceipt(status=0, logs=[]),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests()),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            balance_changes=[],
+                            storage_reads=[],
+                            storage_changes=[],
+                        ),
+                        Spec.LEANXMSS_VERIFIER: None,
+                    }
+                ),
+            ),
+            # Queue two pre-fork registrations.
+            Block(
+                timestamp=fork.at_timestamp - 2,
+                txs=[
+                    Transaction(
+                        sender=user,
+                        to=predeploy,
+                        value=0,
+                        data=record.calldata,
+                    )
+                    for record in records
+                ],
+                header_verify=Header(requests_hash=Requests()),
+            ),
+            # Non-empty system call short-circuits touching ONLY slot 0.
+            Block(
+                timestamp=fork.at_timestamp - 1,
+                txs=[
+                    Transaction(
+                        sender=driver,
+                        to=sys_addr,
+                        data=sys_made.calldata,
+                        expected_receipt=TransactionReceipt(logs=[]),
+                    ),
+                    Transaction(
+                        sender=driver,
+                        to=blocked_relay,
+                        data=blocked_made.calldata,
+                        expected_receipt=TransactionReceipt(logs=[]),
+                    ),
+                ],
+                header_verify=Header(requests_hash=Requests()),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            storage_reads=[],
+                            storage_changes=[
+                                BalStorageSlot.from_changes(
+                                    request_class.inhibitor_slot,
+                                    (1, Spec.INHIBITOR),
+                                ),
+                            ],
+                        ),
+                        Spec.LEANXMSS_VERIFIER: None,
+                    }
+                ),
+                expected_post_state={
+                    predeploy: Account(
+                        balance=0,
+                        storage={
+                            request_class.inhibitor_slot: Spec.INHIBITOR,
+                            request_class.queue_tail_slot: 2,
+                            **stored_records,
+                        },
+                    )
+                },
+            ),
+            # Fork block's empty system call clears INHIBITOR and dequeues
+            # both preserved records in FIFO order.
+            Block(
+                timestamp=fork.at_timestamp,
+                header_verify=Header(requests_hash=Requests(*records)),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            storage_changes=[
+                                BalStorageSlot.from_changes(
+                                    request_class.inhibitor_slot, (1, 0)
+                                ),
+                                BalStorageSlot.from_changes(
+                                    request_class.queue_tail_slot, (1, 0)
+                                ),
+                            ]
+                        )
+                    }
+                ),
+            ),
+        ],
+        post={
+            sys_addr: Account(storage=sys_made.storage, balance=0),
+            blocked_relay: Account(storage=blocked_made.storage, balance=0),
+            predeploy: Account(balance=0, storage=stored_records),
+        },
+    )
 
 
 @pytest.mark.valid_at_transition_to("Bogota")

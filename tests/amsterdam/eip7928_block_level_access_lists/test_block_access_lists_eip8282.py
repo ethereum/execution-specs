@@ -22,7 +22,7 @@ from execution_testing import (
     BlockchainTestFiller,
     BuilderDepositRequest,
     BuilderExitRequest,
-    DynamicFeeSystemContractRequest,
+    FeeSystemContractRequest,
     SystemContractInteractionBase,
     SystemContractInteractionContract,
     SystemContractInteractionTransaction,
@@ -37,14 +37,14 @@ pytestmark = pytest.mark.valid_from("Amsterdam")
 
 
 def _request(
-    request_class: Type[DynamicFeeSystemContractRequest], index: int, fee: int
-) -> DynamicFeeSystemContractRequest:
+    request_class: Type[FeeSystemContractRequest], index: int, fee: int
+) -> FeeSystemContractRequest:
     """Build a request from a sequential index, paying `fee` to enqueue."""
     return request_class.from_index(index).copy(fee=fee)
 
 
 def _request_queue_expectation(
-    request_class: Type[DynamicFeeSystemContractRequest],
+    request_class: Type[FeeSystemContractRequest],
     enqueues: List[Tuple[int, int]],
     system_call_index: int,
 ) -> BalAccountExpectation:
@@ -148,7 +148,7 @@ def _request_queue_expectation(
 def test_bal_builder_request_dequeue(
     pre: Alloc,
     blockchain_test: BlockchainTestFiller,
-    request_class: Type[DynamicFeeSystemContractRequest],
+    request_class: Type[FeeSystemContractRequest],
     scenario: str,
     via_contract: bool,
 ) -> None:
@@ -296,7 +296,7 @@ def test_bal_builder_deposits_and_exits_same_block(
 def test_bal_builder_request_invalid(
     pre: Alloc,
     blockchain_test: BlockchainTestFiller,
-    request_obj: DynamicFeeSystemContractRequest,
+    request_obj: FeeSystemContractRequest,
 ) -> None:
     """
     Ensure BAL records only reads on a builder predeploy when the request

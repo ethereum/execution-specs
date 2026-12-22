@@ -3,62 +3,59 @@ EIP-8483: Post-Quantum Material Registration.
 
 Predeploy contracts with which the execution address of a validator or a
 builder registers post-quantum material for it (or, for validators, queues a
-PoP-less consolidation), queuing the requests as EIP-7685 requests. Every
-request pays the fixed registration fee; registrations carry a leanXMSS proof
-of possession at any leaf index, which the contracts verify via `STATICCALL`
-to the standalone leanXMSS verifier before queuing. See `contracts/README.md`.
+PoP-less consolidation), queuing the requests as EIP-7685 requests. Neither
+contract charges a fee (non-system calls require `msg.value == 0` and there is
+no fee getter); registrations carry a role-separated leanXMSS proof of
+possession at any leaf index, which the contracts verify via `STATICCALL` to
+the standalone leanXMSS verifier before queuing. See `contracts/README.md`.
 
 https://eips.ethereum.org/EIPS/eip-8483
 """
 
 from typing import Any, ClassVar, List, Mapping, Self, Type
 
-from pydantic import model_validator
+from pydantic import Field, field_validator, model_validator
 
 from execution_testing.base_types import (
     Address,
     BLSPublicKey,
-    Bytes,
     CamelModel,
     FixedSizeBytes,
     HexNumber,
 )
+from execution_testing.base_types import Bytes as EtBytes
 
 from ....base_fork import BaseFork, SystemCallPhase
 from ....bytecode import load_contract_bytecode, load_contract_resource
 from ....requests import (
-    FixedFeeSystemContractRequest,
+    QueuedSystemContractRequest,
     SystemContractRequest,
 )
 
-# EIP-7997 CREATE2 deployment addresses from `ethereum/sys-asm` `main`
-# (`38c6ece0`), matching the salts and init code in `*_factory_deploy.json`.
-# Changing the verifier salt or init code changes its address, which changes
-# both queue runtimes and their CREATE2 addresses too.
+# EIP-7997 CREATE2 deployment addresses from `ethereum/sys-asm#64`, matching
+# the salts and init code in `*_factory_deploy.json`. Changing the verifier
+# salt or init code changes its address, which changes both queue runtimes and
+# their CREATE2 addresses too.
 LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS = (
-    0x0435CDB9D078C10DD7BF49838F916C1A260C8483
+    0xF6CC809047689A1ADF3CEE4F53D6F1AA980C8483
 )
 LEANXMSS_VERIFIER_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "leanxmss_verifier.bin"
 )
 
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0x8874C93C00294137FC7F76089058D1CDF40A8483
+    0x49712D0F0EB49256E45299F9B50F1DF6080A8483
 )
 VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "validator_pq_registration_request.bin"
 )
 
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = (
-    0xB02E5E352E1ABBD14EBB6968110CAC90270B8483
+    0x6314E499445033FC9CD5FACDDE35275E550B8483
 )
 BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
     __name__, "builder_pq_registration_request.bin"
 )
-
-# Fixed fee charged for every request, before and after activation
-# (0.0005 ETH, provisional in the EIP).
-PQ_REGISTRATION_REQUEST_FEE = 500_000_000_000_000
 
 # 32 zero bytes at the start of `pq_data` mark a validator consolidation.
 CONSOLIDATION_PREFIX = bytes(32)
@@ -85,58 +82,6 @@ class ValidatorPQData(FixedSizeBytes[80]):  # type: ignore
     pass
 
 
-class SweepThreshold(FixedSizeBytes[2]):  # type: ignore
-    """
-    Two-byte little-endian custom sweep threshold in ETH (EIP-8148).
-
-    Accepts explicit 2-byte wire values (`bytes` or 2-byte hex `str`) and
-    rejects bare integers to prevent big-endian encoding footguns; use
-    `SweepThreshold.from_eth(eth)` to encode an integer ETH threshold.
-    """
-
-    def __new__(
-        cls,
-        input_bytes: Any,
-        *,
-        left_padding: bool = False,
-        right_padding: bool = False,
-    ) -> Self:
-        """Create a SweepThreshold from explicit 2-byte wire bytes."""
-        if isinstance(input_bytes, int):
-            raise ValueError(
-                "SweepThreshold represents raw 2-byte little-endian wire "
-                "bytes; pass bytes, a 2-byte hex str, or "
-                "SweepThreshold.from_eth(eth)"
-            )
-        return super().__new__(
-            cls,
-            input_bytes,
-            left_padding=left_padding,
-            right_padding=right_padding,
-        )
-
-    def __eq__(self, other: object) -> bool:
-        """Compare against wire bytes, never big-endian-coerced integers."""
-        if isinstance(other, int):
-            return False
-        return super().__eq__(other)
-
-    def __ne__(self, other: object) -> bool:
-        """Return the negation of `__eq__`."""
-        return not self.__eq__(other)
-
-    __hash__ = bytes.__hash__
-
-    @classmethod
-    def from_eth(cls, eth: int) -> Self:
-        """Encode an unsigned 16-bit ETH threshold as 2 little-endian bytes."""
-        if isinstance(eth, bool) or not isinstance(eth, int):
-            raise TypeError("eth must be an integer")
-        if not (0 <= eth <= 0xFFFF):
-            raise ValueError(f"sweep threshold {eth} out of range 0..65535")
-        return cls(eth.to_bytes(2, "little"))
-
-
 class LeanXmssSignature(FixedSizeBytes[2264]):  # type: ignore
     """
     A leanXMSS signature: 4-byte big-endian leaf index followed by
@@ -149,7 +94,7 @@ class LeanXmssSignature(FixedSizeBytes[2264]):  # type: ignore
 class LeanXmssProofOfPossession(CamelModel):
     """
     A leanXMSS proof of possession: a signature by `xmss_pubkey` that binds
-    it to `bls_pubkey` on one chain.
+    it to `bls_pubkey`, one role domain, and one chain.
     """
 
     bls_pubkey: BLSPublicKey
@@ -158,20 +103,22 @@ class LeanXmssProofOfPossession(CamelModel):
 
 
 class LeanXmssProofVectors(CamelModel):
-    """Proofs of possession signed for one chain, as the generator writes."""
+    """Role-separated proofs of possession signed for one chain."""
 
     chain_id: HexNumber
-    proofs: List[LeanXmssProofOfPossession]
+    validator_proofs: List[LeanXmssProofOfPossession]
+    builder_proofs: List[LeanXmssProofOfPossession]
 
 
 _VECTORS = LeanXmssProofVectors.model_validate_json(
     load_contract_resource(__name__, "leanxmss_pop_chain_1.json")
 )
 assert _VECTORS.chain_id == 1, "proofs must be for chain 1"
-_PROOFS = _VECTORS.proofs
+_VALIDATOR_PROOFS = _VECTORS.validator_proofs
+_BUILDER_PROOFS = _VECTORS.builder_proofs
 
 
-class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
+class ValidatorPQRegistrationRequest(QueuedSystemContractRequest):
     """
     Post-quantum registration or consolidation request of a validator
     (EIP-8483).
@@ -179,37 +126,40 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
     Authorized by the caller's address (recorded as `source_address`).
 
     - Registration (`signature` set): 2,394-byte calldata carrying
-      `validator_pubkey (48) ++ pq_data (80) ++ sweep_threshold (2) ++
+      `validator_pubkey (48) ++ pq_data (80) ++ sweep_threshold (2, BE) ++
       signature (2,264)`. `pq_data[0:32]` must not be all zero, and
       `signature` is a leanXMSS proof of possession for `pq_data[0:40]`
-      bound to `validator_pubkey` and `chainid`. Neither `pq_data[40:80]` nor
-      `sweep_threshold` is signed.
+      bound to `VALIDATOR_POP_DOMAIN`, `validator_pubkey`, and `chainid`.
+      Neither `pq_data[40:80]` nor `sweep_threshold` is signed.
     - Consolidation (`signature` is `None`): 128-byte calldata carrying
       `validator_pubkey (48) ++ 0x00 * 32 ++ target_pubkey (48)`. It requires
-      no proof of possession and records `sweep_threshold = 0x0000`.
+      no proof of possession and records `sweep_threshold = 0`.
 
-    Both paths emit and dequeue the same 150-byte record:
+    Each record's first slot (`4 + 5 * i`) and `LOG0` encode `sweep_threshold`
+    big-endian; the 150-byte EIP-7685 dequeued record (`__bytes__`) encodes
+    `sweep_threshold` little-endian (matching SSZ `uint16`):
     `source_address (20) ++ validator_pubkey (48) ++ pq_data (80) ++
-    sweep_threshold (2)`.
+    sweep_threshold (2, LE)`.
     """
 
     source_address: Address = Address(0)
     """
     The address of the execution layer account that made the request.
     """
-    validator_pubkey: BLSPublicKey
+    validator_pubkey: BLSPublicKey = Field(..., frozen=True)
     """The public key of the validator."""
-    pq_data: ValidatorPQData
+    pq_data: ValidatorPQData = Field(..., frozen=True)
     """
     The 80-byte post-quantum material (registration) or `0x00 * 32 ++
     target_pubkey` (consolidation).
     """
-    sweep_threshold: SweepThreshold = SweepThreshold(b"\x00\x00")
+    sweep_threshold: HexNumber = Field(default=HexNumber(0), frozen=True)
     """
-    Custom sweep threshold in ETH (2-byte little-endian); always zero for
-    consolidations.
+    Custom sweep threshold in ETH (`uint16`, 0..65535): big-endian in
+    calldata, storage, and `LOG0`, and little-endian in the dequeued EIP-7685
+    request; always zero for consolidations.
     """
-    signature: LeanXmssSignature | None = None
+    signature: LeanXmssSignature | None = Field(default=None, frozen=True)
     """
     The leanXMSS proof of possession (registration), or `None` for a 128-byte
     PoP-less consolidation. Not part of the queued record.
@@ -221,18 +171,28 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
         label="VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
     )
     max_per_block: ClassVar[int] = 1024
-    fixed_fee: ClassVar[int] = PQ_REGISTRATION_REQUEST_FEE
-    # Slot 0 packs `sweep_threshold (2 B) ++ 0x00 * 10 ++ source_address`;
-    # slots 1..4 hold `validator_pubkey (48 B) ++ pq_data (80 B)`.
+    # Each record's first slot (`4 + 5 * i`) packs
+    # `sweep_threshold (2 B BE) ++ 0x00 * 10 ++ source_address`;
+    # the next four slots hold `validator_pubkey (48 B) ++ pq_data (80 B)`.
     slots_per_request: ClassVar[int] = 5
     # Different proofs take different gas to verify.
     uniform_request_gas: ClassVar[bool] = False
 
+    @field_validator("sweep_threshold", mode="before")
+    @classmethod
+    def _validate_sweep_threshold_type(cls, value: Any) -> Any:
+        """Reject booleans and raw bytes for the `uint16` sweep threshold."""
+        if isinstance(value, (bool, bytes, bytearray)):
+            raise ValueError(
+                "sweep_threshold must be an integer (or hex str) in 0..65535"
+            )
+        return value
+
     @model_validator(mode="after")
     def _validate_request_form(self) -> Self:
         """
-        Validate consistency between `signature`, `pq_data[0:32]`, and
-        `sweep_threshold`.
+        Validate `sweep_threshold` bounds and consistency between `signature`,
+        `pq_data[0:32]`, and `sweep_threshold`.
 
         Consolidations (`signature is None`) always carry zero
         `sweep_threshold`. Requests marked `valid=True` must also match the
@@ -240,9 +200,14 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
         `signature is None`. Deliberate negative descriptors can opt out with
         `valid=False`.
         """
+        if not (0 <= int(self.sweep_threshold) <= 0xFFFF):
+            raise ValueError(
+                f"sweep_threshold {int(self.sweep_threshold)} out of range "
+                "0..65535"
+            )
         has_zero_prefix = bytes(self.pq_data)[:32] == CONSOLIDATION_PREFIX
         if self.signature is None:
-            if self.sweep_threshold != SweepThreshold(b"\x00\x00"):
+            if self.sweep_threshold != 0:
                 raise ValueError(
                     "consolidations (signature=None) must have zero "
                     "sweep_threshold"
@@ -265,20 +230,23 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
         return self.signature is None
 
     def __bytes__(self) -> bytes:
-        """Return the 150-byte queued/logged/dequeued record."""
+        """
+        Return the 150-byte EIP-7685 dequeued record (with `sweep_threshold`
+        encoded little-endian, matching SSZ `uint16`).
+        """
         return (
             bytes(self.source_address)
             + bytes(self.validator_pubkey)
             + bytes(self.pq_data)
-            + bytes(self.sweep_threshold)
+            + self.sweep_threshold.to_bytes(2, "little")
         )
 
     @property
     def calldata(self) -> bytes:
         """
         Return the 2,394-byte registration input (`validator_pubkey ++ pq_data
-        ++ sweep_threshold ++ signature`) or the 128-byte consolidation input
-        (`validator_pubkey ++ pq_data`).
+        ++ sweep_threshold (BE) ++ signature`) or the 128-byte consolidation
+        input (`validator_pubkey ++ pq_data`).
         """
         if self.signature is None:
             return self.calldata_modifier(
@@ -287,7 +255,7 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
         return self.calldata_modifier(
             bytes(self.validator_pubkey)
             + bytes(self.pq_data)
-            + bytes(self.sweep_threshold)
+            + self.sweep_threshold.to_bytes(2, "big")
             + bytes(self.signature)
         )
 
@@ -300,13 +268,14 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
         """
         Build a registration from a sequential index. The proofs repeat, and
         `index` is the unsigned part of `pq_data` (nonzero from index 1, which
-        tests needing nonzero storage slots rely on) and varies the non-zero
-        2-byte `sweep_threshold`.
+        tests needing nonzero storage slots rely on) and varies the non-zero,
+        non-palindromic `sweep_threshold`.
         """
-        proof = _PROOFS[index % len(_PROOFS)]
-        sweep_threshold = SweepThreshold.from_eth(
-            1 + ((0x1233 + index) % 0xFFFF)
-        )
+        proof = _VALIDATOR_PROOFS[index % len(_VALIDATOR_PROOFS)]
+        raw_threshold = 1 + ((0x1232 + index) % 0xFFFF)
+        if (raw_threshold >> 8) == (raw_threshold & 0xFF):
+            raw_threshold ^= 1
+        sweep_threshold = HexNumber(raw_threshold)
         return cls(
             validator_pubkey=proof.bls_pubkey,
             pq_data=bytes(proof.xmss_pubkey) + index.to_bytes(40, "big"),
@@ -329,7 +298,7 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
             pq_data=ValidatorPQData(
                 CONSOLIDATION_PREFIX + bytes(BLSPublicKey(target_pubkey))
             ),
-            sweep_threshold=SweepThreshold(b"\x00\x00"),
+            sweep_threshold=HexNumber(0),
             signature=None,
         )
 
@@ -340,24 +309,28 @@ class ValidatorPQRegistrationRequest(FixedFeeSystemContractRequest):
         validator and target BLS public keys are distinct and non-zero in
         every storage word.
         """
-        src0 = bytes(Bytes(f"eip8483-csrc0-{index}".encode()).keccak256())
-        src1 = bytes(Bytes(f"eip8483-csrc1-{index}".encode()).keccak256())[:16]
-        tgt0 = bytes(Bytes(f"eip8483-ctgt0-{index}".encode()).keccak256())
-        tgt1 = bytes(Bytes(f"eip8483-ctgt1-{index}".encode()).keccak256())[:16]
+        src0 = bytes(EtBytes(f"eip8483-csrc0-{index}".encode()).keccak256())
+        src1 = bytes(EtBytes(f"eip8483-csrc1-{index}".encode()).keccak256())[
+            :16
+        ]
+        tgt0 = bytes(EtBytes(f"eip8483-ctgt0-{index}".encode()).keccak256())
+        tgt1 = bytes(EtBytes(f"eip8483-ctgt1-{index}".encode()).keccak256())[
+            :16
+        ]
         return cls.consolidation(
             validator_pubkey=src0 + src1,
             target_pubkey=tgt0 + tgt1,
         )
 
 
-class BuilderPQRegistrationRequest(FixedFeeSystemContractRequest):
+class BuilderPQRegistrationRequest(QueuedSystemContractRequest):
     """
     Post-quantum registration request of a builder (EIP-8483).
 
     Authorized by the caller's address (recorded as `source_address`).
     `pq_data` is a leanXMSS public key, and `signature` is its proof of
-    possession for `builder_pubkey`. Builders have no consolidations or
-    `sweep_threshold`.
+    possession bound to `BUILDER_POP_DOMAIN`, `builder_pubkey`, and `chainid`.
+    Builders have no consolidations or `sweep_threshold`.
     """
 
     source_address: Address = Address(0)
@@ -377,7 +350,6 @@ class BuilderPQRegistrationRequest(FixedFeeSystemContractRequest):
         label="BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
     )
     max_per_block: ClassVar[int] = 1024
-    fixed_fee: ClassVar[int] = PQ_REGISTRATION_REQUEST_FEE
     # Source address, then the 48-byte builder pubkey and 40-byte pq_data.
     slots_per_request: ClassVar[int] = 4
     # Different proofs take different gas to verify.
@@ -412,7 +384,7 @@ class BuilderPQRegistrationRequest(FixedFeeSystemContractRequest):
         Build a registration from a sequential index. All of `pq_data` is
         signed, so indices that share a proof give the same request.
         """
-        proof = _PROOFS[index % len(_PROOFS)]
+        proof = _BUILDER_PROOFS[index % len(_BUILDER_PROOFS)]
         return cls(
             builder_pubkey=proof.bls_pubkey,
             pq_data=proof.xmss_pubkey,

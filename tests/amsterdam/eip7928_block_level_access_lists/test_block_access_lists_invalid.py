@@ -27,12 +27,12 @@ from execution_testing import (
     Bytes,
     EIPChecklist,
     Environment,
-    FeeSystemContractRequest,
     Fork,
     Hash,
     Header,
     Initcode,
     Op,
+    QueuedSystemContractRequest,
     RecipientType,
     Storage,
     Transaction,
@@ -2621,12 +2621,12 @@ def test_bal_invalid_phantom_read_on_selfdestruct(
 )
 # The deposit contract keeps no queue, so it has no slots to read.
 @pytest.mark.with_all_system_contract_request_types(
-    selector=lambda cls: issubclass(cls, FeeSystemContractRequest)
+    selector=lambda cls: issubclass(cls, QueuedSystemContractRequest)
 )
 def test_bal_invalid_missing_request_predeploy_accesses(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[QueuedSystemContractRequest],
     modifier: Callable,
 ) -> None:
     """
