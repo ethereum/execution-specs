@@ -1421,3 +1421,16 @@ def test_min_gas_for_call_forward(fork: Type[BaseFork], gas: int) -> None:
     assert fork.max_call_gas_forwarded(available_gas) >= gas
     if available_gas > 0:
         assert fork.max_call_gas_forwarded(available_gas - 1) < gas
+
+
+def test_block_access_list_item_limit() -> None:
+    """
+    Test that Bogota allows a fixed number of items on top of those the gas
+    limit pays for, so an empty block no longer sets the minimum gas limit.
+    """
+    assert Amsterdam.block_access_list_item_limit(60_000) == 30
+    assert Bogota.block_access_list_item_limit(60_000) == 12_030
+    assert Amsterdam.minimum_block_gas_limit() == (
+        Amsterdam.empty_block_bal_item_count() * 2000
+    )
+    assert Bogota.minimum_block_gas_limit() == Osaka.minimum_block_gas_limit()
