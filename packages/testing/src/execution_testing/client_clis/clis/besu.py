@@ -506,7 +506,7 @@ class BesuExceptionMapper(ExceptionMapper):
         TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM: (
             r"(?:transaction invalid )?Transaction gas limit "
             r"must be at most \d+|"
-            # A frame gas total past 63 bits is over the cap too.
+            # A single frame gas limit of 2^63 or more is over the cap too.
             r"frame gas limits exceed 2\^63-1"
         ),
         TransactionException.INVALID_SIGNATURE_VRS: (
