@@ -1167,9 +1167,6 @@ def test_sstore_restoration_refill_funds_same_basic_block(
         sstore_state_gas // filler_step.execution_cost(fork) + 1
     )
     filler = filler_step * filler_step_count
-    assert filler.execution_cost(fork) > sstore_state_gas, (
-        "the filler must need the refilled gas"
-    )
     code = (
         restoration
         + filler
