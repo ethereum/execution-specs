@@ -106,14 +106,6 @@ class GethExceptionMapper(ExceptionMapper):
         TransactionException.GASLIMIT_PRICE_PRODUCT_OVERFLOW: (
             "maximum transaction cost exceeds 256 bits"
         ),
-        # Geth decodes a frame transaction's fees as 256-bit integers, so an
-        # oversized fee is rejected while decoding, without naming the field.
-        TransactionException.GASPRICE_OVERFLOW: (
-            "invalid frame tx format: rlp: value too large for uint256"
-        ),
-        TransactionException.PRIORITY_OVERFLOW: (
-            "invalid frame tx format: rlp: value too large for uint256"
-        ),
         TransactionException.INITCODE_SIZE_EXCEEDED: (
             "max initcode size exceeded"
         ),
@@ -147,6 +139,16 @@ class GethExceptionMapper(ExceptionMapper):
         BlockException.GAS_USED_OVERFLOW: "bal validation failure",
     }
     mapping_regex: ClassVar[Dict[ExceptionBase, str]] = {
+        # Geth rejects a frame transaction's fee past 256 bits while decoding
+        # and one past 128 bits after it, without naming the field.
+        TransactionException.GASPRICE_OVERFLOW: (
+            r"invalid frame tx format: (?:rlp: value too large for uint256|"
+            r"fees must fit in 128 bits)"
+        ),
+        TransactionException.PRIORITY_OVERFLOW: (
+            r"invalid frame tx format: (?:rlp: value too large for uint256|"
+            r"fees must fit in 128 bits)"
+        ),
         # Geth decodes a frame's gas limits as 64-bit integers.
         TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
             r"invalid frame tx format: rlp: input string too long for "
