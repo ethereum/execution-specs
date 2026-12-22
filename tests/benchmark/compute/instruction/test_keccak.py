@@ -3,6 +3,7 @@ Benchmark keccak instructions.
 
 Supported Opcodes:
 - KECCAK256
+- KECCAKF1600
 """
 
 import math
@@ -113,4 +114,24 @@ def test_keccak(
         code_generator=JumpLoopGenerator(
             attack_block=Op.MSTORE(Op.PUSH0, Op.SHA3(Op.PUSH0, msg_size)),
         ),
+    )
+
+
+@pytest.mark.valid_from("EIP8563")
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "offset",
+    [
+        pytest.param(0, id="aligned"),
+        pytest.param(1, id="unaligned"),
+    ],
+)
+def test_keccakf1600(
+    benchmark_test: BenchmarkTestFiller,
+    offset: int,
+) -> None:
+    """Benchmark KECCAKF1600 permuting one state in memory repeatedly."""
+    benchmark_test(
+        target_opcode=Op.KECCAKF1600,
+        code_generator=JumpLoopGenerator(attack_block=Op.KECCAKF1600(offset)),
     )

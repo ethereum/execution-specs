@@ -349,6 +349,10 @@ def test_constant_gas(
         + prepare_stack_constant_gas_oog(opcode)
         + create2_salt
     )
+    if opcode == Op.KECCAKF1600:
+        # The state has a fixed size, larger than the word `setup_code`
+        # expands memory to.
+        opcode = opcode.with_metadata(old_memory_size=32, new_memory_size=224)
     warm_opcode_metadata = {}
     if "address_warm" in opcode.metadata:
         warm_opcode_metadata["address_warm"] = True

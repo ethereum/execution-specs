@@ -1421,3 +1421,15 @@ def test_min_gas_for_call_forward(fork: Type[BaseFork], gas: int) -> None:
     assert fork.max_call_gas_forwarded(available_gas) >= gas
     if available_gas > 0:
         assert fork.max_call_gas_forwarded(available_gas - 1) < gas
+
+
+def test_keccakf1600_opcode_at_transition() -> None:
+    """Test that KECCAKF1600 becomes a valid opcode at Bogota."""
+    fork = AmsterdamToBogotaAtTime15k
+    before = fork.fork_at(timestamp=14_999)
+    after = fork.fork_at(timestamp=15_000)
+    assert not before.is_eip_enabled(8563)
+    assert after.is_eip_enabled(8563)
+    assert Opcodes.KECCAKF1600 not in before.valid_opcodes()
+    assert Opcodes.KECCAKF1600 in after.valid_opcodes()
+    assert Opcodes.KECCAKF1600.gas_cost(after) == 60

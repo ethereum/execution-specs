@@ -105,6 +105,12 @@ def subject_code(operation: str, pre: Alloc, fork: Fork) -> Bytecode:
             + Op.STOP
         )
         return code
+    if operation == "keccakf1600":
+        # The size of the permutation's state is fixed.
+        code = (
+            Op.KECCAKF1600(offset=REACH, new_memory_size=REACH + 200) + Op.STOP
+        )
+        return code
     if operation == "calldatacopy":
         code = (
             Op.CALLDATACOPY(

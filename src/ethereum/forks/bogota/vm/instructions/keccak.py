@@ -14,12 +14,13 @@ Implementations of the EVM keccak instructions.
 from ethereum_types.numeric import U256, Uint
 
 from ethereum.crypto.hash import keccak256
+from ethereum.crypto.keccak import STATE_BYTES, keccak_f1600
 from ethereum.utils.numeric import ceil32
 
 from ...fork_types import ExecutionGas
 from .. import Evm
 from ..gas import GasCosts, calculate_gas_extend_memory, charge_gas
-from ..memory import memory_read_bytes
+from ..memory import memory_read_bytes, memory_write
 from ..stack import pop, push
 
 
@@ -57,6 +58,34 @@ def keccak(evm: Evm) -> None:
     hashed = keccak256(data)
 
     push(evm.stack, U256.from_be_bytes(hashed))
+
+    # PROGRAM COUNTER
+    evm.pc += Uint(1)
+
+
+def keccakf1600(evm: Evm) -> None:
+    """
+    Apply the Keccak-f[1600] permutation in place to a region of memory.
+
+    The region has the fixed size of the permutation's state, and memory
+    expands to hold it. See [`keccak_f1600`] for the permutation.
+
+    [`keccak_f1600`]: ref:ethereum.crypto.keccak.keccak_f1600
+    """
+    # STACK
+    memory_start_index = pop(evm.stack)
+
+    # GAS
+    size = U256(STATE_BYTES)
+    extend_memory = calculate_gas_extend_memory(
+        evm.memory, [(memory_start_index, size)]
+    )
+    charge_gas(evm, GasCosts.OPCODE_KECCAKF1600_BASE + extend_memory.cost)
+
+    # OPERATION
+    evm.memory += b"\x00" * extend_memory.expand_by
+    state = memory_read_bytes(evm.memory, memory_start_index, size)
+    memory_write(evm.memory, memory_start_index, keccak_f1600(state))
 
     # PROGRAM COUNTER
     evm.pc += Uint(1)

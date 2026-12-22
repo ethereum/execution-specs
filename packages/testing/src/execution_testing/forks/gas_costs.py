@@ -176,3 +176,4 @@ class GasCosts:
     OPCODE_CLZ: int = 0
     OPCODE_TLOAD: int = 0
     OPCODE_TSTORE: int = 0
+    OPCODE_KECCAKF1600_BASE: int = 0

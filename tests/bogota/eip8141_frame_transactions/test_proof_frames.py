@@ -1787,8 +1787,13 @@ PURE_CONTEXT_HALTING_OPS = [
     Op.CALL,
     Op.CALLCODE,
     Op.DELEGATECALL,
+    # EIP-8563 does not admit its instruction in the pure context.
+    Op.KECCAKF1600,
 ]
-"""Instructions that read beyond the verifier's input, or call code."""
+"""
+Instructions that read beyond the verifier's input, call code, or come from
+a later EIP that does not admit them.
+"""
 
 STATIC_CONTEXT_HALTING_OPS = [
     Op.SSTORE,
