@@ -1100,12 +1100,17 @@ whose claim does not hold, or a failing `VERIFY` frame.
 
 STATIC_VIOLATIONS = [
     pytest.param("proof_state_gas", id="proof_frame_with_state_gas"),
+    pytest.param("proof_flags", id="proof_frame_with_flags"),
+    pytest.param("proof_zero_key", id="proof_frame_with_zero_key"),
+    pytest.param("proof_long_key", id="proof_frame_with_long_key"),
+    pytest.param("proof_after_verify", id="proof_frame_after_verify"),
     pytest.param("atomic_flag_on_last_frame", id="atomic_flag_on_last_frame"),
 ]
 """
-Static constraints a transaction breaks: on a trailing proof frame
-whose claim holds (after any failing claim), or on its last frame
-(after any frame that fails).
+Static constraints a transaction breaks, each on a frame running after
+any failing claim, so a client that checks the constraint only as that
+frame starts fails the claim first: a proof frame after the claims, one
+out of order after the `VERIFY` frame, or the last frame.
 """
 
 
@@ -1150,6 +1155,30 @@ def frame_failure_tx(
             late = Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
             late.state_gas_limit = HexNumber(1)
             frames.insert(len(proofs), late)
+        case "proof_flags":
+            # Approving payment: the other flags break rules of their own
+            # here, as approving execution needs the sender as target and
+            # an atomic batch cannot run into the `VERIFY` frame.
+            late = Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
+            late.flags = HexNumber(FrameFlag.APPROVE_PAYMENT)
+            frames.insert(len(proofs), late)
+        case "proof_zero_key":
+            late = Frame.proof(
+                pre.fund_eoa(amount=0), key=bytes(32), msg=DIGEST
+            )
+            frames.insert(len(proofs), late)
+        case "proof_long_key":
+            # A key one byte longer than a claim field may be.
+            late = Frame.proof(
+                pre.fund_eoa(amount=0),
+                key=b"\x01" * (Spec.MAX_CLAIM_FIELD_LENGTH + 1),
+                msg=DIGEST,
+            )
+            frames.insert(len(proofs), late)
+        case "proof_after_verify":
+            # After the `VERIFY` frame, so a failing one runs first too.
+            late = Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
+            frames.insert(len(proofs) + 1, late)
         case "atomic_flag_on_last_frame":
             frames[-1].flags = HexNumber(FrameFlag.ATOMIC_BATCH)
         case _:
