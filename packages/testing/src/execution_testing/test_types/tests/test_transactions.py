@@ -1058,27 +1058,42 @@ def test_frame_tx_warmth_prices_entry() -> None:
 def test_frame_settlement_arithmetic() -> None:
     """
     The settled amounts follow from the execution gas, state gas, calldata
-    floor and refund: the floor holds the refunded execution gas up, state
-    gas is never refunded or floored, and the header takes the larger
-    dimension.
+    floor and refund: the payer's floor holds up the refunded total, the
+    block's floor holds up the execution gas before refunds, and the header
+    takes the larger dimension.
     """
-    settlement = FrameSettlement(
+    payer_floor = FrameSettlement(
         execution_gas=100,
         state_gas=30,
-        calldata_floor=80,
+        calldata_floor=95,
         effective_refund=40,
     )
-    assert settlement.gas_before_refund == 130
-    assert settlement.floor_binds()
-    assert not settlement.floor_binds(after_refund=False)
-    assert settlement.payer_gas_used() == 80 + 30
-    assert settlement.block_gas_used() == 100 + 30
-    assert settlement.block_header_gas_used() == 100
+    assert payer_floor.gas_before_refund == 130
+    assert payer_floor.gas_after_refund == 90
+    assert payer_floor.payer_floor_binds()
+    assert not payer_floor.block_floor_binds()
+    assert payer_floor.payer_gas_used() == 95
+    assert payer_floor.block_gas_used() == 100 + 30
+    assert payer_floor.block_header_gas_used() == 100
+
+    # State gas lifts the payer's total above a floor that still sets the
+    # block's execution gas.
+    block_floor = FrameSettlement(
+        execution_gas=100,
+        state_gas=30,
+        calldata_floor=120,
+        effective_refund=0,
+    )
+    assert not block_floor.payer_floor_binds()
+    assert block_floor.block_floor_binds()
+    assert block_floor.payer_gas_used() == 130
+    assert block_floor.block_gas_used() == 120 + 30
+    assert block_floor.block_header_gas_used() == 120
 
     state_heavy = FrameSettlement(
         execution_gas=100, state_gas=300, calldata_floor=0, effective_refund=0
     )
-    assert not state_heavy.floor_binds()
+    assert not state_heavy.payer_floor_binds()
     assert state_heavy.payer_gas_used() == 400
     assert state_heavy.block_header_gas_used() == 300
 
@@ -1105,6 +1120,30 @@ def test_frame_settlement_sums_receipts() -> None:
     assert more.execution_gas - base.execution_gas == 1_000
     assert more.state_gas - base.state_gas == 500
     assert more.calldata_floor == base.calldata_floor
+
+
+def test_frame_settlement_nets_refills() -> None:
+    """
+    A frame that clears a slot an earlier frame created reports zero state
+    gas in its receipt, but lowers the state gas the transaction settles.
+    """
+    create = Op.SSTORE(0, 1)
+    clear = Op.SSTORE.with_metadata(
+        key_warm=True, original_value=0, current_value=1, new_value=0
+    )(0, 0)
+    tx = Transaction(
+        sender=EOA(key=SIGNING_KEY),
+        frames=[
+            Frame.verify(),
+            Frame.default(code=create),
+            Frame.default(code=clear),
+        ],
+    ).resolve_frames(Bogota)
+    assert tx.frames is not None
+    created, cleared = (frame.receipt(Bogota) for frame in tx.frames[2:])
+    assert created.state_gas_used == create.state_cost(Bogota) > 0
+    assert cleared.state_gas_used == 0
+    assert tx.frame_settlement(Bogota).state_gas == 0
 
 
 @pytest.mark.parametrize(

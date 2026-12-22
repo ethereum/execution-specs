@@ -6023,11 +6023,11 @@ class Opcodes(Opcode, Enum):
     ----
     Push transaction-scoped information of the executing EIP-8141 frame
     transaction (type, nonce, sender, max priority fee per gas, max fee,
-    blob count, frame count, current frame index, state gas left).
+    blob count, frame count, current frame index).
 
     Inputs
     ----
-    - param: parameter selector (0x00-0x04, 0x07, 0x09-0x0B)
+    - param: parameter selector (0x00-0x04, 0x07, 0x09-0x0A)
 
     Outputs
     ----

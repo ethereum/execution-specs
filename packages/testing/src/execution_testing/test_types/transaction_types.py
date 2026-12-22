@@ -394,7 +394,7 @@ class Frame(FrameGeneric[HexNumber]):
     state_gas_limit_delta: Annotated[Optional[int], REQUIRES_RESOLUTION] = (
         Field(None, exclude=True)
     )
-    """State budget, relative to the state gas the frame writes."""
+    """State budget, relative to the state gas the frame is charged."""
 
     # What its target's entry access costs
     warm: Annotated[bool, REQUIRES_RESOLUTION] = Field(False, exclude=True)
@@ -426,7 +426,10 @@ class Frame(FrameGeneric[HexNumber]):
     state_gas_used: Annotated[Optional[int], REQUIRES_RESOLUTION] = Field(
         None, exclude=True
     )
-    """State gas the receipt reports."""
+    """
+    State gas the frame uses, net of its refills. The receipt reports a
+    negative amount as zero, but the transaction settles with it.
+    """
 
     logs: Annotated[Optional[List[TransactionLog]], REQUIRES_RESOLUTION] = (
         Field(None, exclude=True)
@@ -688,10 +691,22 @@ class Frame(FrameGeneric[HexNumber]):
         return self.code.execution_cost(fork)
 
     def code_state_gas(self, fork: Fork) -> int:
-        """Return the state gas the frame's code writes."""
+        """Return the state gas the frame's code is charged."""
         if self.code is None:
             return 0
         return self.code.state_cost(fork)
+
+    def net_state_gas(self, fork: Fork) -> int:
+        """
+        Return the state gas the frame uses, net of its refills: negative
+        when it clears more slots that earlier frames created than it
+        creates.
+        """
+        if self.state_gas_used is not None:
+            return self.state_gas_used
+        if self.code is None or not self.outcome.keeps_state_gas:
+            return 0
+        return self.code.state_cost(fork) - self.code.state_refund(fork)
 
     def execution_refund(self, fork: Fork) -> int:
         """
@@ -760,12 +775,6 @@ class Frame(FrameGeneric[HexNumber]):
                     f"gas_used={self.gas_used}, outcome={self.outcome}"
                 )
 
-        state_gas_used = 0
-        if self.state_gas_used is not None:
-            state_gas_used = self.state_gas_used
-        elif self.outcome.keeps_state_gas:
-            state_gas_used = self.code_state_gas(fork)
-
         logs = self.logs
         if logs is None and self.outcome is not FrameOutcome.SUCCESS:
             logs = []
@@ -773,7 +782,7 @@ class Frame(FrameGeneric[HexNumber]):
         return FrameReceipt(
             status=self.outcome.status,
             gas_used=gas_used,
-            state_gas_used=state_gas_used,
+            state_gas_used=max(self.net_state_gas(fork), 0),
             logs=logs,
         )
 
@@ -898,10 +907,13 @@ class FrameSettlement:
     """Pre-refund execution gas: the intrinsic cost plus every receipt."""
 
     state_gas: int
-    """Attributed state gas, which no refund and no floor touches."""
+    """State gas the frames use, net of their refills."""
 
     calldata_floor: int
-    """The floor the execution dimension is held to."""
+    """
+    The floor that the payer's total gas and the block's execution gas are
+    each held to.
+    """
 
     effective_refund: int
     """The refund that survives the cap."""
@@ -911,19 +923,25 @@ class FrameSettlement:
         """Return the spent gas in both dimensions, before refunds."""
         return self.execution_gas + self.state_gas
 
-    def floor_binds(self, *, after_refund: bool = True) -> bool:
-        """Check whether the calldata floor sets the settled execution gas."""
-        charged = self.execution_gas
-        if after_refund:
-            charged -= self.effective_refund
-        return self.calldata_floor > charged
+    @property
+    def gas_after_refund(self) -> int:
+        """Return the spent gas in both dimensions, after refunds."""
+        return self.gas_before_refund - self.effective_refund
+
+    def payer_floor_binds(self) -> bool:
+        """Check whether the calldata floor sets the gas the payer pays."""
+        return self.calldata_floor > self.gas_after_refund
+
+    def block_floor_binds(self) -> bool:
+        """
+        Check whether the calldata floor sets the block's execution gas,
+        which leaves out state gas and refunds.
+        """
+        return self.calldata_floor > self.execution_gas
 
     def payer_gas_used(self) -> int:
         """Return the gas the payer is charged."""
-        execution = max(
-            self.execution_gas - self.effective_refund, self.calldata_floor
-        )
-        return execution + self.state_gas
+        return max(self.gas_after_refund, self.calldata_floor)
 
     def block_gas_used(self) -> int:
         """
@@ -1373,9 +1391,7 @@ class Transaction(
         execution_gas = intrinsic + sum(
             int(receipt.gas_used or 0) for receipt in receipts
         )
-        state_gas = sum(
-            int(receipt.state_gas_used or 0) for receipt in receipts
-        )
+        state_gas = sum(frame.net_state_gas(fork) for frame in self.frames)
         return FrameSettlement(
             execution_gas=execution_gas,
             state_gas=state_gas,
