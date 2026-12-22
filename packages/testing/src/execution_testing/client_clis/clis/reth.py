@@ -132,7 +132,10 @@ class RethExceptionMapper(ExceptionMapper):
         ),
         TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM: (
             r"transaction gas limit.*is greater than the cap|"
-            r"transaction gas limit \d+ exceeds cap \d+"
+            r"transaction gas limit \d+ exceeds cap \d+|"
+            # A frame gas total past 64 bits is over the cap too.
+            r"(?:total execution|total state|combined execution and state) "
+            r"gas exceeds 64 bits"
         ),
         BlockException.SYSTEM_CONTRACT_CALL_FAILED: (
             r"failed to apply .* requests contract call|"
@@ -202,8 +205,13 @@ class RethExceptionMapper(ExceptionMapper):
             r"failed to decode deposit requests from receipts|"
             r"mismatched block requests hash"
         ),
+        # The 128-bit message covers both fee fields.
         TransactionException.GASPRICE_OVERFLOW: (
-            r"EIP-8141 max fee exceeds 256 bits"
+            r"EIP-8141 max fee exceeds 256 bits|"
+            r"EIP-8141 fee fields must fit in 128 bits"
+        ),
+        TransactionException.PRIORITY_OVERFLOW: (
+            r"EIP-8141 fee fields must fit in 128 bits"
         ),
         TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
             r"invalid EIP-8141 frame format: "
