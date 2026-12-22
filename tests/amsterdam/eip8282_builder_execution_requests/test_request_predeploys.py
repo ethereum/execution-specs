@@ -71,8 +71,9 @@ CREATE2_SALT = 0x5A17
 # An EIP-8483 registration carries a leanXMSS proof that the predeploy
 # verifies, so more registrations of either kind than the per-block maximum
 # take more gas than a block has. Fixed-fee predeploys also have no dynamic
-# excess fee controller.
+# excess fee controller, and reject any value other than their fee.
 FIXED_FEE_NO_EXCESS = "fixed-fee predeploys have no dynamic excess fee"
+FIXED_FEE_IS_EXACT = "fixed-fee predeploys reject an overpayment"
 TOO_LARGE_FOR_ONE_BLOCK = (
     "more registrations than the maximum don't fit a block"
 )
@@ -808,11 +809,17 @@ def test_request_from_initcode(
     )
 
 
+@pytest.mark.filter_combinations(
+    lambda request_class, **_: issubclass(
+        request_class, DynamicFeeSystemContractRequest
+    ),
+    reason=FIXED_FEE_IS_EXACT,
+)
 @EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Over()
 def test_request_overpayment(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[DynamicFeeSystemContractRequest],
 ) -> None:
     """
     A request paying one wei more than required is queued and the surplus

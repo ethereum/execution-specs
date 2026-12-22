@@ -57,6 +57,7 @@ REQUEST_CLASSES: list[PQRequestClass] = [
 @pytest.mark.pre_alloc_mutable
 @EIPChecklist.SystemContract.Test.ForkTransition.CallBeforeFork()
 @EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Under()
+@EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Over()
 @EIPChecklist.SystemContract.Test.InputLengths.Zero()
 def test_registrations_during_fork(
     blockchain_test: BlockchainTestFiller,
@@ -163,17 +164,18 @@ def test_registrations_during_fork(
             for request_class in REQUEST_CLASSES
         ]
 
-    # Registrations paying one wei less than the fixed fee revert before fork.
-    underpaid_sender = pre.fund_eoa()
-    underpaid_transactions = [
+    # Registrations one wei off the fixed fee revert before the fork.
+    wrong_fee_sender = pre.fund_eoa()
+    wrong_fee_transactions = [
         Transaction(
-            sender=underpaid_sender,
+            sender=wrong_fee_sender,
             to=request_class.system_contract_address,
-            value=request_class.fixed_fee - 1,
+            value=request_class.fixed_fee + difference,
             data=request_class.from_index(4).calldata,
             expected_receipt=TransactionReceipt(status=0, logs=[]),
         )
         for request_class in REQUEST_CLASSES
+        for difference in (-1, 1)
     ]
 
     # Fork block has one fee-getter tx and one registration tx per class.
@@ -224,7 +226,7 @@ def test_registrations_during_fork(
         Block(
             timestamp=fork.at_timestamp - 2,
             txs=getter_transactions("pre_fork")
-            + underpaid_transactions
+            + wrong_fee_transactions
             + registration_transactions(0),
             header_verify=Header(requests_hash=Requests()),
         ),

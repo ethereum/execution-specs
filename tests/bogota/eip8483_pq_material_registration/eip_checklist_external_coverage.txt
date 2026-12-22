@@ -7,7 +7,6 @@ system_contract/test/call_contexts/callcode = Same test as `call_contexts/delega
 system_contract/test/call_contexts/initcode/CREATE = `tests/amsterdam/eip8282_builder_execution_requests/test_request_predeploys.py::test_request_from_initcode` with `CREATE` and `CREATE2`, for both EIP-8483 predeploys from Bogota
 system_contract/test/call_contexts/initcode/tx = Same test as `call_contexts/initcode/CREATE`, with a contract-creating transaction
 system_contract/test/call_contexts/set_code = `tests/amsterdam/eip8282_builder_execution_requests/test_request_predeploys.py::test_request_from_set_code_delegated_account`, and `tests/prague/eip7702_set_code_tx/test_set_code_txs.py::test_set_code_to_system_contract`, both for the EIP-8483 predeploys from Bogota
-system_contract/test/value_transfer/fee/over = `tests/amsterdam/eip8282_builder_execution_requests/test_request_predeploys.py::test_request_overpayment`, for both EIP-8483 predeploys from Bogota
 system_contract/test/gas_usage/dynamic/exact = `tests/amsterdam/eip8282_builder_execution_requests/test_request_predeploys.py::test_request_gas_boundary`, for both EIP-8483 predeploys from Bogota; its boundary requests repeat the measured one, since two proofs can take different gas to verify
 system_contract/test/gas_usage/dynamic/oog = Same test as `gas_usage/dynamic/exact`
 system_contract/test/contract_substitution/logs = `tests/amsterdam/eip8282_builder_execution_requests/test_modified_builder_contract.py::test_system_contract_logs`, for both EIP-8483 predeploys from Bogota

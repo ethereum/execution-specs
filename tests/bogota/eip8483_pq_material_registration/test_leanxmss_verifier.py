@@ -30,50 +30,57 @@ def test_leanxmss_verifier_direct_call(
 ) -> None:
     """
     Call the pre-allocated standalone leanXMSS verifier directly from a state
-    test: valid padded (2,596 B) and unpadded (2,588 B) calls return 32-byte
-    1; cryptographic failures (mutated signature, little-endian leaf index,
-    swapped P/root public key halves, wrong chain ID) return 32-byte 0;
-    malformed ABI framing (truncated calldata, wrong selector, non-zero
-    callvalue) reverts with empty return data.
+    test: the canonical ABI encoding of a valid proof returns 32-byte 1;
+    cryptographic failures (mutated signature, little-endian leaf index,
+    swapped P/root public key halves, wrong chain ID) return 32-byte 0; any
+    other encoding of the same arguments, a wrong selector or a non-zero
+    callvalue reverts with empty return data.
     """
     request = ValidatorPQRegistrationRequest.from_index(1)
-    valid_padded = verifier_calldata(request)
-    # Exact unpadded ABI encoding (0x144 + 2,264 = 2,588 bytes) is accepted.
-    valid_unpadded = valid_padded[:-8]
-    assert len(valid_unpadded) == 2588
+    valid = verifier_calldata(request)
+
+    def flip(index: int) -> bytes:
+        return valid[:index] + bytes([valid[index] ^ 1]) + valid[index + 1 :]
 
     # Flip the last byte of the 2,264-byte signature (before the 8 zero
     # ABI padding bytes at the end of the 2,596-byte payload).
-    sig_end = len(valid_padded) - 9
-    mutated_tail = (
-        valid_padded[:sig_end]
-        + bytes([valid_padded[sig_end] ^ 1])
-        + valid_padded[sig_end + 1 :]
-    )
+    mutated_tail = flip(len(valid) - 9)
     # Reverse the 4-byte big-endian leaf index at ABI signature offset 0x144
     # (leaf 0xa5c37e19 has four distinct bytes, pinning big-endian order).
     sig_offset = 0x144
     le_leaf = (
-        valid_padded[:sig_offset]
-        + valid_padded[sig_offset : sig_offset + 4][::-1]
-        + valid_padded[sig_offset + 4 :]
+        valid[:sig_offset]
+        + valid[sig_offset : sig_offset + 4][::-1]
+        + valid[sig_offset + 4 :]
     )
-    assert le_leaf != valid_padded
+    assert le_leaf != valid
     # Swap the two 20-byte halves of pk (P || root -> root || P) at ABI
     # offset 0x84, pinning public key byte order.
     pk_offset = 0x84
     swapped_pk = (
-        valid_padded[:pk_offset]
-        + valid_padded[pk_offset + 20 : pk_offset + 40]
-        + valid_padded[pk_offset : pk_offset + 20]
-        + valid_padded[pk_offset + 40 :]
+        valid[:pk_offset]
+        + valid[pk_offset + 20 : pk_offset + 40]
+        + valid[pk_offset : pk_offset + 20]
+        + valid[pk_offset + 40 :]
     )
-    assert swapped_pk != valid_padded
+    assert swapped_pk != valid
     # Same proof verified against a different chain ID must return false.
     wrong_chain = verifier_calldata(request, chain_id=31337)
-    # Malformed framing cases revert with empty return data.
-    truncated = valid_unpadded[:-1]
-    wrong_selector = bytes([valid_padded[0] ^ 1]) + valid_padded[1:]
+    # Everything but the canonical encoding reverts with empty return data.
+    non_canonical = (
+        # The selector.
+        flip(0),
+        # The last byte of each offset and of each length.
+        *(flip(4 + 32 * word + 31) for word in range(3)),
+        *(flip(length + 31) for length in (0x64, 0xC4, 0x124)),
+        # The first and last padding byte of each argument.
+        *(flip(index) for index in (0xAC, 0xC3, 0x10C, 0x123, 0xA1C, 0xA23)),
+        # The signature's padding left out in whole or in part, and one byte
+        # after it.
+        valid[:-8],
+        valid[:-1],
+        valid + bytes(1),
+    )
 
     storage = Storage()
     # Keep the 32-byte return buffer at memory 0 and copy each ABI payload to
@@ -82,15 +89,13 @@ def test_leanxmss_verifier_direct_call(
     payload_offset = 32
     cases: tuple[tuple[bytes, int, int, int, int, int], ...] = (
         # (payload, call_value, prefill, expected_success, rds, expected_word)
-        (valid_padded, 0, 0, 1, 32, 1),
-        (valid_unpadded, 0, 0, 1, 32, 1),
+        (valid, 0, 0, 1, 32, 1),
         (mutated_tail, 0, 0xFF, 1, 32, 0),
         (le_leaf, 0, 0xFF, 1, 32, 0),
         (swapped_pk, 0, 0xFF, 1, 32, 0),
         (wrong_chain, 0, 0xFF, 1, 32, 0),
-        (truncated, 0, 0xFF, 0, 0, 0xFF),
-        (wrong_selector, 0, 0xFF, 0, 0, 0xFF),
-        (valid_padded, 1, 0xFF, 0, 0, 0xFF),
+        *((payload, 0, 0xFF, 0, 0, 0xFF) for payload in non_canonical),
+        (valid, 1, 0xFF, 0, 0, 0xFF),
     )
     code = Bytecode()
     calldata_offset = 0

@@ -28,8 +28,15 @@ PQRequestClass = (
 )
 """Either request class, both of which build requests from a proof."""
 
-POP_DOMAIN = bytes(keccak256(b"leanXMSS registration proof of possession v1"))
-"""Domain separator hashed into the proof-of-possession message."""
+POP_DOMAINS: dict[PQRequestClass, bytes] = {
+    ValidatorPQRegistrationRequest: bytes(
+        keccak256(b"leanXMSS validator registration proof of possession v1")
+    ),
+    BuilderPQRegistrationRequest: bytes(
+        keccak256(b"leanXMSS builder registration proof of possession v1")
+    ),
+}
+"""Domain separator each role hashes into its proof-of-possession message."""
 
 VERIFY_SELECTOR = bytes(keccak256(b"verify(bytes,bytes,bytes)"))[:4]
 """Solidity ABI selector for the standalone leanXMSS verifier."""
@@ -87,7 +94,7 @@ def verifier_calldata(request: PQRequest, *, chain_id: int = 1) -> bytes:
     assert len(sig) == 2264
     m0 = bytes(
         keccak256(
-            POP_DOMAIN
+            POP_DOMAINS[type(request)]
             + chain_id.to_bytes(32, "big")
             + bls_pubkey
             + xmss_pubkey
@@ -119,16 +126,16 @@ def record_storage(
     """
     Return the slots the predeploy writes for `record` at `queue_index`.
 
-    For validators, slot 0 packs `sweep_threshold (2 B) ++ 0x00 * 10 ++
-    source_address (20 B)` and slots 1..4 pack `validator_pubkey ++ pq_data`
-    (128 B across 4 full slots). For builders, slot 0 holds `source_address`
-    right-aligned and slots 1..3 pack `builder_pubkey ++ pq_data` (88 B,
-    right-padded with 8 zero bytes in slot 3). The proof of possession is
-    never stored.
+    For validators, slot 0 packs `sweep_threshold (2 B, big-endian) ++
+    0x00 * 10 ++ source_address (20 B)` and slots 1..4 pack
+    `validator_pubkey ++ pq_data` (128 B across 4 full slots). For builders,
+    slot 0 holds `source_address` right-aligned and slots 1..3 pack
+    `builder_pubkey ++ pq_data` (88 B, right-padded with 8 zero bytes in slot
+    3). The proof of possession is never stored.
     """
     if isinstance(record, ValidatorPQRegistrationRequest):
         slot0 = int.from_bytes(
-            bytes(record.sweep_threshold)
+            record.sweep_threshold.to_bytes(2, "big")
             + bytes(10)
             + bytes(record.source_address),
             "big",
@@ -184,6 +191,16 @@ def queue_storage(
     return {slot: value for slot, value in storage.items() if value != 0}
 
 
+def log_data(record: FeeSystemContractRequest) -> bytes:
+    """
+    Return the data of the log the predeploy emits for `record`: the record
+    as dequeued, but with a validator's `sweep_threshold` big-endian.
+    """
+    if isinstance(record, ValidatorPQRegistrationRequest):
+        return bytes(record)[:-2] + record.sweep_threshold.to_bytes(2, "big")
+    return bytes(record)
+
+
 def registration_logs(
     predeploy: Address, *records: FeeSystemContractRequest
 ) -> list[TransactionLog]:
@@ -199,7 +216,7 @@ def registration_logs(
                 transfer_log(record.source_address, predeploy, record.value)
             )
         logs.append(
-            TransactionLog(address=predeploy, topics=[], data=bytes(record))
+            TransactionLog(address=predeploy, topics=[], data=log_data(record))
         )
     return logs
 
