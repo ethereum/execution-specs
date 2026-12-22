@@ -205,22 +205,47 @@ def test_bal_unused_slot_one_preserved(
 
 
 @pytest.mark.pre_alloc_mutable
-def test_bal_full_dequeue_at_minimum_gas_limit(
+@pytest.mark.parametrize(
+    "full_gas_block",
+    [
+        pytest.param(False, id="at_minimum_gas_limit"),
+        pytest.param(True, id="after_full_gas_block"),
+    ],
+)
+def test_bal_full_dequeue(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
+    full_gas_block: bool,
 ) -> None:
     """
     The slots a system call reads to dequeue count as items of the block
-    access list, though they pay no block gas. A block that only dequeues
-    a full block's worth from both predeploys is valid at the minimum gas
-    limit: the items the cap allows on top of those the gas limit pays for
-    hold every item of the dequeues.
+    access list, though they pay no block gas. A block that dequeues a full
+    block's worth from both predeploys is valid both when empty at the minimum
+    gas limit and after transactions burn the entire block gas limit.
     """
     request_classes: list[type[QueuedSystemContractRequest]] = [
         ValidatorPQRegistrationRequest,
         BuilderPQRegistrationRequest,
     ]
+    txs: list[Transaction] = []
+    extra_accounts = 0
+    if full_gas_block:
+        # Pick a block gas limit well above intrinsic tx cost whose gas-paid
+        # BAL allowance is far below the 9,216 slots read by both dequeues.
+        gas_limit = 500_000
+        tx_gas_cap = fork.transaction_gas_limit_cap()
+        assert tx_gas_cap is None or gas_limit <= tx_gas_cap
+        burner = pre.deploy_contract(code=Macros.OOG)
+        txs.append(
+            Transaction(sender=pre.fund_eoa(), to=burner, gas_limit=gas_limit)
+        )
+        # Sender, burner, and coinbase.
+        extra_accounts = 3
+    else:
+        gas_limit = fork.minimum_block_gas_limit()
+
+    system_call_index = len(txs) + 1
     records: list[QueuedSystemContractRequest] = []
     read_slots = 0
     account_expectations = {}
@@ -239,13 +264,13 @@ def test_bal_full_dequeue_at_minimum_gas_limit(
                 # The dequeue empties the queue, which resets its tail.
                 storage_changes=[
                     BalStorageSlot.from_changes(
-                        request_class.queue_tail_slot, (1, 0)
+                        request_class.queue_tail_slot,
+                        (system_call_index, 0),
                     )
                 ],
             )
         )
-    items = fork.empty_block_bal_item_count() + read_slots
-    gas_limit = fork.minimum_block_gas_limit()
+    items = fork.empty_block_bal_item_count() + extra_accounts + read_slots
     # The premise: the gas limit alone pays for only a few of the items.
     assert items > gas_limit // fork.gas_costs().BLOCK_ACCESS_LIST_ITEM
     assert items <= fork.block_access_list_item_limit(gas_limit)
@@ -254,79 +279,9 @@ def test_bal_full_dequeue_at_minimum_gas_limit(
         pre=pre,
         blocks=[
             Block(
-                header_verify=Header(requests_hash=Requests(*records)),
-                expected_block_access_list=BlockAccessListExpectation(
-                    account_expectations=account_expectations
-                ),
-            )
-        ],
-        post={},
-        genesis_environment=Environment(gas_limit=gas_limit),
-    )
-
-
-@pytest.mark.pre_alloc_mutable
-def test_bal_full_dequeue_after_full_gas_block(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    fork: Fork,
-) -> None:
-    """
-    A block whose transactions consume the entire block gas limit must still
-    drain full `max_per_block` backlogs from both EIP-8483 predeploys: early
-    BAL feasibility checks must not reject unpaid post-execution system-call
-    storage reads.
-    """
-    request_classes: list[type[QueuedSystemContractRequest]] = [
-        ValidatorPQRegistrationRequest,
-        BuilderPQRegistrationRequest,
-    ]
-    # Pick a block gas limit well above intrinsic tx cost whose gas-paid BAL
-    # allowance is far below the 9,216 slots read by both full PQ dequeues.
-    gas_limit = 500_000
-    tx_gas_cap = fork.transaction_gas_limit_cap()
-    assert tx_gas_cap is None or gas_limit <= tx_gas_cap
-
-    burner = pre.deploy_contract(code=Macros.OOG)
-    sender = pre.fund_eoa()
-    burn_tx = Transaction(sender=sender, to=burner, gas_limit=gas_limit)
-    system_call_index = 2
-
-    records: list[QueuedSystemContractRequest] = []
-    read_slots = 0
-    account_expectations = {}
-    for request_class in request_classes:
-        queued = seeded_records(request_class, request_class.max_per_block)
-        pre.update_account(
-            request_class.system_contract_address,
-            storage=queue_storage(queued),
-        )
-        records += queued
-        slots = request_class.record_slots(0, len(queued))
-        read_slots += len(slots)
-        account_expectations[request_class.system_contract_address] = (
-            BalAccountExpectation(
-                storage_reads=slots,
-                storage_changes=[
-                    BalStorageSlot.from_changes(
-                        request_class.queue_tail_slot,
-                        (system_call_index, 0),
-                    )
-                ],
-            )
-        )
-    # 3 extra BAL accounts from the burn tx: sender, burner, coinbase.
-    items = fork.empty_block_bal_item_count() + 3 + read_slots
-    assert items > gas_limit // fork.gas_costs().BLOCK_ACCESS_LIST_ITEM
-    assert items <= fork.block_access_list_item_limit(gas_limit)
-
-    blockchain_test(
-        pre=pre,
-        blocks=[
-            Block(
-                txs=[burn_tx],
+                txs=txs,
                 header_verify=Header(
-                    gas_used=gas_limit,
+                    gas_used=gas_limit if full_gas_block else 0,
                     requests_hash=Requests(*records),
                 ),
                 expected_block_access_list=BlockAccessListExpectation(

@@ -155,6 +155,35 @@ def wrong_chain_request(request_class: PQRequestClass) -> PQRequest:
     raise TypeError(f"unsupported request class {request_class}")
 
 
+def encode_verifier_calldata(
+    xmss_pubkey: bytes, message: bytes, signature: bytes
+) -> bytes:
+    """
+    Return the canonical 2,596-byte ABI payload for
+    `verify(bytes,bytes,bytes)` on the standalone leanXMSS verifier.
+    """
+    assert len(xmss_pubkey) == 40
+    assert len(message) == 40
+    assert len(signature) == 2264
+    payload = (
+        VERIFY_SELECTOR
+        + (0x60).to_bytes(32, "big")
+        + (0xC0).to_bytes(32, "big")
+        + (0x120).to_bytes(32, "big")
+        + len(xmss_pubkey).to_bytes(32, "big")
+        + xmss_pubkey
+        + bytes(24)
+        + len(message).to_bytes(32, "big")
+        + message
+        + bytes(24)
+        + len(signature).to_bytes(32, "big")
+        + signature
+        + bytes(8)
+    )
+    assert len(payload) == VERIFIER_CALLDATA_SIZE
+    return payload
+
+
 def verifier_calldata(
     request: PQRequest, *, chain_id: int = 1, domain: bytes | None = None
 ) -> bytes:
@@ -168,8 +197,6 @@ def verifier_calldata(
     raw = request.calldata
     bls_pubkey = raw[:48]
     xmss_pubkey = raw[48:88]
-    sig = bytes(request.signature)
-    assert len(sig) == 2264
     active_domain = pop_domain(type(request)) if domain is None else domain
     m0 = bytes(
         keccak256(
@@ -179,24 +206,9 @@ def verifier_calldata(
             + xmss_pubkey
         )
     )
-    message = m0 + bytes(8)
-    payload = (
-        VERIFY_SELECTOR
-        + (0x60).to_bytes(32, "big")
-        + (0xC0).to_bytes(32, "big")
-        + (0x120).to_bytes(32, "big")
-        + len(xmss_pubkey).to_bytes(32, "big")
-        + xmss_pubkey
-        + bytes(24)
-        + len(message).to_bytes(32, "big")
-        + message
-        + bytes(24)
-        + len(sig).to_bytes(32, "big")
-        + sig
-        + bytes(8)
+    return encode_verifier_calldata(
+        xmss_pubkey, m0 + bytes(8), bytes(request.signature)
     )
-    assert len(payload) == VERIFIER_CALLDATA_SIZE
-    return payload
 
 
 def log_data(record: QueuedSystemContractRequest) -> bytes:

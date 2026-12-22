@@ -3,6 +3,9 @@ Direct verifier tests for
 [EIP-8483: Post-Quantum Material Registration](https://eips.ethereum.org/EIPS/eip-8483).
 """
 
+import json
+from pathlib import Path
+
 import pytest
 from execution_testing import (
     Account,
@@ -16,7 +19,12 @@ from execution_testing import (
     ValidatorPQRegistrationRequest,
 )
 
-from .helpers import BUILDER_POP_DOMAIN, verifier_calldata
+from .helpers import (
+    BUILDER_POP_DOMAIN,
+    encode_verifier_calldata,
+    verifier_calldata,
+    wrong_chain_request,
+)
 from .spec import Spec, ref_spec_8483
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
@@ -32,20 +40,46 @@ def test_leanxmss_verifier_direct_call(
     """
     Call the pre-allocated standalone leanXMSS verifier directly from a state
     test: valid canonical 2,596-byte calls (for both validator and builder
-    proofs) return 32-byte 1; cryptographic failures (mutated signature,
-    little-endian leaf index, swapped P/root public key halves, wrong chain
-    ID, wrong PoP domain) return 32-byte 0; any non-canonical ABI framing
-    (unpadded 2,588 B, trailing zero byte 2,597 B, truncated calldata,
-    non-zero ABI padding in pk/message/sig, non-canonical dynamic offset,
-    wrong argument length, wrong selector, or non-zero callvalue) reverts with
-    empty return data.
+    proofs on chain 1 and chain 2) return 32-byte 1; cryptographic failures
+    (mutated signature, little-endian leaf index, swapped P/root public key
+    halves, wrong chain ID, wrong PoP domain, and target digit-sum below or
+    above 160 with a matching Merkle root) return 32-byte 0; any non-canonical
+    ABI framing (unpadded 2,588 B, trailing zero byte 2,597 B, truncated
+    calldata, non-zero ABI padding at both ends of pk/message/sig,
+    non-canonical dynamic offsets or wrong/zero lengths at both ends of each
+    word, wrong selector, or non-zero callvalue) reverts with empty return
+    data.
     """
     val_request = ValidatorPQRegistrationRequest.from_index(1)
     bld_request = BuilderPQRegistrationRequest.from_index(1)
     valid_padded = verifier_calldata(val_request)
     valid_builder = verifier_calldata(bld_request)
+    valid_val_chain2 = verifier_calldata(
+        wrong_chain_request(ValidatorPQRegistrationRequest), chain_id=2
+    )
+    valid_bld_chain2 = verifier_calldata(
+        wrong_chain_request(BuilderPQRegistrationRequest), chain_id=2
+    )
     assert len(valid_padded) == 2596
     assert len(valid_builder) == 2596
+
+    sum_vectors = json.loads(
+        (
+            Path(__file__).parent / "leanxmss_verifier_sum_vectors.json"
+        ).read_text()
+    )
+    sum_pk = bytes.fromhex(sum_vectors["pk"].removeprefix("0x"))
+    sum_msg = bytes.fromhex(sum_vectors["message"].removeprefix("0x"))
+    sum_below = encode_verifier_calldata(
+        sum_pk,
+        sum_msg,
+        bytes.fromhex(sum_vectors["sumBelowSignature"].removeprefix("0x")),
+    )
+    sum_above = encode_verifier_calldata(
+        sum_pk,
+        sum_msg,
+        bytes.fromhex(sum_vectors["sumAboveSignature"].removeprefix("0x")),
+    )
 
     def flip_byte(data: bytes, offset: int) -> bytes:
         return data[:offset] + bytes([data[offset] ^ 1]) + data[offset + 1 :]
@@ -109,11 +143,15 @@ def test_leanxmss_verifier_direct_call(
         # (payload, call_value, prefill, expected_success, rds, expected_word)
         (valid_padded, 0, 0, 1, 32, 1),
         (valid_builder, 0, 0, 1, 32, 1),
+        (valid_val_chain2, 0, 0, 1, 32, 1),
+        (valid_bld_chain2, 0, 0, 1, 32, 1),
         (mutated_tail, 0, 0xFF, 1, 32, 0),
         (le_leaf, 0, 0xFF, 1, 32, 0),
         (swapped_pk, 0, 0xFF, 1, 32, 0),
         (wrong_chain, 0, 0xFF, 1, 32, 0),
         (wrong_domain, 0, 0xFF, 1, 32, 0),
+        (sum_below, 0, 0xFF, 1, 32, 0),
+        (sum_above, 0, 0xFF, 1, 32, 0),
         (unpadded_2588, 0, 0xFF, 0, 0, 0xFF),
         (trailing_2597, 0, 0xFF, 0, 0, 0xFF),
         (truncated_2595, 0, 0xFF, 0, 0, 0xFF),
@@ -132,6 +170,11 @@ def test_leanxmss_verifier_direct_call(
         (zero_sig_length, 0, 0xFF, 0, 0, 0xFF),
         (wrong_selector, 0, 0xFF, 0, 0, 0xFF),
         (valid_padded, 1, 0xFF, 0, 0, 0xFF),
+        # First byte of each ABI word, far end of each padding run.
+        *(
+            (flip_byte(valid_padded, i), 0, 0xFF, 0, 0, 0xFF)
+            for i in (4, 0x24, 0x44, 0x64, 0xC4, 0x124, 0xC3, 0x123, 2588)
+        ),
     )
     code = Bytecode()
     calldata_offset = 0

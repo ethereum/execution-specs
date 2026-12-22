@@ -28,7 +28,6 @@ from execution_testing import (
     Storage,
     SystemContractInteractionBase,
     SystemContractInteractionContract,
-    SystemContractInteractionMeasuredOutOfGasContract,
     SystemContractInteractionTransaction,
     Transaction,
     TransactionException,
@@ -51,7 +50,6 @@ from .helpers import (
     registration_logs,
     relay,
     seeded_records,
-    verifier_calldata,
     with_both_registrations,
     wrong_chain_request,
 )
@@ -198,6 +196,10 @@ def test_registrations(
             marks=EIPChecklist.SystemContract.Test.Inputs.Invalid.Checks(),
         ),
         pytest.param(
+            "wrong_chain_id",
+            marks=EIPChecklist.SystemContract.Test.Inputs.Invalid.Checks(),
+        ),
+        pytest.param(
             "request_of_other_contract",
             marks=EIPChecklist.SystemContract.Test.Inputs.Invalid.Checks(),
         ),
@@ -277,6 +279,9 @@ def test_invalid_request_rejected(
         # Valid proof signed under the other contract's PoP domain, reframed
         # to this contract's exact registration calldata length.
         rejected = cross_role_calldata(request_class, index=0)
+    elif case == "wrong_chain_id":
+        # Valid proof signed for chain ID 2 under this contract's PoP domain.
+        rejected = wrong_chain_request(request_class).calldata
     elif case == "request_of_other_contract":
         (other_class,) = (
             cls for cls in PQ_REQUEST_CLASSES if cls is not request_class
@@ -675,6 +680,8 @@ def test_validator_consolidations(
         "129_bytes",
         "130_bytes_zero_sweep",
         "130_bytes_nonzero_sweep",
+        pytest.param("256_bytes_long", marks=TOO_LONG),
+        pytest.param("65536_bytes_long", marks=TOO_LONG),
         pytest.param("2392_without_sweep", marks=TOO_SHORT),
         "registration_with_zero_prefix",
     ],
@@ -726,6 +733,12 @@ def test_validator_consolidation_rejected(
         rejected = cons_data + bytes(2)
     elif case == "130_bytes_nonzero_sweep":
         rejected = cons_data + b"\x12\x34"
+    elif case == "256_bytes_long":
+        # Equal to 128 in its low byte.
+        rejected = cons_data + bytes(256)
+    elif case == "65536_bytes_long":
+        # Equal to 128 in its low two bytes.
+        rejected = cons_data + bytes(65536)
     elif case == "2392_without_sweep":
         # Omit `sweep_threshold` (calldata[128:130]) while keeping the rest of
         # the registration intact: the 2,394-byte length check must reject it
@@ -1303,110 +1316,6 @@ def test_registration_inhibited(
 
 
 @with_both_registrations
-def test_cross_chain_proof_rejected(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    request_class: PQRequestClass,
-) -> None:
-    """
-    A proof that validates for chain ID 2 under the role's current PoP domain
-    is rejected by the predeploy on chain ID 1 (pinning on-chain `CHAINID`
-    binding), while a subsequent chain-1 registration from the same relay
-    succeeds.
-    """
-    predeploy = request_class.system_contract_address
-    chain2_req = wrong_chain_request(request_class)
-    chain2_verifier_cd = verifier_calldata(chain2_req, chain_id=2)
-    accepted = request_class.from_index(0)
-
-    storage = Storage()
-    payload_offset = 32
-    code = (
-        # Positive control: the proof validates for chain ID 2 under this role.
-        Op.CALLDATACOPY(payload_offset, 0, len(chain2_verifier_cd))
-        + Op.MSTORE(0, 0)
-        + Op.SSTORE(
-            storage.store_next(1),
-            Op.STATICCALL(
-                Op.GAS,
-                Spec.LEANXMSS_VERIFIER,
-                payload_offset,
-                len(chain2_verifier_cd),
-                0,
-                32,
-            ),
-        )
-        + Op.SSTORE(storage.store_next(32), Op.RETURNDATASIZE)
-        + Op.SSTORE(storage.store_next(1), Op.MLOAD(0))
-        # On chain 1, the predeploy binds CHAINID=1 and must reject it.
-        + Op.CALLDATACOPY(
-            payload_offset, len(chain2_verifier_cd), len(chain2_req.calldata)
-        )
-        + Op.SSTORE(
-            storage.store_next(0),
-            Op.CALL(
-                Op.GAS,
-                predeploy,
-                0,
-                payload_offset,
-                len(chain2_req.calldata),
-                0,
-                0,
-            ),
-        )
-        + Op.SSTORE(storage.store_next(0), Op.RETURNDATASIZE)
-        # A chain-1 registration from the same relay still queues at index 0.
-        + Op.CALLDATACOPY(
-            payload_offset,
-            len(chain2_verifier_cd) + len(chain2_req.calldata),
-            len(accepted.calldata),
-        )
-        + Op.SSTORE(
-            storage.store_next(1),
-            Op.CALL(
-                Op.GAS,
-                predeploy,
-                0,
-                payload_offset,
-                len(accepted.calldata),
-                0,
-                0,
-            ),
-        )
-        + Op.SSTORE(storage.store_next(0), Op.RETURNDATASIZE)
-    )
-    caller = pre.deploy_contract(code, storage=storage.canary())
-    record = accepted.with_source_address(caller)
-
-    blockchain_test(
-        pre=pre,
-        blocks=[
-            Block(
-                txs=[
-                    Transaction(
-                        sender=pre.fund_eoa(),
-                        to=caller,
-                        data=(
-                            chain2_verifier_cd
-                            + chain2_req.calldata
-                            + accepted.calldata
-                        ),
-                        expected_receipt=TransactionReceipt(
-                            logs=registration_logs(predeploy, record)
-                        ),
-                    )
-                ],
-                header_verify=Header(requests_hash=Requests(record)),
-            )
-        ],
-        post={
-            caller: Account(storage=storage, balance=0),
-            predeploy: Account(balance=0, storage=record_storage(record, 0)),
-        },
-    )
-
-
-@with_both_registrations
 @pytest.mark.parametrize(
     "call_op,value",
     [
@@ -1521,43 +1430,91 @@ def test_gas_boundary_consolidation_and_second_leaf(
     """
     Measure exact runtime gas and test exact vs one-gas-short OOG on both the
     PoP-less validator consolidation path and a second leanXMSS leaf index for
-    each role.
+    each role. Issuing the starved call last and asserting `record_storage`
+    for only the three accepted records proves the OOG call rolls back its
+    record writes.
     """
     warm_sstore = Op.SSTORE(
         key_warm=True, original_value=0, current_value=1, new_value=2
     ).gas_cost(fork)
     sentry_margin = fork.call_value_stipend() - warm_sstore + 1
 
-    requests: list[QueuedSystemContractRequest] = [
-        request_factory() for _ in range(4)
-    ]
-    requests[2].valid = False
-    interaction = SystemContractInteractionMeasuredOutOfGasContract(
-        requests=requests,
-        exact_gas_indices=[3],
-        exact_gas_margin=sentry_margin,
-        record_call_results=True,
-    ).update_pre(pre)
-    relay_addr = interaction.request_source_address
-    assert relay_addr is not None
-    predeploy = requests[0].system_contract_address
-    accepted = [
-        req.with_source_address(relay_addr) for req in requests if req.valid
-    ]
+    request = request_factory()
+    predeploy = request.system_contract_address
+    cd = request.calldata
+    measure_total_slot = max(0x400, (len(cd) + 31) // 32 * 32)
+    measure_overhead_slot = measure_total_slot + 32
+
+    def probe_call(gas_arg: Bytecode, dest_slot: int) -> Bytecode:
+        return (
+            Op.GAS
+            + Op.CALL(gas_arg, predeploy, 0, 0, len(cd), 0, 0)
+            + Op.POP
+            + Op.GAS
+            + Op.SWAP1
+            + Op.SUB
+            + Op.PUSH2(dest_slot)
+            + Op.MSTORE
+        )
+
+    required_gas = Op.ADD(
+        Op.SUB(Op.MLOAD(measure_total_slot), Op.MLOAD(measure_overhead_slot)),
+        sentry_margin,
+    )
+    storage = Storage()
+    code = (
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        # Pre-expand memory past both scratch slots so the two probes share
+        # identical memory cost.
+        + Op.MSTORE(measure_overhead_slot, 0)
+        # 1. Warmup call: initializes queue tail (0 -> 1) and warms predeploy.
+        + Op.POP(Op.CALL(Op.GAS, predeploy, 0, 0, len(cd), 0, 0))
+        # 2. Measure warm call total cost (queue tail 1 -> 2) and CALL
+        #    overhead with byte-identical PUSH4 opcodes.
+        + probe_call(Op.PUSH4[0xFFFFFFFF], measure_total_slot)
+        + probe_call(Op.PUSH4[0], measure_overhead_slot)
+        # 3. Exact-gas call succeeds (queue tail 2 -> 3).
+        + Op.SSTORE(
+            storage.store_next(1),
+            Op.CALL(required_gas, predeploy, 0, 0, len(cd), 0, 0),
+        )
+        # 4. Starved call runs last (1 gas short) so its rollback is verified
+        #    by the absence of queue index 3 in predeploy post-state.
+        + Op.SSTORE(
+            storage.store_next(0),
+            Op.CALL(Op.SUB(required_gas, 1), predeploy, 0, 0, len(cd), 0, 0),
+        )
+    )
+    relay_addr = pre.deploy_contract(code, storage=storage.canary())
+    accepted = [request.with_source_address(relay_addr) for _ in range(3)]
+    expected_storage = {
+        slot: value
+        for index, rec in enumerate(accepted)
+        for slot, value in record_storage(rec, index).items()
+        if value != 0
+    }
 
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
-                txs=interaction.transactions(),
+                txs=[
+                    Transaction(
+                        sender=pre.fund_eoa(),
+                        to=relay_addr,
+                        data=cd,
+                        gas_limit=5_000_000,
+                        expected_receipt=TransactionReceipt(
+                            logs=registration_logs(predeploy, *accepted)
+                        ),
+                    )
+                ],
                 header_verify=Header(requests_hash=Requests(*accepted)),
             )
         ],
         post={
-            relay_addr: Account(
-                balance=0, storage=interaction.expected_call_results
-            ),
-            predeploy: Account(balance=0),
+            relay_addr: Account(balance=0, storage=storage),
+            predeploy: Account(balance=0, storage=expected_storage),
         },
     )
 
