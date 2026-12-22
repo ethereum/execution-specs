@@ -2,10 +2,11 @@
 Transaction hash tests for
 [EIP-8141: Frame Transaction](https://eips.ethereum.org/EIPS/eip-8141).
 
-A frame transaction is identified by its canonical signature hash,
-which elides every proof to its claim and its length. Transactions that
-differ only in proofs of the same length share it. Only the hash of the
-encoding, the payload hash, tells them apart.
+A frame transaction is identified by its canonical signature hash, which
+commits to every claim and to the length of its proof. Transactions that
+differ only in proofs of the same length share it. Only the tree hash of
+the whole transaction, which the transactions trie holds and the payload
+hash is taken from, tells them apart.
 """
 
 from typing import Dict, List
@@ -19,10 +20,8 @@ from execution_testing import (
     Frame,
     Hash,
     Transaction,
-    TransactionException,
     TransactionTestFiller,
 )
-from execution_testing.base_types import HexNumber
 
 from .helpers import load_transaction_hash_vectors
 from .spec import Spec, ref_spec_8141
@@ -56,18 +55,6 @@ def vector_proof(*, key: bytes | int, msg: bytes | int, proof: bytes) -> Frame:
         target=VECTOR_VERIFIER,
         gas_limit=8_000,
     )
-
-
-def with_elided_flag(frame: Frame, *, elide_proof: bool) -> Frame:
-    """
-    Return `frame` with `ELIDED_FLAG` set, and its proof elided to its
-    length if `elide_proof`, as a signature hash preimage holds it.
-    """
-    if elide_proof:
-        proof_length = len(frame.proof_bytes).to_bytes(4, "big")
-        frame.data = Bytes(frame.proof_claim + proof_length)
-    frame.flags = HexNumber(int(frame.flags) | Spec.ELIDED_FLAG)
-    return frame
 
 
 COUNTING_KEY = bytes(range(0x01, 0x21))
@@ -108,20 +95,6 @@ VECTOR_PROOF_FRAMES: Dict[str, List[Frame]] = {
         vector_proof(key=COUNTING_KEY, msg=bytes(39) + b"\x01", proof=b"")
     ],
     "literal-41": [vector_proof(key=COUNTING_KEY, msg=bytes(41), proof=b"")],
-    # `mixed` with its first proof frame elided, and with that frame only
-    # flagged as elided.
-    "mixed-stripped": [
-        with_elided_flag(
-            vector_proof(key=1, msg=0, proof=b"\x00\x01"), elide_proof=True
-        ),
-        vector_proof(key=2, msg=3, proof=b"\x00\x02"),
-    ],
-    "elided-flag-set": [
-        with_elided_flag(
-            vector_proof(key=1, msg=0, proof=b"\x00\x01"), elide_proof=False
-        ),
-        vector_proof(key=2, msg=3, proof=b"\x00\x02"),
-    ],
 }
 """The proof frames of each vector, which is all the vectors differ in."""
 
@@ -149,6 +122,7 @@ def vector_transaction(name: str) -> Transaction:
                 target=Address(0x3333333333333333333333333333333333333333),
                 gas_limit=30_000,
                 state_gas_limit=0,
+                value=100 * 10**18,
                 data=Bytes("0x0080ff"),
             ),
         ],
@@ -157,48 +131,27 @@ def vector_transaction(name: str) -> Transaction:
 
 @pytest.mark.parametrize(
     "name",
-    [
-        pytest.param(
-            name,
-            id=name,
-            marks=[]
-            if HASH_VECTORS[name].valid_transaction
-            else [pytest.mark.exception_test],
-        )
-        for name in VECTOR_PROOF_FRAMES
-    ],
+    [pytest.param(name, id=name) for name in VECTOR_PROOF_FRAMES],
 )
 def test_transaction_hash_vectors(
     transaction_test: TransactionTestFiller,
     name: str,
 ) -> None:
     """
-    Hash each transaction of the EIP's hash vectors as the vector does,
-    and reject the entries that set `ELIDED_FLAG`, which only a signature
-    hash preimage carries.
+    Hash each transaction of the EIP's hash vectors as the vector does.
     """
     vector = HASH_VECTORS[name]
     tx = vector_transaction(name)
 
     # The transaction built from the vector's fields is the vector's.
     assert tx.with_signature_and_sender().rlp() == vector.raw_transaction
-    if vector.payload_hash is not None:
-        assert tx.rlp().keccak256() == vector.payload_hash
-    if vector.signing_preimage is not None:
-        assert tx.rlp_signing_bytes() == vector.signing_preimage
-        assert tx.signature_hash == vector.sig_hash
-        assert tx.signature_hash_40 == vector.wide_sig_hash
-        assert tx.hash == vector.tx_hash == tx.signature_hash
-    proof_frames = VECTOR_PROOF_FRAMES[name]
-    if vector.proofs:
-        assert len(vector.proofs) == len(proof_frames)
-    for frame, proof in zip(proof_frames, vector.proofs, strict=False):
-        signing_form = frame.signing_form()
-        assert isinstance(signing_form, list)
-        assert signing_form[-1] == proof.elided_data
+    assert tx.signature_hash == vector.sig_hash
+    assert tx.signature_hash_40 == vector.wide_sig_hash
+    assert tx.hash == vector.tx_hash == tx.signature_hash
+    trie_value = tx.trie_value()
+    assert trie_value == bytes([Spec.FRAME_TX_TYPE]) + vector.tx_root
+    assert trie_value[1:33] == vector.payload_hash
 
-    if not vector.valid_transaction:
-        tx.error = TransactionException.TYPE_6_INVALID_FRAME_FORMAT
     transaction_test(tx=tx)
 
 
@@ -223,8 +176,9 @@ def test_transaction_hash_elides_proofs(
 ) -> None:
     """
     Identify a transaction by its canonical signature hash, which commits
-    to the length of each proof but not to its bytes, so only the payload
-    hash tells apart transactions that differ in a proof of one length.
+    to the length of each proof but not to its bytes, so only the value in
+    the transactions trie tells apart transactions that differ in a proof
+    of one length.
     """
     sender = pre.fund_eoa()
     verifier = pre.fund_eoa(amount=0)
@@ -261,8 +215,9 @@ def test_transaction_hash_elides_proofs(
     tx = build(proof_frames)
     assert tx.hash == tx.signature_hash
     assert (tx.hash == original.hash) is same_hash
-    payload_hash = tx.with_signature_and_sender().rlp().keccak256()
-    original_payload_hash = original.with_signature_and_sender().rlp()
-    assert payload_hash != original_payload_hash.keccak256()
+    assert (
+        tx.with_signature_and_sender().trie_value()
+        != original.with_signature_and_sender().trie_value()
+    )
 
     transaction_test(pre=pre, tx=tx)

@@ -246,7 +246,7 @@ def test_frameparam(
     )
 
 
-def test_frameparam_resolved_target(
+def test_frameparam_target(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
@@ -256,12 +256,8 @@ def test_frameparam_resolved_target(
     """
     sender = pre.fund_eoa()
     probe = pre.deploy_contract(
-        code=Op.SSTORE(
-            SLOT_RESULT, Op.FRAMEPARAM(1, Spec.FRAMEPARAM_RESOLVED_TARGET)
-        )
-        + Op.SSTORE(
-            SLOT_RESULT + 1, Op.FRAMEPARAM(2, Spec.FRAMEPARAM_RESOLVED_TARGET)
-        )
+        code=Op.SSTORE(SLOT_RESULT, Op.FRAMEPARAM(1, Spec.FRAMEPARAM_TARGET))
+        + Op.SSTORE(SLOT_RESULT + 1, Op.FRAMEPARAM(2, Spec.FRAMEPARAM_TARGET))
         + Op.STOP
     )
 
