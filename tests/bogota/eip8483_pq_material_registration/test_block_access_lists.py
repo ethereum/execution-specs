@@ -146,9 +146,9 @@ def test_bal_unused_slot_one_preserved(
     request_class: PQRequestClass,
 ) -> None:
     """
-    Storage slot 1 (unused after fee removal) is neither read nor modified by
-    a registration or by an end-of-block system call: a non-zero sentinel
-    seeded in slot 1 stays absent from BAL reads/changes and survives intact.
+    Storage slot 1 is unused and neither read nor modified by a registration
+    or by an end-of-block system call: a non-zero sentinel seeded in slot 1
+    stays absent from BAL reads and survives intact.
     """
     predeploy = request_class.system_contract_address
     sentinel = 0xDEAD

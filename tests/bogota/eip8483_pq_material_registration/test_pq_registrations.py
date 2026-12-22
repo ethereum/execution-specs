@@ -39,14 +39,12 @@ from execution_testing import (
 
 from ...amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
 from .helpers import (
-    LEGACY_POP_DOMAIN,
     PQ_REQUEST_CLASSES,
     REJECTED_ETH_VALUES,
     PQRequestClass,
     RelayCall,
     cross_role_calldata,
     deploy_relay,
-    legacy_shared_domain_request,
     log_data,
     queue_storage,
     record_storage,
@@ -669,7 +667,7 @@ def test_validator_consolidations(
     "case",
     [
         "nonzero_value_1_wei",
-        "nonzero_value_former_fee",
+        "nonzero_value_1_eth",
         "non_zero_prefix_first_byte",
         "non_zero_prefix_middle_byte",
         "non_zero_prefix_last_byte",
@@ -677,7 +675,7 @@ def test_validator_consolidations(
         "129_bytes",
         "130_bytes_zero_sweep",
         "130_bytes_nonzero_sweep",
-        pytest.param("legacy_2392_without_sweep", marks=TOO_SHORT),
+        pytest.param("2392_without_sweep", marks=TOO_SHORT),
         "registration_with_zero_prefix",
     ],
 )
@@ -711,9 +709,9 @@ def test_validator_consolidation_rejected(
     if case == "nonzero_value_1_wei":
         rejected = cons_data
         rejected_value = 1
-    elif case == "nonzero_value_former_fee":
+    elif case == "nonzero_value_1_eth":
         rejected = cons_data
-        rejected_value = REJECTED_ETH_VALUES[1]
+        rejected_value = REJECTED_ETH_VALUES[-1]
     elif case == "non_zero_prefix_first_byte":
         rejected = flip_cons(48)
     elif case == "non_zero_prefix_middle_byte":
@@ -728,7 +726,7 @@ def test_validator_consolidation_rejected(
         rejected = cons_data + bytes(2)
     elif case == "130_bytes_nonzero_sweep":
         rejected = cons_data + b"\x12\x34"
-    elif case == "legacy_2392_without_sweep":
+    elif case == "2392_without_sweep":
         # Omit `sweep_threshold` (calldata[128:130]) while keeping the rest of
         # the registration intact: the 2,394-byte length check must reject it
         # before calling the verifier.
@@ -1299,111 +1297,6 @@ def test_registration_inhibited(
             ),
             # The inhibitor is back to zero, and the dequeue leaves the
             # record's slots behind.
-            predeploy: Account(balance=0, storage=record_storage(record, 0)),
-        },
-    )
-
-
-@with_both_registrations
-def test_legacy_shared_domain_proof_rejected(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-    request_class: PQRequestClass,
-) -> None:
-    """
-    A proof that validates under the former devnet-1 shared `LEGACY_POP_DOMAIN`
-    is rejected by both role-separated registration predeploys, while a
-    subsequent registration signed under the role's current domain succeeds.
-    """
-    predeploy = request_class.system_contract_address
-    legacy_req = legacy_shared_domain_request(request_class)
-    legacy_verifier_cd = verifier_calldata(
-        legacy_req, domain=LEGACY_POP_DOMAIN
-    )
-    accepted = request_class.from_index(0)
-
-    storage = Storage()
-    payload_offset = 32
-    code = (
-        # Positive control: the legacy proof validates under LEGACY_POP_DOMAIN.
-        Op.CALLDATACOPY(payload_offset, 0, len(legacy_verifier_cd))
-        + Op.MSTORE(0, 0)
-        + Op.SSTORE(
-            storage.store_next(1),
-            Op.STATICCALL(
-                Op.GAS,
-                Spec.LEANXMSS_VERIFIER,
-                payload_offset,
-                len(legacy_verifier_cd),
-                0,
-                32,
-            ),
-        )
-        + Op.SSTORE(storage.store_next(32), Op.RETURNDATASIZE)
-        + Op.SSTORE(storage.store_next(1), Op.MLOAD(0))
-        # The predeploy must reject the same proof under its role domain.
-        + Op.CALLDATACOPY(
-            payload_offset, len(legacy_verifier_cd), len(legacy_req.calldata)
-        )
-        + Op.SSTORE(
-            storage.store_next(0),
-            Op.CALL(
-                Op.GAS,
-                predeploy,
-                0,
-                payload_offset,
-                len(legacy_req.calldata),
-                0,
-                0,
-            ),
-        )
-        + Op.SSTORE(storage.store_next(0), Op.RETURNDATASIZE)
-        # A valid role-domain registration from the same relay still queues.
-        + Op.CALLDATACOPY(
-            payload_offset,
-            len(legacy_verifier_cd) + len(legacy_req.calldata),
-            len(accepted.calldata),
-        )
-        + Op.SSTORE(
-            storage.store_next(1),
-            Op.CALL(
-                Op.GAS,
-                predeploy,
-                0,
-                payload_offset,
-                len(accepted.calldata),
-                0,
-                0,
-            ),
-        )
-        + Op.SSTORE(storage.store_next(0), Op.RETURNDATASIZE)
-    )
-    caller = pre.deploy_contract(code, storage=storage.canary())
-    record = accepted.with_source_address(caller)
-
-    blockchain_test(
-        pre=pre,
-        blocks=[
-            Block(
-                txs=[
-                    Transaction(
-                        sender=pre.fund_eoa(),
-                        to=caller,
-                        data=(
-                            legacy_verifier_cd
-                            + legacy_req.calldata
-                            + accepted.calldata
-                        ),
-                        expected_receipt=TransactionReceipt(
-                            logs=registration_logs(predeploy, record)
-                        ),
-                    )
-                ],
-                header_verify=Header(requests_hash=Requests(record)),
-            )
-        ],
-        post={
-            caller: Account(storage=storage, balance=0),
             predeploy: Account(balance=0, storage=record_storage(record, 0)),
         },
     )

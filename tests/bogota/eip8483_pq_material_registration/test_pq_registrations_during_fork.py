@@ -153,13 +153,17 @@ def test_registrations_during_fork(
                 expected_receipt=TransactionReceipt(status=0, logs=[]),
             )
             for request_class in REQUEST_CLASSES
-            for value in REJECTED_ETH_VALUES[:2]
+            for value in REJECTED_ETH_VALUES
         ]
 
     # Fork block has empty-calldata, non-zero value, and registration txs.
     # Rejected non-zero value txs precede the registrations and touch no
     # storage on the predeploys.
-    reg_start = len(REQUEST_CLASSES) + 2 * len(REQUEST_CLASSES) + 1
+    reg_start = (
+        len(REQUEST_CLASSES)
+        + len(REJECTED_ETH_VALUES) * len(REQUEST_CLASSES)
+        + 1
+    )
     fork_sys_idx = reg_start + len(REQUEST_CLASSES)
     fork_block_bal = BlockAccessListExpectation(
         account_expectations={

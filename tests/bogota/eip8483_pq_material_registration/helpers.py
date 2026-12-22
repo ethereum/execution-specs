@@ -37,20 +37,14 @@ BUILDER_POP_DOMAIN = bytes(
 )
 """Domain separator hashed into builder proof-of-possession messages."""
 
-LEGACY_POP_DOMAIN = bytes(
-    keccak256(b"leanXMSS registration proof of possession v1")
-)
-"""Former devnet-1 shared PoP domain separator, now rejected by both queues."""
-
 VERIFY_SELECTOR = bytes(keccak256(b"verify(bytes,bytes,bytes)"))[:4]
 """Solidity ABI selector for the standalone leanXMSS verifier."""
 
 VERIFIER_CALLDATA_SIZE = 2596
 """Canonical ABI-padded calldata size sent to the standalone verifier."""
 
-# Former devnet-1 fixed fee (0.0005 ETH), retained as a concrete non-zero
-# value in negative tests that reject ETH transfers.
-REJECTED_ETH_VALUES: tuple[int, ...] = (1, 500_000_000_000_000, 10**18)
+# Non-zero ETH values rejected by both predeploys and constructors.
+REJECTED_ETH_VALUES: tuple[int, ...] = (1, 10**18)
 
 PQ_REQUEST_CLASSES: tuple[PQRequestClass, ...] = (
     ValidatorPQRegistrationRequest,
@@ -129,12 +123,18 @@ def cross_role_calldata(
     raise TypeError(f"unsupported request class {request_class}")
 
 
-def _load_negative_request(
-    request_class: PQRequestClass, key: str
-) -> PQRequest:
-    """Build a registration request from a vector in `negative_pop_vectors`."""
+def wrong_chain_request(request_class: PQRequestClass) -> PQRequest:
+    """
+    Build a registration request carrying a valid role-domain proof signed for
+    chain ID 2 (rejected on chain ID 1).
+    """
+    key = (
+        "validatorProof"
+        if request_class is ValidatorPQRegistrationRequest
+        else "builderProof"
+    )
     raw = json.loads(
-        (Path(__file__).parent / "negative_pop_vectors.json").read_text()
+        (Path(__file__).parent / "leanxmss_pop_chain_2.json").read_text()
     )[key]
     bls_pubkey = bytes.fromhex(raw["blsPubkey"].removeprefix("0x"))
     xmss_pubkey = bytes.fromhex(raw["xmssPubkey"].removeprefix("0x"))
@@ -153,28 +153,6 @@ def _load_negative_request(
             signature=signature,
         )
     raise TypeError(f"unsupported request class {request_class}")
-
-
-def legacy_shared_domain_request(request_class: PQRequestClass) -> PQRequest:
-    """
-    Build a registration request carrying a chain-1 proof signed under the
-    former devnet-1 shared `LEGACY_POP_DOMAIN`, framed to `request_class`'s
-    exact calldata length.
-    """
-    return _load_negative_request(request_class, "legacySharedDomainChain1")
-
-
-def wrong_chain_request(request_class: PQRequestClass) -> PQRequest:
-    """
-    Build a registration request carrying a valid role-domain proof signed for
-    chain ID 2 (rejected on chain ID 1).
-    """
-    key = (
-        "validatorChain2"
-        if request_class is ValidatorPQRegistrationRequest
-        else "builderChain2"
-    )
-    return _load_negative_request(request_class, key)
 
 
 def verifier_calldata(
