@@ -20,6 +20,7 @@ derived from EIP-161 rather than pinned at one.
 """
 
 from dataclasses import dataclass, field
+from hashlib import sha3_256
 from typing import Callable, Generator
 
 import pytest
@@ -321,6 +322,14 @@ CASES: dict[Opcodes, Case] = {
         Op.SHA3(offset=0x1C0, size=WORD),
         _hash_word(SHA3_INPUT.to_bytes(WORD, "big")),
         prefix=Op.MSTORE(offset=0x1C0, value=SHA3_INPUT),
+    ),
+    # The padded empty message, which permutes to its SHA3-256 digest.
+    Op.KECCAKF1600: Case(
+        Op.MLOAD(0x40),
+        int.from_bytes(sha3_256(b"").digest(), "big"),
+        prefix=Op.MSTORE8(offset=0x40, value=0x06)
+        + Op.MSTORE8(offset=0x40 + 135, value=0x80)
+        + Op.KECCAKF1600(offset=0x40),
     ),
     Op.CHAINID: Case(Op.CHAINID, 1),
     # --- Jumps must clear the REVERT they skip over.
