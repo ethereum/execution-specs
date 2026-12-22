@@ -28,6 +28,7 @@ FRAME_MESSAGES: List[Tuple[str, TransactionException]] = [
     ),
     ("POST_TX frames must form a trailing suffix of the frame list", FORMAT),
     ("POST_TX frames are not enabled", FORMAT),
+    ("ASSERT frames are not enabled", FORMAT),
     ("frame flags must not use reserved bits", FORMAT),
     ("frame value is only allowed in SENDER mode", FORMAT),
     ("frames allowed to approve execution must target the sender", FORMAT),
@@ -50,6 +51,11 @@ FRAME_MESSAGES: List[Tuple[str, TransactionException]] = [
     ("PROOF frames must precede every other frame", FORMAT),
     ("PROOF frames must have a zero state gas limit", FORMAT),
     ("PROOF frame data must start with a 64-byte claim", FORMAT),
+    (
+        "PROOF frame data must start with a claim whose key and msg lengths "
+        "are 32 to 64",
+        FORMAT,
+    ),
     ("PROOF frame key must not be zero", FORMAT),
     ("a committed PROOF frame must name an explicit msg", FORMAT),
     ("unknown signature scheme", FORMAT),
