@@ -1,4 +1,4 @@
-"""Verify the EIP-8141 calldata floor against the encoded frames."""
+"""Verify the EIP-8141 calldata floor of a frame transaction."""
 
 import pytest
 
@@ -10,12 +10,15 @@ from execution_testing import (
     P256Signer,
 )
 from execution_testing.forks import Bogota
+from execution_testing.forks.forks.eips.bogota.eip_8141 import (
+    FRAME_FIXED_LENGTH,
+)
 
 
 @pytest.mark.parametrize(
     "frame",
     [
-        pytest.param(Frame.default(), id="no_target"),
+        pytest.param(Frame.default(), id="unset_target"),
         pytest.param(Frame.default(target=Address(0x100)), id="target"),
         pytest.param(Frame.sender(value=0x7F), id="value_one_byte"),
         pytest.param(Frame.sender(value=1 << 255), id="value_full_word"),
@@ -35,19 +38,19 @@ from execution_testing.forks import Bogota
             Frame.proof(EOA(key=1), target=Address(0xC0DE)),
             id="secp256k1_proof_to_contract_verifier",
         ),
-        pytest.param(
-            Frame.proof(EOA(key=1), target=None),
-            id="secp256k1_proof_without_target",
-        ),
     ],
 )
-def test_floor_prices_each_encoded_frame_byte(frame: Frame) -> None:
-    """Price every byte of the frame's payload encoding at the floor rate."""
+def test_floor_prices_frame_data_and_fixed_fields(frame: Frame) -> None:
+    """
+    Price every byte of the frame's data at the floor rate, and its other
+    fields as a fixed number of bytes, whatever they hold.
+    """
     fork = Bogota
     costs = fork.gas_costs()
     floor = fork.frame_transaction_data_floor_cost_calculator()
     floor_per_byte = 4 * costs.TX_DATA_TOKEN_FLOOR
-    expected = costs.TX_FRAME_INTRINSIC + len(frame.rlp()) * floor_per_byte
+    frame_length = FRAME_FIXED_LENGTH + len(frame.data)
+    expected = costs.TX_FRAME_INTRINSIC + frame_length * floor_per_byte
     assert floor(frames=[frame]) == expected
 
 
@@ -76,7 +79,7 @@ def test_floor_prices_protocol_verifier_proofs_at_proof_rate(
     assert proof_bytes > 0
     expected = (
         costs.TX_FRAME_INTRINSIC
-        + (len(frame.rlp()) - proof_bytes) * floor_per_byte
+        + (FRAME_FIXED_LENGTH + len(frame.proof_claim)) * floor_per_byte
         + proof_bytes * costs.TX_FRAME_PROOF_FLOOR_PER_BYTE
     )
     assert floor(frames=[frame]) == expected
@@ -85,7 +88,7 @@ def test_floor_prices_protocol_verifier_proofs_at_proof_rate(
 def test_floor_leaves_out_value_transfer_cost() -> None:
     """
     Charge the value transfer cost on the standard side only: a frame
-    paying another account costs its encoded bytes at the floor.
+    paying another account costs the same floor as any other.
     """
     fork = Bogota
     costs = fork.gas_costs()
@@ -95,10 +98,9 @@ def test_floor_leaves_out_value_transfer_cost() -> None:
     floor = fork.frame_transaction_data_floor_cost_calculator()
     intrinsic = fork.frame_transaction_intrinsic_cost_calculator()
     floor_per_byte = 4 * costs.TX_DATA_TOKEN_FLOOR
-    encoded_bytes = len(paying_other[0].rlp())
     assert (
         floor(frames=paying_other)
-        == costs.TX_FRAME_INTRINSIC + encoded_bytes * floor_per_byte
+        == costs.TX_FRAME_INTRINSIC + FRAME_FIXED_LENGTH * floor_per_byte
     )
     assert (
         intrinsic(
@@ -135,7 +137,7 @@ def test_frame_count_stands_for_empty_default_frames() -> None:
     fork = Bogota
     intrinsic = fork.frame_transaction_intrinsic_cost_calculator()
     empty = [Frame.default(gas_limit=0, state_gas_limit=0)] * 3
-    # The premise: the floor binds, so the count is priced as encoded.
+    # The premise: the floor binds, so the count is priced by its frames.
     assert fork.frame_transaction_data_floor_cost_calculator()(
         frames=empty
     ) > intrinsic(frames=empty, return_cost_deducted_prior_execution=True)

@@ -27,6 +27,7 @@ from execution_testing.fixtures.blockchain import (
 )
 from execution_testing.forks import Requests
 from execution_testing.test_types.block_types import Withdrawal
+from execution_testing.test_types.frame_hashes import transaction_trie_value
 
 from .protocol import encode_list, encode_transactions
 
@@ -43,7 +44,9 @@ def _transactions_root(transactions: Sequence[Bytes]) -> bytes:
     """Return the transactions trie root over raw transaction bytes."""
     trie = HexaryTrie(db={})
     for index, transaction in enumerate(transactions):
-        trie.set(eth_rlp.encode(Uint(index)), transaction)
+        trie.set(
+            eth_rlp.encode(Uint(index)), transaction_trie_value(transaction)
+        )
     return trie.root_hash
 
 

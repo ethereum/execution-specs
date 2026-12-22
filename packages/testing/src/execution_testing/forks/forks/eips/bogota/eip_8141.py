@@ -10,8 +10,6 @@ https://eips.ethereum.org/EIPS/eip-8141
 from dataclasses import replace
 from typing import Callable, Dict, List, Mapping, Sequence
 
-from ethereum_types.numeric import Uint
-
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
     MAX_CLAIM_LENGTH,
@@ -20,7 +18,6 @@ from execution_testing.base_types import (
     Address,
     Bytes,
     claim_length,
-    encoded_size,
 )
 from execution_testing.base_types.conversions import BytesConvertible
 from execution_testing.base_types.frame_types import FrameMode
@@ -42,6 +39,12 @@ EXPIRY_VERIFIER_BYTECODE = bytes.fromhex(
 )
 
 PROOF_FRAME_MODE = 3
+
+FRAME_FIXED_LENGTH = 1 + 1 + 20 + 8 + 8 + 32
+"""
+Bytes the calldata floor counts for the fields of a frame other than its data:
+the widths of its mode, flags, target, two gas limits, and value.
+"""
 
 
 class _DatalessFrame:
@@ -209,8 +212,8 @@ class EIP8141(BaseFork):
         """
         Return the costs a frame transaction always pays regardless of
         execution: the base cost, the per-frame cost, and the value
-        transfer cost of each value-bearing frame whose explicit target
-        differs from the sender.
+        transfer cost of each value-bearing frame whose target is not the
+        sender. An unset target is the sender.
         """
         gas_costs = cls.gas_costs()
         value_transfer_cost = 0
@@ -219,7 +222,7 @@ class EIP8141(BaseFork):
                 continue
             assert sender is not None, (
                 "sender is required to price a value-bearing frame "
-                "with an explicit target"
+                "with a target"
             )
             if Bytes(frame.target) != Bytes(sender):
                 value_transfer_cost += gas_costs.TX_VALUE_COST
@@ -227,24 +230,6 @@ class EIP8141(BaseFork):
             gas_costs.TX_FRAME_INTRINSIC
             + len(frames) * gas_costs.TX_PER_FRAME
             + value_transfer_cost
-        )
-
-    @classmethod
-    def _frame_encoded_size(cls, frame: FrameGasInfo) -> int:
-        """
-        Return the length of the frame's RLP encoding in the transaction
-        payload, `[mode, flags, target, [execution, state], value, data]`.
-        """
-        target = b"" if frame.target is None else bytes(Bytes(frame.target))
-        return encoded_size(
-            [
-                Uint(int(frame.mode)),
-                Uint(int(frame.flags)),
-                target,
-                [Uint(int(frame.gas_limit)), Uint(int(frame.state_gas_limit))],
-                Uint(int(frame.value)),
-                bytes(Bytes(frame.data)),
-            ]
         )
 
     @classmethod
@@ -275,11 +260,11 @@ class EIP8141(BaseFork):
         """
         Frame transaction data floor cost is introduced.
 
-        Every byte of every encoded frame counts at the floor price of
-        a non-zero byte, on top of the base cost, except the proof a
-        `PROOF` frame hands a protocol verifier it names, which counts
-        at the proof floor price. The per-frame and value transfer costs
-        stay out of the floor.
+        Every byte of a frame's data, and a fixed number of bytes for its
+        other fields, counts at the floor price of a non-zero byte, on top
+        of the base cost, except the proof a `PROOF` frame hands a protocol
+        verifier it names, which counts at the proof floor price. The
+        per-frame and value transfer costs stay out of the floor.
         """
         gas_costs = cls.gas_costs()
         floor_per_byte = 4 * gas_costs.TX_DATA_TOKEN_FLOOR
@@ -287,7 +272,7 @@ class EIP8141(BaseFork):
 
         def fn(*, frames: Sequence[FrameGasInfo]) -> int:
             content_bytes = sum(
-                cls._frame_encoded_size(frame) for frame in frames
+                FRAME_FIXED_LENGTH + len(Bytes(frame.data)) for frame in frames
             )
             proof_bytes = sum(
                 cls._frame_protocol_proof_size(frame) for frame in frames
