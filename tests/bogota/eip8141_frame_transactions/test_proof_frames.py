@@ -4,12 +4,14 @@ Tests for the `PROOF` frames of
 
 A proof frame leads the frame list and proves a claim
 `(verifier, key, msg)`: its verifier, the frame's resolved target, takes
-`key || msg || proof`, the canonical signature hash standing in for a zero
-`msg`. A protocol verifier is evaluated natively, and a contract verifier
+the claim `k || m || key || msg` followed by the proof, a zero `msg` of 32
+or 40 bytes resolved to the signature hash of that length. A protocol
+verifier is evaluated natively, and a contract verifier
 is called in the pure context. The transaction is invalid unless every
 claim holds, and each proof frame is charged its full execution budget.
 """
 
+from enum import StrEnum
 from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
@@ -33,38 +35,47 @@ from execution_testing import (
     FrameOutcome,
     GasFee,
     Hash,
+    LeanSphincsKey,
     Op,
     Opcode,
     StateTestFiller,
     Transaction,
     TransactionException,
     TransactionTestFiller,
+    keccak256,
 )
-from execution_testing.base_types import HexNumber
+from execution_testing.base_types import HexNumber, encode_claim
 
+from tests.byzantium.eip196_ec_add_mul.spec import Spec as Spec196
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
 from tests.osaka.eip7951_p256verify_precompiles.spec import Spec as Spec7951
+from tests.prague.eip7702_set_code_tx.helpers import (
+    CodeAt,
+    place_code_at,
+    with_code_at_precompile,
+)
 
 from .helpers import APPROVE_ALL
 from .proof_helpers import (
     DIGEST,
+    LEANSPHINCS_KEY,
     LEANSPHINCS_PUBLIC_KEY,
     LEANSPHINCS_SIGNATURE,
-    P256_QY,
-    P256_S,
-    P256_SIGNATURE,
+    LEANSPHINCS_SIGNATURE_PARTS,
+    LEANSPHINCS_VECTORS,
+    P256_CONTRACT_VERIFIER_CODE,
     P256_SIGNER,
     SECP256K1_NON_RESIDUE_R,
     SECP256K1N,
-    SECP256R1N,
-    SECP256R1P,
+    WIDE_DIGEST,
+    LeanSphincsVector,
+    has_claim,
     high_s_complement,
-    p256_digest_proof,
-    p256_half_order_proof,
     p256_key,
     protocol_verifier_proof,
     secp256k1_half_order_proof,
     secp256k1_proof_with_nonce,
+    signed_digest,
     tampered_secp256k1,
 )
 from .spec import Spec, ref_spec_8141
@@ -88,7 +99,6 @@ A contract verifier's is the fork's cold account access.
 
 VERIFIER_GAS: Dict[Address, int] = {
     Spec.SECP256K1_VERIFIER: Spec.SECP256K1_VERIFIER_GAS,
-    Spec.P256_VERIFIER: Spec.P256_VERIFIER_GAS,
     Spec.LEANSPHINCS_VERIFIER: Spec.LEANSPHINCS_VERIFIER_GAS,
 }
 
@@ -160,7 +170,7 @@ def leansphincs_proof(**overrides: object) -> Frame:
     """Return a proof frame proving the leanSPHINCS vector's claim."""
     fields: Dict[str, object] = dict(
         key=LEANSPHINCS_PUBLIC_KEY,
-        msg=DIGEST,
+        msg=WIDE_DIGEST,
         proof=LEANSPHINCS_SIGNATURE,
         target=Spec.LEANSPHINCS_VERIFIER,
     )
@@ -174,8 +184,19 @@ def digest_proof(pre: Alloc, verifier: Address, **overrides: Any) -> Frame:
     verifier `verifier`; keyword arguments override frame fields.
     """
     return protocol_verifier_proof(
-        verifier, pre.fund_eoa(amount=0), msg=DIGEST, **overrides
+        verifier,
+        pre.fund_eoa(amount=0),
+        msg=signed_digest(verifier),
+        **overrides,
     )
+
+
+def resolves_literally(msg: bytes) -> bool:
+    """
+    Return whether a claim's `msg` is itself, rather than a signature
+    hash: unless it is 32 or 40 zero bytes.
+    """
+    return any(msg) or len(msg) not in (32, Spec.WIDE_SIG_HASH_LENGTH)
 
 
 def claim_body(pre: Alloc, proof: Frame) -> Tuple[Address, Frame]:
@@ -184,15 +205,13 @@ def claim_body(pre: Alloc, proof: Frame) -> Tuple[Address, Frame]:
     of the proof frame `proof`, and the body frame calling it.
     """
     assert proof.target is not None
-    claim = proof.proof_claim
+    claim = bytes(proof.proof_claim)
+    key_end = Spec.CLAIM_LENGTHS_SIZE + claim[0]
+    key, msg = claim[Spec.CLAIM_LENGTHS_SIZE : key_end], claim[key_end:]
     code = (
         Op.SSTORE(
             SLOT_EXECUTED,
-            Op.HASCLAIM(
-                verifier=proof.target,
-                key=Hash(claim[:32]),
-                msg=Hash(claim[32:]),
-            ),
+            has_claim(proof.target, key, msg),
         )
         + Op.STOP
     )
@@ -272,51 +291,37 @@ STATIC_CONSTRAINT_CASES = [
     pytest.param(
         "state_gas", id="state_gas", marks=pytest.mark.exception_test
     ),
+    pytest.param("value", id="value", marks=pytest.mark.exception_test),
     pytest.param(
-        "basic_frame_in_proof_mode",
-        id="basic_frame_in_proof_mode",
-        marks=pytest.mark.exception_test,
+        "empty_data", id="empty_data", marks=pytest.mark.exception_test
     ),
-    pytest.param(
-        "proof_frame_in_default_mode",
-        id="proof_frame_in_default_mode",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        "proof_frame_in_verify_mode",
-        id="proof_frame_in_verify_mode",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        "proof_frame_in_sender_mode",
-        id="proof_frame_in_sender_mode",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        "implicit_target_frame_in_proof_mode",
-        id="implicit_target_frame_in_proof_mode",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        "proof_shorter_than_length",
-        id="proof_shorter_than_length",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        "proof_longer_than_length",
-        id="proof_longer_than_length",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        "proof_missing", id="proof_missing", marks=pytest.mark.exception_test
-    ),
-    pytest.param(
-        "extra_proof", id="extra_proof", marks=pytest.mark.exception_test
-    ),
-    pytest.param("empty_proof", id="empty_proof"),
-    pytest.param("zero_key", id="zero_key", marks=pytest.mark.exception_test),
+    *[
+        pytest.param(case, id=case, marks=pytest.mark.exception_test)
+        for case in [
+            "lengths_only",
+            "key_length_only",
+            "claim_cut_short",
+            "max_lengths_cut_short",
+            "zero_lengths",
+            "key_31_bytes",
+            "key_65_bytes",
+            "msg_31_bytes",
+            "msg_65_bytes",
+            "zero_key",
+            "zero_64_byte_key",
+        ]
+    ],
+    pytest.param("max_lengths", id="max_lengths"),
+    pytest.param("key_zero_but_last_byte", id="key_zero_but_last_byte"),
+    pytest.param("proof_after_max_lengths", id="proof_after_max_lengths"),
     pytest.param(
         "reserved_flag", id="reserved_flag", marks=pytest.mark.exception_test
+    ),
+    pytest.param(
+        "elided_flag", id="elided_flag", marks=pytest.mark.exception_test
+    ),
+    pytest.param(
+        "elided_proof", id="elided_proof", marks=pytest.mark.exception_test
     ),
 ]
 """
@@ -326,7 +331,7 @@ as an exception test.
 
 
 def static_constraint_tx(
-    pre: Alloc, fork: Fork, case: str
+    pre: Alloc, case: str
 ) -> Tuple[EOA, Address, Transaction]:
     """
     Return the sender, the body frame's target and the transaction of a
@@ -335,29 +340,22 @@ def static_constraint_tx(
     sender = pre.fund_eoa()
     target = body_target(pre)
     verifier = accepting_verifier(pre)
-    proof_bytes = b"\x5a"
-    proof: Frame = contract_proof(verifier, proof=proof_bytes)
+    proof: Frame = contract_proof(verifier)
     error: TransactionException | None = INVALID_FORMAT
     verify = Frame.verify()
     body_frame = body(target)
     frames: List[Frame]
-    sender_proof = Frame.proof(sender)
-    # The sender's proof is signed with the transaction, so a case that
-    # sets the proofs itself starts from its placeholder, signed below.
-    signed_later = sender_proof.proof_bytes
-    assert signed_later is not None
-    proofs: List[bytes] | None = None
 
     match case:
         case "valid":
             error = None
         case "after_verify_frame":
-            frames = [sender_proof, verify, proof, body_frame]
+            frames = [Frame.proof(sender), verify, proof, body_frame]
         case "after_sender_frame":
-            frames = [sender_proof, verify, body_frame, proof]
+            frames = [Frame.proof(sender), verify, body_frame, proof]
         case "between_proofs_and_default":
             frames = [
-                sender_proof,
+                Frame.proof(sender),
                 Frame.default(target=target),
                 proof,
                 verify,
@@ -368,62 +366,59 @@ def static_constraint_tx(
         case "approve_execution_flag":
             proof.flags = HexNumber(FrameFlag.APPROVE_EXECUTION)
         case "atomic_batch_flag":
-            # The sender's proof is followed by another proof frame, so
-            # no batch rule rejects the flag.
-            sender_proof.flags = HexNumber(FrameFlag.ATOMIC_BATCH)
+            proof.flags = HexNumber(FrameFlag.ATOMIC_BATCH)
         case "state_gas":
             proof.state_gas_limit = HexNumber(1)
-        case "basic_frame_in_proof_mode":
-            # Without a claim the frame is a `BasicFrame`, whose proof the
-            # transaction still carries, so only its option is wrong.
-            proof = Frame(
-                mode=Spec.MODE_PROOF,
-                target=verifier,
-                gas_limit=proof.gas_limit,
-                state_gas_limit=0,
-            )
-            proofs = [signed_later, proof_bytes]
-        case "implicit_target_frame_in_proof_mode":
-            # Without a target the frame is an `ImplicitTargetFrame`.
-            proof = Frame(
-                mode=Spec.MODE_PROOF,
-                gas_limit=proof.gas_limit,
-                state_gas_limit=0,
-            )
-            proofs = [signed_later, proof_bytes]
-        case "proof_frame_in_default_mode":
-            # The frame keeps its claim, so it is a `ProofFrame`, and the
-            # transaction carries a proof for the `PROOF` frames alone.
-            proof.mode = HexNumber(Spec.MODE_DEFAULT)
-            proofs = [signed_later]
-        case "proof_frame_in_verify_mode":
-            # After the sender is approved, where a `VERIFY` frame whose
-            # verifier stops without approving is valid.
-            proof.mode = HexNumber(Spec.MODE_VERIFY)
-            frames = [sender_proof, verify, proof, body_frame]
-            proofs = [signed_later]
-        case "proof_frame_in_sender_mode":
-            # After the sender is approved, as a `SENDER` frame must be.
-            proof.mode = HexNumber(Spec.MODE_SENDER)
-            frames = [sender_proof, verify, proof, body_frame]
-            proofs = [signed_later]
-        case "proof_shorter_than_length":
-            proofs = [signed_later, proof_bytes[:-1]]
-        case "proof_longer_than_length":
-            proofs = [signed_later, proof_bytes + b"\x00"]
-        case "proof_missing":
-            proofs = [signed_later]
-        case "extra_proof":
-            proofs = [signed_later, proof_bytes, b""]
-        case "empty_proof":
-            # The claim still reaches the verifier.
-            proof = contract_proof(verifier)
-            error = None
+        case "value":
+            proof.value = HexNumber(1)
+        case "empty_data":
+            proof.data = Bytes(b"")
+        case "lengths_only":
+            proof.data = Bytes(proof.data[: Spec.CLAIM_LENGTHS_SIZE])
+        case "key_length_only":
+            proof.data = Bytes(proof.data[:1])
+        case "claim_cut_short":
+            # The claim's last byte is missing, with no proof after it.
+            proof.data = Bytes(proof.data[:-1])
+        case "max_lengths_cut_short":
+            # Longer than the shortest claim, but a byte short of the
+            # lengths its own length bytes give.
+            proof.data = Bytes(encode_claim(b"\x01" * 64, b"\x02" * 64)[:-1])
+        case "zero_lengths":
+            proof.data = Bytes(bytes(Spec.CLAIM_LENGTHS_SIZE) + proof.data)
+        case "key_31_bytes":
+            proof.data = encode_claim(b"\x01" * 31, DIGEST)
+        case "key_65_bytes":
+            proof.data = encode_claim(b"\x01" * 65, DIGEST)
+        case "msg_31_bytes":
+            proof.data = encode_claim(Hash(1), b"\x02" * 31)
+        case "msg_65_bytes":
+            proof.data = encode_claim(Hash(1), b"\x02" * 65)
         case "zero_key":
-            assert proof.claim is not None
-            proof.claim = proof.claim.copy(key=Hash(0))
+            proof.data = encode_claim(bytes(32), DIGEST)
+        case "zero_64_byte_key":
+            proof.data = encode_claim(bytes(64), DIGEST)
+        case "max_lengths":
+            proof.data = encode_claim(b"\x01" * 64, b"\x02" * 64)
+            error = None
+        case "key_zero_but_last_byte":
+            # Only the whole key being zero is malformed.
+            proof.data = encode_claim(bytes(63) + b"\x01", DIGEST)
+            error = None
+        case "proof_after_max_lengths":
+            proof.data = Bytes(
+                encode_claim(b"\x01" * 64, b"\x02" * 64) + b"\x03"
+            )
+            error = None
         case "reserved_flag":
             proof.flags = HexNumber(Spec.RESERVED_FLAG)
+        case "elided_flag":
+            proof.flags = HexNumber(Spec.ELIDED_FLAG)
+        case "elided_proof":
+            # The frame as a signature hash preimage holds it.
+            proof_length = len(proof.proof_bytes).to_bytes(4, "big")
+            proof.data = Bytes(proof.proof_claim + proof_length)
+            proof.flags = HexNumber(Spec.ELIDED_FLAG)
         case _:
             raise ValueError(case)
 
@@ -431,22 +426,10 @@ def static_constraint_tx(
         "after_verify_frame",
         "after_sender_frame",
         "between_proofs_and_default",
-        "proof_frame_in_verify_mode",
-        "proof_frame_in_sender_mode",
     ):
-        frames = [sender_proof, proof, verify, body_frame]
+        frames = [Frame.proof(sender), proof, verify, body_frame]
 
-    tx = Transaction(
-        sender=sender,
-        frames=frames,
-        error=error,
-        proofs=proofs,
-    )
-    if proofs is not None:
-        assert proofs[0] == signed_later
-        tx = tx.resolve_frames(fork)
-        signature = sender.sign_message(tx.signature_hash)
-        tx.proofs = [Bytes(proof) for proof in [signature, *proofs[1:]]]
+    tx = Transaction(sender=sender, frames=frames, error=error)
     return sender, target, tx
 
 
@@ -461,7 +444,7 @@ def test_proof_frame_static_constraints(
     Check each static constraint on proof frames, with a valid
     counterpart where one exists.
     """
-    sender, target, tx = static_constraint_tx(pre, fork, case)
+    sender, target, tx = static_constraint_tx(pre, case)
     if tx.error is None:
         expect_outcome(state_test, pre, fork, sender, target, tx, True)
         return
@@ -487,52 +470,8 @@ def test_proof_frame_static_constraints_transaction(
     Assert the static constraints of `test_proof_frame_static_constraints`
     on the transaction itself rather than on a block containing it.
     """
-    _, _, tx = static_constraint_tx(pre, fork, case)
+    _, _, tx = static_constraint_tx(pre, case)
     transaction_test(pre=pre, tx=tx.resolve_frames(fork))
-
-
-@pytest.mark.parametrize(
-    "proofs",
-    [
-        pytest.param([], id="no_proof"),
-        pytest.param(
-            [b"\x5a"], id="one_proof", marks=pytest.mark.exception_test
-        ),
-        pytest.param(
-            [b""], id="one_empty_proof", marks=pytest.mark.exception_test
-        ),
-    ],
-)
-def test_proof_without_proof_frame(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    proofs: List[bytes],
-) -> None:
-    """
-    Reject a transaction that carries a proof but no proof frame: the
-    proofs are counted against the proof frames even when there is none.
-    """
-    # A contract sender approves through its code, so the transaction is
-    # valid without a proof frame and only the proof makes it invalid.
-    sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**18)
-    target = body_target(pre)
-    valid = not proofs
-    tx = Transaction(
-        sender=sender,
-        nonce=1,
-        frames=[Frame.verify(code=APPROVE_ALL), body(target)],
-        proofs=[Bytes(proof) for proof in proofs],
-        error=None if valid else INVALID_FORMAT,
-    ).resolve_frames(fork)
-    state_test(
-        pre=pre,
-        tx=tx,
-        post={
-            sender: Account(nonce=2 if valid else 1),
-            target: Account(storage={SLOT_EXECUTED: 1} if valid else {}),
-        },
-    )
 
 
 @pytest.mark.parametrize("proof_count", [2, 4])
@@ -560,226 +499,339 @@ def test_leading_proof_frames(
 # --- Protocol verifiers ----------------------------------------------------
 
 
-def with_claim_and_proof(frame: Frame, claim: bytes, proof: bytes) -> Frame:
-    """Return the proof frame `frame` proving `claim` with `proof`."""
-    assert frame.claim is not None
-    frame.claim = frame.claim.copy(key=claim[:32], msg=claim[32:])
-    frame.proof_bytes = Bytes(proof)
-    return frame
-
-
-def secp256k1_invalid_proof(signer: EOA, variant: str) -> Frame:
-    """Return a secp256k1 proof of `DIGEST` varied as `variant` says."""
-    frame = Frame.proof(signer, msg=DIGEST)
-    assert frame.proof_bytes is not None
-    proof = bytes(frame.proof_bytes)
-    claim = bytes(frame.proof_claim)
-    match variant:
-        case "v_2":
-            proof = tampered_secp256k1(proof, v=2)
-        case "v_27":
-            proof = tampered_secp256k1(proof, v=27)
-        case "v_plus_27":
-            # The recovery id as `ecrecover` takes it, with the parity
-            # the signature has.
-            proof = tampered_secp256k1(proof, v=proof[0] + 27)
-        case "r_zero":
-            proof = tampered_secp256k1(proof, r=0)
-        case "r_order":
-            proof = tampered_secp256k1(proof, r=SECP256K1N)
-        case "r_not_on_curve":
-            proof = tampered_secp256k1(proof, r=SECP256K1_NON_RESIDUE_R)
-        case "s_zero":
-            proof = tampered_secp256k1(proof, s=0)
-        case "s_half_order":
-            key, proof = secp256k1_half_order_proof()
-            claim = bytes(key) + claim[32:]
-        case "s_above_half_order":
-            proof = tampered_secp256k1(proof, s=SECP256K1N // 2 + 1)
-        case "high_s":
-            proof = high_s_complement(proof)
-        case "flipped_v":
-            proof = tampered_secp256k1(proof, v=proof[0] ^ 1)
-        case "short":
-            proof = proof[:64]
-        case "long":
-            proof = proof + b"\x00"
-        case "other_key":
-            claim = bytes(Address(0x1234)).rjust(32, b"\x00") + claim[32:]
-        case "unpadded_key_high_bytes":
-            claim = b"\x01" + claim[1:]
-        case "other_msg":
-            claim = claim[:32] + bytes(Hash(2))
-        case _:
-            raise ValueError(variant)
-    return with_claim_and_proof(frame, claim, proof)
-
-
-P256_KEY_VARIANTS = (
-    "s_half_order",
-    "off_curve",
-    "qx_field_prime",
-    "qy_field_prime",
-    "infinity",
-)
-"""P-256 variants replacing the public key, whose claims name the new key."""
-
-VALID_VARIANTS = ("valid", "s_half_order")
-"""Variants of `test_protocol_verifier_claims` whose proof holds."""
-
-
-def p256_invalid_proof(variant: str) -> Frame:
+class ProofVariant(StrEnum):
     """
-    Return a P-256 proof of `DIGEST` varied as `variant` says. A variant
-    replacing the public key names the replacement in its claim, so the
-    key's own checks are reached.
+    A proof of the explicit-digest claim of one protocol verifier, valid
+    or varied in one way.
+
+    Each protocol verifier has an enum of this type, whose members are its
+    cases. Calling a member with a signer returns its proof frame; a
+    verifier whose key is fixed by the test ignores the signer.
     """
-    frame = Frame.proof(P256_SIGNER, msg=DIGEST)
-    claim = bytes(frame.proof_claim)
-    proof: bytes = P256_SIGNATURE
-    match variant:
-        case "r_zero":
-            proof = p256_digest_proof(r=0)
-        case "r_order":
-            proof = p256_digest_proof(r=SECP256R1N)
-        case "s_zero":
-            proof = p256_digest_proof(s=0)
-        case "s_half_order":
-            proof = p256_half_order_proof()
-        case "s_above_half_order":
-            proof = p256_digest_proof(s=SECP256R1N // 2 + 1)
-        case "high_s":
-            proof = p256_digest_proof(s=SECP256R1N - P256_S)
-        case "off_curve":
-            proof = p256_digest_proof(qy=P256_QY ^ 1)
-        case "qx_field_prime":
-            proof = p256_digest_proof(qx=SECP256R1P)
-        case "qy_field_prime":
-            proof = p256_digest_proof(qy=SECP256R1P)
-        case "infinity":
-            proof = p256_digest_proof(qx=0, qy=0)
-        case "short":
-            proof = proof[:127]
-        case "long":
-            proof = proof + b"\x00"
-        case "other_key":
-            claim = bytes(Address(0x1234)).rjust(32, b"\x00") + claim[32:]
-        case "unpadded_key_high_bytes":
-            claim = b"\x01" + claim[1:]
-        case "other_msg":
-            claim = claim[:32] + bytes(Hash(2))
-        case _:
-            raise ValueError(variant)
-    if variant in P256_KEY_VARIANTS:
-        claim = bytes(p256_key(proof)) + claim[32:]
-    return with_claim_and_proof(frame, claim, proof)
+
+    @classmethod
+    def verifier_name(cls) -> str:
+        """Return the verifier's name, which prefixes the case ids."""
+        raise NotImplementedError
+
+    @property
+    def valid(self) -> bool:
+        """Return whether the proof holds."""
+        raise NotImplementedError
+
+    def __call__(self, signer: EOA) -> Frame:
+        """Return the proof frame of this case."""
+        raise NotImplementedError
+
+    @classmethod
+    def params(cls) -> List[ParameterSet]:
+        """Return a parameter for each case, an exception test if invalid."""
+        return [
+            pytest.param(
+                variant,
+                id=f"{cls.verifier_name()}-{variant}",
+                marks=[] if variant.valid else [pytest.mark.exception_test],
+            )
+            for variant in cls
+        ]
 
 
-def leansphincs_invalid_proof(variant: str) -> Frame:
-    """Return a leanSPHINCS proof of `DIGEST` broken as `variant` says."""
-    signature = bytes(LEANSPHINCS_SIGNATURE)
-    key = bytes(LEANSPHINCS_PUBLIC_KEY)
-    msg = bytes(DIGEST)
-    match variant:
-        case "flipped_randomizer":
-            signature = bytes([signature[0] ^ 1]) + signature[1:]
-        case "flipped_last_byte":
-            signature = signature[:-1] + bytes([signature[-1] ^ 1])
-        case "short":
-            signature = signature[:-1]
-        case "long":
-            signature = signature + b"\x00"
-        case "other_key":
-            key = key[:16] + bytes(16)
-        case "other_key_top_byte":
-            key = bytes([key[0] ^ 1]) + key[1:]
-        case "other_msg":
-            msg = bytes(Hash(2))
-        case _:
-            raise ValueError(variant)
-    return leansphincs_proof(key=key, msg=msg, proof=signature)
+class Secp256k1Proof(ProofVariant):
+    """Proofs of `DIGEST` signed by the signer with secp256k1."""
+
+    VALID = "valid"
+    S_HALF_ORDER = "s_half_order"
+    V_2 = "v_2"
+    V_27 = "v_27"
+    V_PLUS_27 = "v_plus_27"
+    R_ZERO = "r_zero"
+    R_ORDER = "r_order"
+    R_NOT_ON_CURVE = "r_not_on_curve"
+    S_ZERO = "s_zero"
+    S_ABOVE_HALF_ORDER = "s_above_half_order"
+    HIGH_S = "high_s"
+    FLIPPED_V = "flipped_v"
+    SHORT = "short"
+    LONG = "long"
+    OTHER_KEY = "other_key"
+    UNPADDED_KEY_HIGH_BYTES = "unpadded_key_high_bytes"
+    OTHER_MSG = "other_msg"
+    # The verifier takes a 32-byte `key` and `msg` only.
+    LONG_KEY = "long_key"
+    LONG_MSG = "long_msg"
+    WIDE_MSG = "wide_msg"
+    # The same 129 bytes of key, `msg` and signature, split otherwise by
+    # the length bytes, so the input keeps its length.
+    KEY_32_MSG_33 = "key_32_msg_33"
+    KEY_33_MSG_32 = "key_33_msg_32"
+
+    @classmethod
+    def verifier_name(cls) -> str:
+        """Return the verifier's name, which prefixes the case ids."""
+        return "secp256k1"
+
+    @property
+    def valid(self) -> bool:
+        """Return whether the proof holds."""
+        return self in (Secp256k1Proof.VALID, Secp256k1Proof.S_HALF_ORDER)
+
+    def __call__(self, signer: EOA) -> Frame:
+        """Return `signer`'s proof frame of this case."""
+        frame = Frame.proof(signer, msg=DIGEST)
+        proof = bytes(frame.proof_bytes)
+        key = bytes(frame.proof_claim[2:34])
+        msg = bytes(DIGEST)
+        match self:
+            case Secp256k1Proof.VALID:
+                return frame
+            case Secp256k1Proof.V_2:
+                proof = tampered_secp256k1(proof, v=2)
+            case Secp256k1Proof.V_27:
+                proof = tampered_secp256k1(proof, v=27)
+            case Secp256k1Proof.V_PLUS_27:
+                # The recovery id as `ecrecover` takes it, with the parity
+                # the signature has.
+                proof = tampered_secp256k1(proof, v=proof[0] + 27)
+            case Secp256k1Proof.R_ZERO:
+                proof = tampered_secp256k1(proof, r=0)
+            case Secp256k1Proof.R_ORDER:
+                proof = tampered_secp256k1(proof, r=SECP256K1N)
+            case Secp256k1Proof.R_NOT_ON_CURVE:
+                proof = tampered_secp256k1(proof, r=SECP256K1_NON_RESIDUE_R)
+            case Secp256k1Proof.S_ZERO:
+                proof = tampered_secp256k1(proof, s=0)
+            case Secp256k1Proof.S_HALF_ORDER:
+                half_order_key, proof = secp256k1_half_order_proof()
+                key = bytes(half_order_key)
+            case Secp256k1Proof.S_ABOVE_HALF_ORDER:
+                proof = tampered_secp256k1(proof, s=SECP256K1N // 2 + 1)
+            case Secp256k1Proof.HIGH_S:
+                proof = high_s_complement(proof)
+            case Secp256k1Proof.FLIPPED_V:
+                proof = tampered_secp256k1(proof, v=proof[0] ^ 1)
+            case Secp256k1Proof.SHORT:
+                proof = proof[:64]
+            case Secp256k1Proof.LONG:
+                proof = proof + b"\x00"
+            case Secp256k1Proof.OTHER_KEY:
+                key = bytes(Address(0x1234)).rjust(32, b"\x00")
+            case Secp256k1Proof.UNPADDED_KEY_HIGH_BYTES:
+                key = b"\x01" + key[1:]
+            case Secp256k1Proof.OTHER_MSG:
+                msg = bytes(Hash(2))
+            case Secp256k1Proof.LONG_KEY:
+                key = b"\x00" + key
+            case Secp256k1Proof.LONG_MSG:
+                msg = msg + b"\x00"
+            case Secp256k1Proof.WIDE_MSG:
+                # The signed digest followed by eight more bytes.
+                msg = msg + bytes(range(1, 9))
+            case Secp256k1Proof.KEY_32_MSG_33:
+                msg, proof = msg + proof[:1], proof[1:]
+            case Secp256k1Proof.KEY_33_MSG_32:
+                joined = key + msg + proof
+                key, msg, proof = joined[:33], joined[33:65], joined[65:]
+            case _:
+                raise ValueError(self)
+        frame.data = Bytes(encode_claim(key, msg) + proof)
+        return frame
+
+
+def with_flipped_bit(data: bytes, at: int) -> bytes:
+    """Return `data` with the lowest bit of its byte `at` flipped."""
+    at %= len(data)
+    return data[:at] + bytes([data[at] ^ 1]) + data[at + 1 :]
+
+
+class LeanSphincsProof(ProofVariant):
+    """
+    Proofs of `WIDE_DIGEST` signed by `LEANSPHINCS_KEY`, and the vectors
+    of `LEANSPHINCS_VECTORS`. The claim's key is the public key itself,
+    so a case replacing the public key names the replacement, and the
+    signature's own checks are reached.
+    """
+
+    VALID = "valid"
+
+    # The vectors, by their names in `LEANSPHINCS_VECTORS`.
+    SECOND_COUNTER = "second_counter"
+    COUNTER = "counter"
+    TOP_LEAF_FFFFF = "top_leaf_fffff"
+    SUM_ABOVE_LAYER0 = "sum_above_layer0"
+    SUM_BELOW_LAYER2 = "sum_below_layer2"
+    ROOT_BIT159 = "root_bit159"
+
+    # A bit flipped at the start of each part of the signature, by the
+    # part's name in `LEANSPHINCS_SIGNATURE_PARTS`.
+    FLIPPED_RANDOMIZER = "flipped_randomizer"
+    FLIPPED_FORS_SECRET = "flipped_fors_secret"
+    FLIPPED_FORS_PATH = "flipped_fors_path"
+    FLIPPED_COUNTER_0 = "flipped_counter_0"
+    FLIPPED_CHAIN_0 = "flipped_chain_0"
+    FLIPPED_PATH_0 = "flipped_path_0"
+    FLIPPED_COUNTER_1 = "flipped_counter_1"
+    FLIPPED_CHAIN_1 = "flipped_chain_1"
+    FLIPPED_PATH_1 = "flipped_path_1"
+    FLIPPED_COUNTER_2 = "flipped_counter_2"
+    FLIPPED_CHAIN_2 = "flipped_chain_2"
+    FLIPPED_PATH_2 = "flipped_path_2"
+
+    FLIPPED_LAST_BYTE = "flipped_last_byte"
+    # Every string of the right lengths decodes, even these.
+    ZERO_SIGNATURE = "zero_signature"
+    MAX_SIGNATURE = "max_signature"
+    ZERO_PUBLIC_KEY_SEED = "zero_public_key_seed"
+    MAX_PUBLIC_KEY = "max_public_key"
+    SHORT = "short"
+    LONG = "long"
+    # The proof is the signature alone, without the public key.
+    PUBLIC_KEY_BEFORE_SIGNATURE = "public_key_before_signature"
+    PUBLIC_KEY_AFTER_SIGNATURE = "public_key_after_signature"
+    OTHER_KEY = "other_key"
+    FLIPPED_PUBLIC_KEY_SEED = "flipped_public_key_seed"
+    FLIPPED_PUBLIC_KEY_ROOT = "flipped_public_key_root"
+    # The verifier takes a key of the public key's length only.
+    PUBLIC_KEY_START_AS_KEY = "public_key_start_as_key"
+    PUBLIC_KEY_END_AS_KEY = "public_key_end_as_key"
+    HASHED_PUBLIC_KEY_AS_KEY = "hashed_public_key_as_key"
+    PADDED_PUBLIC_KEY_AS_KEY = "padded_public_key_as_key"
+    OTHER_MSG = "other_msg"
+    # The verifier takes a 40-byte `msg` only, signed as it is: not one
+    # signed padded to 40 bytes, nor one longer than the signed bytes.
+    PADDED_SHORT_MSG = "padded_short_msg"
+    MSG_41_BYTES = "msg_41_bytes"
+    # The same 80 bytes of key and `msg`, split otherwise by the length
+    # bytes.
+    KEY_32_MSG_48 = "key_32_msg_48"
+    KEY_48_MSG_32 = "key_48_msg_32"
+    # The valid input with one length byte raised: only that byte tells
+    # it apart from the valid input.
+    KEY_40_MSG_41 = "key_40_msg_41"
+    KEY_41_MSG_40 = "key_41_msg_40"
+
+    @classmethod
+    def verifier_name(cls) -> str:
+        """Return the verifier's name, which prefixes the case ids."""
+        return "leansphincs"
+
+    @property
+    def valid(self) -> bool:
+        """Return whether the proof holds."""
+        if self in LEANSPHINCS_VECTOR_PROOFS:
+            return LEANSPHINCS_VECTOR_PROOFS[self].valid
+        return self is LeanSphincsProof.VALID
+
+    def __call__(self, signer: EOA) -> Frame:  # noqa: ARG002
+        """Return `LEANSPHINCS_KEY`'s proof frame of this case."""
+        signature = bytes(LEANSPHINCS_SIGNATURE)
+        public_key = bytes(LEANSPHINCS_PUBLIC_KEY)
+        key = public_key
+        msg = bytes(WIDE_DIGEST)
+        proof_prefix = proof_suffix = b""
+        if self in LEANSPHINCS_VECTOR_PROOFS:
+            vector = LEANSPHINCS_VECTOR_PROOFS[self]
+            msg = bytes(vector.message)
+            key = bytes(vector.public_key)
+            signature = bytes(vector.signature)
+        elif self in LEANSPHINCS_FLIPPED_PART_PROOFS:
+            signature = with_flipped_bit(
+                signature, LEANSPHINCS_FLIPPED_PART_PROOFS[self]
+            )
+        else:
+            match self:
+                case LeanSphincsProof.VALID:
+                    return leansphincs_proof()
+                case LeanSphincsProof.FLIPPED_LAST_BYTE:
+                    signature = with_flipped_bit(signature, -1)
+                case LeanSphincsProof.ZERO_SIGNATURE:
+                    signature = bytes(len(signature))
+                case LeanSphincsProof.MAX_SIGNATURE:
+                    signature = b"\xff" * len(signature)
+                case LeanSphincsProof.ZERO_PUBLIC_KEY_SEED:
+                    # A zero key is malformed, so only the seed, the
+                    # first half of the public key, is zero.
+                    seed_length = len(public_key) // 2
+                    key = bytes(seed_length) + key[seed_length:]
+                case LeanSphincsProof.MAX_PUBLIC_KEY:
+                    key = b"\xff" * len(public_key)
+                case LeanSphincsProof.SHORT:
+                    signature = signature[:-1]
+                case LeanSphincsProof.LONG:
+                    signature = signature + b"\x00"
+                case LeanSphincsProof.PUBLIC_KEY_BEFORE_SIGNATURE:
+                    proof_prefix = public_key
+                case LeanSphincsProof.PUBLIC_KEY_AFTER_SIGNATURE:
+                    proof_suffix = public_key
+                case LeanSphincsProof.OTHER_KEY:
+                    key = bytes(LeanSphincsKey(b"\x22" * 32))
+                case LeanSphincsProof.FLIPPED_PUBLIC_KEY_SEED:
+                    key = with_flipped_bit(public_key, 0)
+                case LeanSphincsProof.FLIPPED_PUBLIC_KEY_ROOT:
+                    key = with_flipped_bit(public_key, -1)
+                case LeanSphincsProof.PUBLIC_KEY_START_AS_KEY:
+                    key = public_key[:32]
+                case LeanSphincsProof.PUBLIC_KEY_END_AS_KEY:
+                    key = public_key[-32:]
+                case LeanSphincsProof.HASHED_PUBLIC_KEY_AS_KEY:
+                    key = bytes(keccak256(public_key))
+                case LeanSphincsProof.PADDED_PUBLIC_KEY_AS_KEY:
+                    key = b"\x00" + public_key
+                case LeanSphincsProof.OTHER_MSG:
+                    msg = bytes(Hash(2)) + msg[32:]
+                case LeanSphincsProof.PADDED_SHORT_MSG:
+                    msg = msg[:32]
+                    signature = bytes(
+                        LEANSPHINCS_KEY.sign_message(msg + bytes(8))
+                    )
+                case LeanSphincsProof.MSG_41_BYTES:
+                    msg = msg + b"\x00"
+                case LeanSphincsProof.KEY_32_MSG_48:
+                    key, msg = (key + msg)[:32], (key + msg)[32:]
+                case LeanSphincsProof.KEY_48_MSG_32:
+                    key, msg = (key + msg)[:48], (key + msg)[48:]
+                case LeanSphincsProof.KEY_40_MSG_41:
+                    msg, signature = msg + signature[:1], signature[1:]
+                case LeanSphincsProof.KEY_41_MSG_40:
+                    key, msg, signature = (
+                        key + msg[:1],
+                        msg[1:] + signature[:1],
+                        signature[1:],
+                    )
+                case _:
+                    raise ValueError(self)
+        return leansphincs_proof(
+            key=key, msg=msg, proof=proof_prefix + signature + proof_suffix
+        )
+
+
+LEANSPHINCS_VECTOR_PROOFS: Dict[LeanSphincsProof, LeanSphincsVector] = {
+    LeanSphincsProof(name): vector
+    for name, vector in LEANSPHINCS_VECTORS.items()
+}
+"""The vector of each `LeanSphincsProof` case that is one."""
+
+LEANSPHINCS_FLIPPED_PART_PROOFS: Dict[LeanSphincsProof, int] = {
+    LeanSphincsProof(f"flipped_{part}"): offset
+    for part, offset in LEANSPHINCS_SIGNATURE_PARTS.items()
+}
+"""
+The offset of the bit each `LeanSphincsProof` case flipping a part of
+the signature flips.
+"""
 
 
 @pytest.mark.parametrize(
-    "verifier,variant",
+    "variant",
     [
-        *[
-            pytest.param("secp256k1", v, id=f"secp256k1-{v}")
-            for v in VALID_VARIANTS
-        ],
-        *[
-            pytest.param(
-                "secp256k1",
-                v,
-                id=f"secp256k1-{v}",
-                marks=pytest.mark.exception_test,
-            )
-            for v in (
-                "v_2",
-                "v_27",
-                "v_plus_27",
-                "r_zero",
-                "r_order",
-                "r_not_on_curve",
-                "s_zero",
-                "s_above_half_order",
-                "high_s",
-                "flipped_v",
-                "short",
-                "long",
-                "other_key",
-                "unpadded_key_high_bytes",
-                "other_msg",
-            )
-        ],
-        *[pytest.param("p256", v, id=f"p256-{v}") for v in VALID_VARIANTS],
-        *[
-            pytest.param(
-                "p256", v, id=f"p256-{v}", marks=pytest.mark.exception_test
-            )
-            for v in (
-                "r_zero",
-                "r_order",
-                "s_zero",
-                "s_above_half_order",
-                "high_s",
-                "off_curve",
-                "qx_field_prime",
-                "qy_field_prime",
-                "infinity",
-                "short",
-                "long",
-                "other_key",
-                "unpadded_key_high_bytes",
-                "other_msg",
-            )
-        ],
-        pytest.param("leansphincs", "valid", id="leansphincs-valid"),
-        *[
-            pytest.param(
-                "leansphincs",
-                v,
-                id=f"leansphincs-{v}",
-                marks=pytest.mark.exception_test,
-            )
-            for v in (
-                "flipped_randomizer",
-                "flipped_last_byte",
-                "short",
-                "long",
-                "other_key",
-                "other_key_top_byte",
-                "other_msg",
-            )
-        ],
+        *Secp256k1Proof.params(),
+        *LeanSphincsProof.params(),
     ],
 )
 def test_protocol_verifier_claims(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    verifier: str,
-    variant: str,
+    variant: ProofVariant,
 ) -> None:
     """
     Prove an explicit-digest claim with each protocol verifier: a valid
@@ -788,23 +840,168 @@ def test_protocol_verifier_claims(
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
-    signer = pre.fund_eoa(amount=0)
-    match verifier, variant:
-        case "secp256k1", "valid":
-            proof = Frame.proof(signer, msg=DIGEST)
-        case "secp256k1", _:
-            proof = secp256k1_invalid_proof(signer, variant)
-        case "p256", "valid":
-            proof = Frame.proof(P256_SIGNER, msg=DIGEST)
-        case "p256", _:
-            proof = p256_invalid_proof(variant)
-        case "leansphincs", "valid":
-            proof = leansphincs_proof()
-        case "leansphincs", _:
-            proof = leansphincs_invalid_proof(variant)
-        case _:
-            raise ValueError(verifier)
-    valid = variant in VALID_VARIANTS
+    proof = variant(pre.fund_eoa(amount=0))
+    tx = proving_tx(
+        sender,
+        target,
+        [proof],
+        error=None if variant.valid else INVALID_EXECUTION,
+    )
+    expect_outcome(state_test, pre, fork, sender, target, tx, variant.valid)
+
+
+class ZeroMsgSignature(StrEnum):
+    """What the proof of a claim with a zero `msg` is a signature of."""
+
+    SIG_HASH = "signs_sig_hash"
+    """
+    The signature hash, cut to the signer's message length: the only
+    proof that holds, and only if `msg` has the signer's length too.
+    """
+
+    ZERO_MSG = "signs_zero_msg"
+    """Zero bytes of the signer's message length, taken literally."""
+
+    PADDED_SIG_HASH = "signs_padded_sig_hash"
+    """
+    The signature hash cut to the claim's `msg` length, then right-padded
+    with zero bytes to the signer's message length.
+    """
+
+
+class PaddingSigner:
+    """
+    A signer of messages shorter than its key's: it right-pads each with
+    zero bytes to the key's message length before signing.
+    """
+
+    def __init__(self, signer: LeanSphincsKey, message_length: int) -> None:
+        self.signer = signer
+        self.message_length = message_length
+        self.signature_length = signer.signature_length
+        self.proof_verifier = signer.proof_verifier
+
+    def __bytes__(self) -> bytes:
+        """Return the key of the claims the padded key proves."""
+        return bytes(self.signer)
+
+    def sign_message(self, message: bytes) -> Bytes:
+        """Sign `message` padded to the key's message length."""
+        assert len(message) == self.message_length
+        padding = bytes(self.signer.message_length - len(message))
+        return self.signer.sign_message(message + padding)
+
+
+ZERO_MSG_SIGNER_LENGTHS: Dict[Address, int] = {
+    Spec.SECP256K1_VERIFIER: EOA.message_length,
+    Spec.LEANSPHINCS_VERIFIER: LeanSphincsKey.message_length,
+}
+"""The message length each protocol verifier's signer signs."""
+
+
+def zero_msg_case(
+    verifier: Address, msg_length: int, signature: ZeroMsgSignature
+) -> ParameterSet:
+    """
+    Return the case of a claim with a zero `msg` of `msg_length` bytes
+    under `verifier`, proved by `signature`, marked as an exception test
+    unless it holds.
+    """
+    name = (
+        "secp256k1" if verifier == Spec.SECP256K1_VERIFIER else "leansphincs"
+    )
+    valid = (
+        msg_length == ZERO_MSG_SIGNER_LENGTHS[verifier]
+        and signature == ZeroMsgSignature.SIG_HASH
+    )
+    return pytest.param(
+        verifier,
+        msg_length,
+        signature,
+        valid,
+        id=f"{name}-msg_{msg_length}-{signature}",
+        marks=() if valid else pytest.mark.exception_test,
+    )
+
+
+@pytest.mark.parametrize(
+    "verifier,msg_length,signature,valid",
+    [
+        zero_msg_case(Spec.SECP256K1_VERIFIER, 32, ZeroMsgSignature.SIG_HASH),
+        zero_msg_case(Spec.SECP256K1_VERIFIER, 32, ZeroMsgSignature.ZERO_MSG),
+        # Resolved to the 40-byte hash, then cut to its first 32 bytes.
+        zero_msg_case(Spec.SECP256K1_VERIFIER, 40, ZeroMsgSignature.SIG_HASH),
+        # Cut to 32 zero bytes, then resolved to the 32-byte hash.
+        zero_msg_case(Spec.SECP256K1_VERIFIER, 33, ZeroMsgSignature.SIG_HASH),
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 40, ZeroMsgSignature.SIG_HASH
+        ),
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 40, ZeroMsgSignature.ZERO_MSG
+        ),
+        # Resolved like a 40-byte zero `msg`, or cut to 40 bytes first.
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 41, ZeroMsgSignature.SIG_HASH
+        ),
+        # Cut to the 40 zero bytes the proof signs.
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 41, ZeroMsgSignature.ZERO_MSG
+        ),
+        # Padded to the 40 zero bytes the proof signs.
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 39, ZeroMsgSignature.ZERO_MSG
+        ),
+        # Resolved to the 32-byte hash, then padded to 40 bytes.
+        zero_msg_case(
+            Spec.LEANSPHINCS_VERIFIER, 32, ZeroMsgSignature.PADDED_SIG_HASH
+        ),
+    ],
+)
+def test_protocol_verifier_zero_msg_lengths(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    verifier: Address,
+    msg_length: int,
+    signature: ZeroMsgSignature,
+    valid: bool,
+) -> None:
+    """
+    Prove a claim with a zero `msg` with each protocol verifier. Only a
+    `msg` of the verifier's own length, standing for the signature hash
+    of that length, and a proof signing that hash hold.
+
+    The invalid cases target a client that resolves or verifies a zero
+    `msg` of the wrong length as if it had the verifier's: each proof
+    signs exactly what such a client would verify, so only checking the
+    claim's lengths rejects it.
+    """
+    sender = pre.fund_eoa()
+    target = body_target(pre)
+    signer: EOA | LeanSphincsKey = (
+        pre.fund_eoa(amount=0)
+        if verifier == Spec.SECP256K1_VERIFIER
+        else LEANSPHINCS_KEY
+    )
+    assert signer.proof_verifier == verifier
+    assert signer.message_length == ZERO_MSG_SIGNER_LENGTHS[verifier]
+
+    if signature == ZeroMsgSignature.SIG_HASH:
+        # Filled in over the signature hash when the transaction is signed.
+        proof_bytes = bytes(signer.signature_length)
+        signed_by: Any = signer
+    elif signature == ZeroMsgSignature.ZERO_MSG:
+        proof_bytes = signer.sign_message(bytes(signer.message_length))
+        signed_by = None
+    elif signature == ZeroMsgSignature.PADDED_SIG_HASH:
+        assert isinstance(signer, LeanSphincsKey)
+        proof_bytes = bytes(signer.signature_length)
+        signed_by = PaddingSigner(signer, msg_length)
+    else:
+        raise ValueError(signature)
+
+    proof = Frame.proof(signer, msg=bytes(msg_length), proof=proof_bytes)
+    proof.signed_by = signed_by
     tx = proving_tx(
         sender,
         target,
@@ -818,7 +1015,6 @@ def test_protocol_verifier_claims(
     "verifier",
     [
         pytest.param(Spec.SECP256K1_VERIFIER, id="secp256k1"),
-        pytest.param(Spec.P256_VERIFIER, id="p256"),
         pytest.param(Spec.LEANSPHINCS_VERIFIER, id="leansphincs"),
     ],
 )
@@ -856,8 +1052,6 @@ def test_protocol_verifier_gas(
         proof = Frame.proof(
             pre.fund_eoa(amount=0), msg=DIGEST, gas_limit=gas_limit
         )
-    elif verifier == Spec.P256_VERIFIER:
-        proof = Frame.proof(P256_SIGNER, msg=DIGEST, gas_limit=gas_limit)
     else:
         proof = leansphincs_proof(gas_limit=gas_limit)
     valid = gas_delta is not None and gas_delta >= 0
@@ -1087,17 +1281,38 @@ def test_proof_frame_warms_nothing_for_later_proofs(
     expect_outcome(state_test, pre, fork, sender, target, tx, False)
 
 
+@pytest.mark.parametrize(
+    "calls_precompile",
+    [
+        pytest.param(False, id="verifier_stops"),
+        pytest.param(True, id="verifier_calls_precompile"),
+    ],
+)
 def test_proof_frame_warms_nothing_for_later_frames(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    calls_precompile: bool,
 ) -> None:
     """
     Measure a body frame's access to a contract verifier as cold after a
-    proof frame called it.
+    proof frame called it, also when the verifier made a call of its own
+    to a precompile.
     """
     sender = pre.fund_eoa()
-    verifier = accepting_verifier(pre)
+    if calls_precompile:
+        # The claim fails unless the call succeeds, so a valid
+        # transaction shows the verifier made it.
+        verifier = accepting_verifier(
+            pre,
+            Conditional(
+                condition=Op.STATICCALL(Op.GAS, 0x04, 0, 32, 0, 32),
+                if_true=Op.STOP,
+                if_false=Op.REVERT(0, 0),
+            ),
+        )
+    else:
+        verifier = accepting_verifier(pre)
     probe_code = (
         Op.GAS
         + Op.POP(Op.EXTCODESIZE(verifier))
@@ -1170,27 +1385,6 @@ def test_protocol_verifier_cold_after_its_proof_frame(
     )
 
 
-def self_verifying_sender(pre: Alloc) -> Tuple[Address, Bytecode]:
-    """
-    Deploy a contract sender that proves the claim `(sender, 1, DIGEST)`
-    itself and approves once `HASCLAIM` finds it, and return it with the
-    code its proof frame runs.
-    """
-    verifier_path = (
-        Op.JUMPI(Op.ADD(Op.PC, 0), Op.CALLDATASIZE) + Op.JUMPDEST + Op.STOP
-    )
-    code = Conditional(
-        condition=Op.CALLDATASIZE,
-        if_true=Op.STOP,
-        if_false=Conditional(
-            condition=Op.HASCLAIM(Op.ADDRESS, Hash(1), DIGEST),
-            if_true=APPROVE_ALL,
-            if_false=Op.REVERT(0, 0),
-        ),
-    )
-    return pre.deploy_contract(code=code, balance=10**18), verifier_path
-
-
 @pytest.mark.parametrize(
     "gas_delta",
     [
@@ -1205,12 +1399,24 @@ def test_sender_as_verifier(
     gas_delta: int,
 ) -> None:
     """
-    Name the sender as a proof frame's verifier: its code runs in the
-    pure context, its entry access is charged as cold although the
-    sender is warm in every other frame, and `HASCLAIM` finds the claim
-    under the sender as its verifier.
+    Resolve a proof frame with an empty target to the sender, whose code
+    is then the verifier: it runs in the pure context, its entry access
+    is charged as cold although the sender is warm in every other frame,
+    and `HASCLAIM` finds the claim under the sender as its verifier.
     """
-    sender, verifier_path = self_verifying_sender(pre)
+    verifier_path = (
+        Op.JUMPI(Op.ADD(Op.PC, 0), Op.CALLDATASIZE) + Op.JUMPDEST + Op.STOP
+    )
+    code = Conditional(
+        condition=Op.CALLDATASIZE,
+        if_true=Op.STOP,
+        if_false=Conditional(
+            condition=has_claim(Op.ADDRESS, bytes(Hash(1)), bytes(DIGEST)),
+            if_true=APPROVE_ALL,
+            if_false=Op.REVERT(0, 0),
+        ),
+    )
+    sender = pre.deploy_contract(code=code, balance=10**18)
     target = body_target(pre)
     valid = gas_delta >= 0
     tx = Transaction(
@@ -1221,7 +1427,6 @@ def test_sender_as_verifier(
                 key=Hash(1),
                 msg=DIGEST,
                 proof=b"",
-                target=sender,
                 code=verifier_path,
                 gas_limit_delta=gas_delta,
             ),
@@ -1246,44 +1451,12 @@ def test_sender_as_verifier(
     )
 
 
-@pytest.mark.exception_test
-def test_sender_as_verifier_with_approve_execution(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    fork: Fork,
-) -> None:
-    """
-    Reject a proof frame that sets `APPROVE_EXECUTION`, even though it
-    targets the sender, as an approving frame must.
-    """
-    sender, verifier_path = self_verifying_sender(pre)
-    target = body_target(pre)
-    proof = Frame.proof(
-        key=Hash(1),
-        msg=DIGEST,
-        proof=b"",
-        target=sender,
-        code=verifier_path,
-    )
-    proof.flags = HexNumber(FrameFlag.APPROVE_EXECUTION)
-    tx = Transaction(
-        sender=sender,
-        nonce=1,
-        frames=[proof, Frame.verify(pin_gas=False), body(target)],
-        error=INVALID_FORMAT,
-    ).resolve_frames(fork, pin_total_gas=False)
-    state_test(
-        pre=pre,
-        tx=tx,
-        post={sender: Account(nonce=1), target: Account(storage={})},
-    )
-
-
 @pytest.mark.parametrize(
     "verifier_kind",
     [
         pytest.param("empty_account", id="empty_account"),
         pytest.param("nonexistent", id="nonexistent"),
+        pytest.param("sender_default", id="sender_resolved"),
         pytest.param("delegated", id="delegated_to_accepting"),
         pytest.param("delegated_to_identity", id="delegated_to_identity"),
     ],
@@ -1309,6 +1482,10 @@ def test_contract_verifier_without_code(
             proof = contract_proof(pre.fund_eoa(amount=1))
         case "nonexistent":
             proof = contract_proof(Address(0xDEAD0001))
+        case "sender_default":
+            # An empty target resolves to the sender, an EOA.
+            proof = contract_proof(sender)
+            proof.target = None
         case "delegated":
             proof = contract_proof(
                 pre.fund_eoa(delegation=accepting_verifier(pre))
@@ -1343,53 +1520,92 @@ def test_verifier_delegated_to_protocol_verifier(
     expect_outcome(state_test, pre, fork, sender, target, tx, False)
 
 
+class EchoSigner:
+    """
+    A signer whose signature of a message is the message itself, so the
+    proof of a claim over a signature hash is that hash.
+    """
+
+    proof_verifier: Address | None = None
+
+    def __init__(self, message_length: int) -> None:
+        self.message_length = message_length
+        self.signature_length = message_length
+
+    def __bytes__(self) -> bytes:
+        """Return the key of the claims this signer proves."""
+        return bytes(Hash(1))
+
+    def sign_message(self, message: bytes) -> Bytes:
+        """Return `message`, of `message_length` bytes, as it is."""
+        assert len(message) == self.message_length
+        return Bytes(message)
+
+
 @pytest.mark.parametrize(
-    "msg_zero",
-    [pytest.param(True, id="sig_hash"), pytest.param(False, id="digest")],
+    "msg",
+    [
+        pytest.param(bytes(32), id="sig_hash"),
+        pytest.param(bytes(Spec.WIDE_SIG_HASH_LENGTH), id="wide_sig_hash"),
+        pytest.param(bytes(DIGEST), id="digest"),
+        pytest.param(bytes(WIDE_DIGEST), id="wide_digest"),
+        pytest.param(bytes(39) + b"\x01", id="zero_40_bytes_but_last"),
+        pytest.param(bytes(33), id="zero_33_bytes"),
+        pytest.param(bytes(39), id="zero_39_bytes"),
+        pytest.param(bytes(41), id="zero_41_bytes"),
+        pytest.param(bytes(64), id="zero_64_bytes"),
+    ],
 )
 def test_contract_verifier_calldata(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    msg_zero: bool,
+    msg: bytes,
 ) -> None:
     """
-    Call a contract verifier with `key || msg || proof`, the canonical
-    signature hash standing in for a zero `msg`, with no value, as the
-    entry point.
+    Call a contract verifier with the claim `k || m || key || msg` and
+    the proof after it, with no value, as the entry point. A zero `msg`
+    of 32 or 40 bytes reaches the verifier as the signature hash of its
+    length, and any other `msg` as it is.
+
+    The proof is the `msg` the verifier should get, the signature hash
+    itself where `msg` stands for one, and the verifier compares the two
+    byte for byte.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
-    proof_bytes = b"\xab" * 40
-    checks = Op.EQ(Op.CALLDATASIZE, 64 + len(proof_bytes))
-    code = (
-        Op.JUMPI(0x80, Op.ISZERO(checks))
-        + Op.JUMPI(0x80, Op.ISZERO(Op.EQ(Op.CALLDATALOAD(0), 1)))
-        + Op.JUMPI(0x80, Op.CALLVALUE)
-        + (
-            Op.JUMPI(0x80, Op.ISZERO(Op.CALLDATALOAD(32)))
-            if msg_zero
-            else Op.JUMPI(
-                0x80, Op.ISZERO(Op.EQ(Op.CALLDATALOAD(32), Hash(DIGEST)))
-            )
-        )
-        + Op.JUMPI(
-            0x80,
-            Op.ISZERO(
-                Op.EQ(
-                    Op.CALLDATALOAD(64),
-                    int.from_bytes(proof_bytes[:32], "big"),
-                )
-            ),
-        )
-        + Op.STOP
+    claim = encode_claim(Hash(1), msg)
+    proof_start = len(claim)
+    msg_start = proof_start - len(msg)
+    checks = [
+        Op.EQ(Op.CALLDATASIZE, len(claim) + len(msg)),
+        Op.EQ(
+            Op.SHR(240, Op.CALLDATALOAD(0)), int.from_bytes(claim[:2], "big")
+        ),
+        Op.EQ(Op.CALLDATALOAD(Spec.CLAIM_LENGTHS_SIZE), 1),
+        Op.ISZERO(Op.CALLVALUE),
+        # The first and the last word of `msg` cover all of its bytes.
+        Op.EQ(Op.CALLDATALOAD(msg_start), Op.CALLDATALOAD(proof_start)),
+        Op.EQ(
+            Op.CALLDATALOAD(proof_start - 32),
+            Op.CALLDATALOAD(proof_start + len(msg) - 32),
+        ),
+    ]
+    condition = checks[0]
+    for check in checks[1:]:
+        condition = Op.AND(condition, check)
+    verifier = accepting_verifier(
+        pre,
+        Conditional(
+            condition=condition, if_true=Op.STOP, if_false=Op.REVERT(0, 0)
+        ),
     )
-    assert len(code) <= 0x80
-    code = code + Op.JUMPDEST * (0x80 - len(code) + 1) + Op.REVERT(0, 0)
-    verifier = accepting_verifier(pre, code)
-    proof = contract_proof(
-        verifier, proof=proof_bytes, msg=None if msg_zero else DIGEST
-    )
+    if resolves_literally(msg):
+        proof = contract_proof(verifier, proof=msg, msg=msg)
+    else:
+        proof = Frame.proof(
+            EchoSigner(len(msg)), target=verifier, gas_limit=100_000
+        )
     tx = proving_tx(sender, target, [proof])
     expect_outcome(state_test, pre, fork, sender, target, tx, True)
 
@@ -1472,7 +1688,7 @@ def test_contract_verifier_wrapping_signature_precompile(
         proof_bytes = (27 + signature[0]).to_bytes(32, "big") + signature[1:]
         key = Hash(signer, left_padding=True)
         code: Bytecode = (
-            Op.CALLDATACOPY(0, 32, 128)
+            Op.CALLDATACOPY(0, 34, 128)
             + Op.POP(
                 Op.STATICCALL(
                     gas=Op.GAS,
@@ -1484,7 +1700,7 @@ def test_contract_verifier_wrapping_signature_precompile(
                 )
             )
             + Conditional(
-                condition=Op.EQ(Op.MLOAD(128), Op.CALLDATALOAD(0)),
+                condition=Op.EQ(Op.MLOAD(128), Op.CALLDATALOAD(2)),
                 if_true=Op.STOP,
                 if_false=Op.REVERT(0, 0),
             )
@@ -1494,7 +1710,7 @@ def test_contract_verifier_wrapping_signature_precompile(
         proof_bytes = bytes(P256_SIGNER.sign_message(signed))
         key = Hash(p256_key(proof_bytes))
         code = (
-            Op.CALLDATACOPY(0, 32, 160)
+            Op.CALLDATACOPY(0, 34, 160)
             + Op.POP(
                 Op.STATICCALL(
                     gas=Op.GAS,
@@ -1510,7 +1726,7 @@ def test_contract_verifier_wrapping_signature_precompile(
                     Op.EQ(Op.MLOAD(160), 1),
                     Op.EQ(
                         Op.AND(Op.SHA3(96, 64), 2**160 - 1),
-                        Op.CALLDATALOAD(0),
+                        Op.CALLDATALOAD(2),
                     ),
                 ),
                 if_true=Op.STOP,
@@ -1623,7 +1839,7 @@ def pure_context_verifier_code(op: Opcode) -> Bytecode:
     if op in PURE_CONTEXT_ADMITTED_OP_CODE:
         return PURE_CONTEXT_ADMITTED_OP_CODE[op]
     # Read the `VERIFY` frame of `proving_tx`, frame 2, whose data other
-    # frames may read: reading a proof frame halts every reader.
+    # frames may read: a proof frame's data halts every reader.
     if op == Op.FRAMEDATALOAD:
         return Op.POP(Op.FRAMEDATALOAD(offset=0, frame_index=2)) + Op.STOP
     if op == Op.FRAMEDATACOPY:
@@ -1845,15 +2061,18 @@ def test_sig_hash_elides_proofs(
     proof_bytes: bytes,
 ) -> None:
     """
-    Read the canonical signature hash, which elides each proof to its
-    length, and price the proof by its length alone.
+    Sign the canonical signature hash, which elides each proof to its
+    length, test for the sender's claim over it, and price the proof by
+    its length alone.
 
     The variants share one hash, so a relayer can swap a proof for
     another of the same length without changing it.
     """
     sender = pre.fund_eoa()
     verifier = accepting_verifier(pre)
-    recorder_code = Op.SSTORE(0, Op.TXPARAM(Spec.TXPARAM_SIG_HASH)) + Op.STOP
+    recorder_code = (
+        Op.SSTORE(0, has_claim(Spec.SECP256K1_VERIFIER, sender)) + Op.STOP
+    )
     recorder = pre.deploy_contract(code=recorder_code)
 
     def build(proof: bytes) -> Transaction:
@@ -1869,7 +2088,7 @@ def test_sig_hash_elides_proofs(
         )
 
     tx = build(proof_bytes).resolve_frames(fork)
-    other = build(bytes(b ^ 0x5A for b in proof_bytes)).resolve_frames(fork)
+    other = build(bytes(b ^ 0x5A for b in proof_bytes))
     sig_hash = tx.signature_hash
     other_sig_hash = other.signature_hash
     assert sig_hash == other_sig_hash
@@ -1878,7 +2097,7 @@ def test_sig_hash_elides_proofs(
         pre=pre,
         tx=tx,
         post={
-            recorder: Account(storage={0: sig_hash}),
+            recorder: Account(storage={0: 1}),
             sender: Account(
                 nonce=1,
                 balance_change=-GasFee(
@@ -1901,13 +2120,20 @@ def test_sig_hash_covers_proof_claims(
 ) -> None:
     """
     Sign the canonical signature hash with a second secp256k1 proof that
-    elides its own proof but commits to its claim and length, and read
-    the hash it signs.
+    elides its own proof but commits to its claim and length, and test
+    for the claims of both signers.
     """
     sender = pre.fund_eoa()
     other = pre.fund_eoa(amount=0)
     recorder = pre.deploy_contract(
-        code=Op.SSTORE(0, Op.TXPARAM(Spec.TXPARAM_SIG_HASH)) + Op.STOP
+        code=Op.SSTORE(0, has_claim(Spec.SECP256K1_VERIFIER, sender))
+        + Op.SSTORE(
+            1,
+            has_claim(
+                Spec.SECP256K1_VERIFIER, other, None if msg_zero else DIGEST
+            ),
+        )
+        + Op.STOP
     )
     tx = Transaction(
         sender=sender,
@@ -1921,7 +2147,7 @@ def test_sig_hash_covers_proof_claims(
     state_test(
         pre=pre,
         tx=tx,
-        post={recorder: Account(storage={0: tx.signature_hash})},
+        post={recorder: Account(storage={0: 1, 1: 1})},
     )
 
 
@@ -2003,17 +2229,21 @@ def test_default_code_claim(
         case "explicit_msg":
             proofs = [Frame.proof(sender, msg=DIGEST)]
         case "p256_proof":
-            proofs = [Frame.proof(P256_SIGNER)]
+            proofs = [
+                Frame.proof(
+                    P256_SIGNER,
+                    target=pre.deploy_contract(P256_CONTRACT_VERIFIER_CODE),
+                )
+            ]
         case "contract_verifier":
-            proof = contract_proof(
-                accepting_verifier(pre),
-                msg=None,
-            )
-            assert proof.claim is not None
-            proof.claim = proof.claim.copy(
-                key=Hash(bytes(sender), left_padding=True)
-            )
-            proofs = [proof]
+            proofs = [
+                Frame.proof(
+                    key=sender,
+                    proof=b"",
+                    target=accepting_verifier(pre),
+                    gas_limit=100_000,
+                )
+            ]
         case _:
             raise ValueError(case)
     tx = Transaction(
@@ -2185,8 +2415,9 @@ def test_default_code_of_p256_account(
     """
     Refuse to approve through the default code for a code-less sender
     whose address is that of a P-256 key, although the transaction
-    proves the key's claim over the canonical signature hash under the
-    P-256 verifier: the default code tests for a secp256k1 claim only.
+    proves the key's claim over the canonical signature hash under a
+    P-256 contract verifier: the default code tests for a secp256k1
+    claim only.
     """
     sender = Address(P256_SIGNER)
     pre.fund_address(sender, 10**18)
@@ -2195,7 +2426,10 @@ def test_default_code_of_p256_account(
         sender=sender,
         nonce=0,
         frames=[
-            Frame.proof(P256_SIGNER),
+            Frame.proof(
+                P256_SIGNER,
+                target=pre.deploy_contract(P256_CONTRACT_VERIFIER_CODE),
+            ),
             Frame.verify(),
             Frame.sender(target=target),
         ],
@@ -2255,8 +2489,8 @@ def test_frameparam_of_proof_frames(
 ) -> None:
     """
     Read a proof frame's fields with `FRAMEPARAM`, for a contract
-    verifier and a protocol verifier: its full data length, its mode,
-    flags and value, its success, and its full budget as gas used.
+    verifier and a protocol verifier: its full data length, its mode and
+    flags, its success, and its full budget as gas used.
     """
     sender = pre.fund_eoa()
     verifier = accepting_verifier(pre)
@@ -2265,9 +2499,10 @@ def test_frameparam_of_proof_frames(
         Spec.FRAMEPARAM_RESOLVED_TARGET: verifier,
         Spec.FRAMEPARAM_EXECUTION_GAS_LIMIT: 50_000,
         Spec.FRAMEPARAM_MODE: int(Spec.MODE_PROOF),
+        # A proof frame sets no flags, so the slot is pre-set to a
+        # sentinel that only the read clears.
         Spec.FRAMEPARAM_FLAGS: 0,
-        Spec.FRAMEPARAM_VALUE: 0,
-        Spec.FRAMEPARAM_DATA_LENGTH: 74,
+        Spec.FRAMEPARAM_DATA_LENGTH: Spec.MIN_CLAIM_LENGTH + 10,
         Spec.FRAMEPARAM_STATUS: int(Spec.STATUS_SUCCESS),
         Spec.FRAMEPARAM_STATE_GAS_LIMIT: 0,
         Spec.FRAMEPARAM_EXECUTION_GAS_USED: 50_000,
@@ -2281,7 +2516,7 @@ def test_frameparam_of_proof_frames(
         Spec.FRAMEPARAM_EXECUTION_GAS_LIMIT: sender_proof.gas_limit,
         Spec.FRAMEPARAM_MODE: int(Spec.MODE_PROOF),
         Spec.FRAMEPARAM_DATA_LENGTH: (
-            Spec.PROOF_CLAIM_LENGTH + sender.signature_length
+            Spec.MIN_CLAIM_LENGTH + sender.signature_length
         ),
         Spec.FRAMEPARAM_STATUS: int(Spec.STATUS_SUCCESS),
         Spec.FRAMEPARAM_EXECUTION_GAS_USED: sender_proof.gas_limit,
@@ -2291,11 +2526,8 @@ def test_frameparam_of_proof_frames(
         code += Op.SSTORE(param, Op.FRAMEPARAM(1, param))
     for param in sender_proof_params:
         code += Op.SSTORE(sender_proof_slots + param, Op.FRAMEPARAM(0, param))
-    # A slot that should read zero is pre-set to a sentinel only the read
-    # clears.
     recorder = pre.deploy_contract(
-        code=code + Op.STOP,
-        storage={param: 0xFF for param, value in params.items() if value == 0},
+        code=code + Op.STOP, storage={Spec.FRAMEPARAM_FLAGS: 0xFF}
     )
     tx = Transaction(
         sender=sender,
@@ -2346,29 +2578,34 @@ def test_verify_frame_cannot_read_proof(
     read: str,
 ) -> None:
     """
-    Halt a `VERIFY` frame reading a proof frame, which has no data, even
-    with a zero-length copy, invalidating the transaction: only its verifier
+    Halt a `VERIFY` frame reading a proof frame's data, even with a
+    zero-length copy, invalidating the transaction: only its verifier
     receives the proof. The account approves when a read returns the
     encoded data, so a read that does not halt validates the transaction.
     """
     proof_word = 0x5A
-    data_length = Spec.PROOF_CLAIM_LENGTH + 1
+    key_start = Spec.CLAIM_LENGTHS_SIZE
+    msg_start = key_start + 32
+    proof_start = Spec.MIN_CLAIM_LENGTH
+    data_length = proof_start + 1
     match read:
         case "load_key":
             check: Bytecode = Op.JUMPI(
-                0x40, Op.EQ(Op.FRAMEDATALOAD(offset=0, frame_index=0), 1)
+                0x40,
+                Op.EQ(Op.FRAMEDATALOAD(offset=key_start, frame_index=0), 1),
             )
         case "load_proof":
             check = Op.JUMPI(
                 0x40,
                 Op.EQ(
-                    Op.FRAMEDATALOAD(offset=64, frame_index=0),
+                    Op.FRAMEDATALOAD(offset=proof_start, frame_index=0),
                     proof_word << 248,
                 ),
             )
         case "load_msg":
             check = Op.JUMPI(
-                0x40, Op.ISZERO(Op.FRAMEDATALOAD(offset=32, frame_index=0))
+                0x40,
+                Op.ISZERO(Op.FRAMEDATALOAD(offset=msg_start, frame_index=0)),
             )
         case "load_past_end":
             check = Op.JUMPI(
@@ -2383,7 +2620,7 @@ def test_verify_frame_cannot_read_proof(
         case "copy_empty":
             check = Op.FRAMEDATACOPY(0, 0, 0, 0) + Op.JUMP(0x40)
         case "copy_key":
-            check = Op.FRAMEDATACOPY(0, 0, 32, 0) + Op.JUMPI(
+            check = Op.FRAMEDATACOPY(0, key_start, 32, 0) + Op.JUMPI(
                 0x40, Op.EQ(Op.MLOAD(0), 1)
             )
         case "copy_past_end":
@@ -2393,7 +2630,7 @@ def test_verify_frame_cannot_read_proof(
                 + Op.JUMPI(0x40, Op.EQ(Op.MLOAD(0), proof_word << 248))
             )
         case "copy_proof":
-            check = Op.FRAMEDATACOPY(0, 64, 1, 0) + Op.JUMPI(
+            check = Op.FRAMEDATACOPY(0, proof_start, 1, 0) + Op.JUMPI(
                 0x40, Op.EQ(Op.MLOAD(0), proof_word << 248)
             )
         case _:
@@ -2434,7 +2671,10 @@ def test_verify_frame_cannot_read_proof_in_nested_call(
     """
     proof_word = 0x5A
     reader = pre.deploy_contract(
-        code=Op.MSTORE(0, Op.FRAMEDATALOAD(offset=64, frame_index=0))
+        code=Op.MSTORE(
+            0,
+            Op.FRAMEDATALOAD(offset=Spec.MIN_CLAIM_LENGTH, frame_index=0),
+        )
         + Op.RETURN(0, 32)
     )
     code = Op.POP(Op.STATICCALL(Op.GAS, reader, 0, 0, 0, 32)) + Conditional(
@@ -2482,8 +2722,8 @@ def test_non_verify_frame_cannot_read_proof(
     opcode: str,
 ) -> None:
     """
-    Halt a non-`VERIFY` frame reading a proof frame, which has no data,
-    even with a zero-length copy; the frame fails alone, forfeiting its budget.
+    Halt a non-`VERIFY` frame reading a proof frame's data, even with a
+    zero-length copy; the frame fails alone, forfeiting its budget.
     """
     sender = pre.fund_eoa()
     match opcode:
@@ -2530,8 +2770,7 @@ def test_non_verify_frame_cannot_read_proof_in_nested_call(
 ) -> None:
     """
     Halt a contract that a non-`VERIFY` frame calls when it reads a
-    proof frame, which has no data: the call fails alone and the frame
-    carries on.
+    proof frame's data: the call fails alone and the frame carries on.
     """
     sender = pre.fund_eoa()
     reader = pre.deploy_contract(
@@ -2584,13 +2823,6 @@ def test_receipts_of_several_proof_frames(
             msg=DIGEST,
             gas_limit=PROTOCOL_VERIFIER_ENTRY_GAS
             + Spec.SECP256K1_VERIFIER_GAS
-            + surplus,
-        ),
-        Frame.proof(
-            P256_SIGNER,
-            msg=DIGEST,
-            gas_limit=PROTOCOL_VERIFIER_ENTRY_GAS
-            + Spec.P256_VERIFIER_GAS
             + surplus,
         ),
         leansphincs_proof(
@@ -2719,34 +2951,64 @@ def test_protocol_verifier_in_several_transactions(
     )
 
 
-PRECOMPILE_INPUT_PROOF = bytes(148) + b"\x01"
+def curve_point_after(prefix: bytes) -> bytes:
+    """
+    Return `x || y`, each a word, of the first point of the `ecAdd` curve
+    whose `x` starts with `prefix`.
+    """
+    start = int.from_bytes(prefix.ljust(32, b"\x00"), "big")
+    for x in range(start + 1, start + 2**16):
+        y_squared = (x**3 + 3) % Spec196.P
+        y = pow(y_squared, (Spec196.P + 1) // 4, Spec196.P)
+        if y * y % Spec196.P == y_squared:
+            return x.to_bytes(32, "big") + y.to_bytes(32, "big")
+    raise AssertionError("no point found")
+
+
+PRECOMPILE_INPUT_POINT = curve_point_after(
+    bytes([Spec.MIN_CLAIM_FIELD_LENGTH] * Spec.CLAIM_LENGTHS_SIZE)
+)
 """
-Proof that, after the key 1 and the `msg` 2, makes an input many
-precompiles succeed on: `ecAdd` and `ecMul` read the point (1, 2),
-`BLAKE2F` reads zero rounds and a final block flag in 213 bytes, and
-others succeed whatever they are given.
+A point of the `ecAdd` curve whose `x` starts with the length bytes of a
+claim of a 32-byte key and `msg`.
+"""
+
+PRECOMPILE_INPUT_KEY = Hash(PRECOMPILE_INPUT_POINT[2:34])
+PRECOMPILE_INPUT_MSG = Hash(PRECOMPILE_INPUT_POINT[34:] + bytes(2))
+PRECOMPILE_INPUT_PROOF = bytes(192 - 2 - 32 - 32)
+"""
+Proof that, after `PRECOMPILE_INPUT_KEY` and `PRECOMPILE_INPUT_MSG`,
+makes an input many precompiles succeed on: `ecAdd` adds the point at
+infinity to `PRECOMPILE_INPUT_POINT`, `ecMul` multiplies it by zero,
+`ecPairing` pairs it with the point at infinity, and others succeed
+whatever they are given. The length bytes leading every claim make
+`MODEXP` read lengths and `BLAKE2F` rounds too large for any input.
 """
 
 
 @pytest.mark.exception_test
 @pytest.mark.with_all_precompiles
+@with_code_at_precompile
 def test_other_precompile_as_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     precompile: Address,
+    precompile_code: CodeAt,
 ) -> None:
     """
     Fail the claim of a proof frame whose verifier is an active
     precompile: the frame halts whether or not the precompile would
     succeed, since no precompile takes `key || msg || proof` and some
-    succeed on any input.
+    succeed on any input. Code at the precompile's address, which
+    would succeed, does not run.
     """
+    place_code_at(pre, precompile, precompile_code, code=Op.STOP)
     sender = pre.fund_eoa()
     target = body_target(pre)
     proof = Frame.proof(
-        key=Hash(1),
-        msg=Hash(2),
+        key=PRECOMPILE_INPUT_KEY,
+        msg=PRECOMPILE_INPUT_MSG,
         proof=PRECOMPILE_INPUT_PROOF,
         target=precompile,
         gas_limit=1_000_000,

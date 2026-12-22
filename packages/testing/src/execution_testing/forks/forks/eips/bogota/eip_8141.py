@@ -10,14 +10,20 @@ https://eips.ethereum.org/EIPS/eip-8141
 from dataclasses import replace
 from typing import Callable, Dict, List, Mapping, Sequence
 
+from ethereum_types.numeric import Uint
+
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
+    MAX_CLAIM_LENGTH,
+    MIN_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     Address,
     Bytes,
+    claim_length,
+    encoded_size,
 )
 from execution_testing.base_types.conversions import BytesConvertible
+from execution_testing.base_types.frame_types import FrameMode
 from execution_testing.vm import OpcodeBase, Opcodes
 
 from ....base_fork import (
@@ -29,10 +35,13 @@ from ....base_fork import (
 )
 from ....gas_costs import GasCosts
 
+ENTRY_POINT_ADDRESS = 0xAA
 EXPIRY_VERIFIER_ADDRESS = 0x81413F0CF12E9B6A49B1D0439E081C577D57FFFF
 EXPIRY_VERIFIER_BYTECODE = bytes.fromhex(
     "60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd"
 )
+
+PROOF_FRAME_MODE = 3
 
 
 class _DatalessFrame:
@@ -43,8 +52,8 @@ class _DatalessFrame:
     state_gas_limit = 0
     value = 0
     target = None
-    proof_claim = b""
-    proof_length = None
+    mode = 0
+    flags = 0
 
 
 _DATALESS_FRAME = _DatalessFrame()
@@ -76,16 +85,28 @@ class EIP8141(BaseFork):
     @classmethod
     def protocol_verifiers(cls) -> List[Address]:
         """
-        Add the secp256k1, P-256 and leanSPHINCS protocol verifiers.
+        Add the secp256k1 and leanSPHINCS protocol verifiers.
 
         They are not precompiles: each is valid only as the verifier of
         a proof frame, and any other message call to one halts.
         """
         return [
             SECP256K1_VERIFIER,
-            P256_VERIFIER,
             LEANSPHINCS_VERIFIER,
         ] + super(EIP8141, cls).protocol_verifiers()
+
+    @classmethod
+    def frame_modes(cls) -> List[FrameMode]:
+        """
+        Add the four modes of a frame: `DEFAULT`, `VERIFY`, `SENDER`
+        and `PROOF`.
+        """
+        return [
+            FrameMode.DEFAULT,
+            FrameMode.VERIFY,
+            FrameMode.SENDER,
+            FrameMode.PROOF,
+        ] + super(EIP8141, cls).frame_modes()
 
     @classmethod
     def gas_costs(cls) -> GasCosts:
@@ -97,9 +118,9 @@ class EIP8141(BaseFork):
             super(EIP8141, cls).gas_costs(),
             TX_FRAME_INTRINSIC=12_000,
             TX_PER_FRAME=475,
+            TX_FRAME_PROOF_FLOOR_PER_BYTE=48,
             PROTOCOL_VERIFIER_SECP256K1=3_000,
-            PROTOCOL_VERIFIER_P256=6_900,
-            PROTOCOL_VERIFIER_LEANSPHINCS=13_200,
+            PROTOCOL_VERIFIER_LEANSPHINCS=23_500,
         )
 
     @classmethod
@@ -112,17 +133,30 @@ class EIP8141(BaseFork):
         `FRAMEDATACOPY` follows the `CALLDATACOPY`
         shape: the opcode instance must carry copy-size and memory-size
         metadata. `APPROVE` follows the `REVERT` shape: only its
-        return-data region's memory expansion is charged.
+        return-data region's memory expansion is charged. `HASCLAIM`
+        copies its claim slice the same way when its `data_size` is the
+        length of a claim, and otherwise charges only its base cost.
         """
         gas_costs = cls.gas_costs()
         memory_expansion_calculator = cls.memory_expansion_gas_calculator()
         base_map = super(EIP8141, cls).opcode_gas_map()
+        claim_copy_gas = cls._with_memory_expansion(
+            cls._with_data_copy(gas_costs.VERY_LOW, gas_costs),
+            memory_expansion_calculator,
+        )
+
+        def hasclaim_gas(opcode: OpcodeBase) -> int:
+            length = opcode.metadata["data_size"]
+            if MIN_CLAIM_LENGTH <= length <= MAX_CLAIM_LENGTH:
+                return claim_copy_gas(opcode)
+            return gas_costs.VERY_LOW
+
         return {
             **base_map,
             Opcodes.TXPARAM: gas_costs.BASE,
             Opcodes.FRAMEDATALOAD: gas_costs.VERY_LOW,
             Opcodes.FRAMEPARAM: gas_costs.BASE,
-            Opcodes.HASCLAIM: gas_costs.VERY_LOW,
+            Opcodes.HASCLAIM: hasclaim_gas,
             Opcodes.FRAMEDATACOPY: cls._with_memory_expansion(
                 cls._with_data_copy(gas_costs.VERY_LOW, gas_costs),
                 memory_expansion_calculator,
@@ -138,23 +172,20 @@ class EIP8141(BaseFork):
         frames: Sequence[FrameGasInfo],
     ) -> List[Bytes]:
         """
-        Return the bytes of each frame priced as calldata: its `data`, or
-        a proof frame's claim and proof.
+        Return the `data` of each frame, as priced as calldata.
 
-        The canonical signature hash commits only to the length of a
-        proof, so it stands in as that many non-zero bytes, and the frame
-        need not be signed yet.
+        The canonical signature hash commits only to the length of the
+        proof in a `PROOF` frame's data, so it stands in as that many
+        non-zero bytes, and the frame need not be signed yet.
         """
         charged_bytes = []
         for frame in frames:
-            if frame.proof_length is None:
-                charged_bytes.append(Bytes(frame.data))
-            else:
-                charged_bytes.append(
-                    Bytes(
-                        Bytes(frame.proof_claim) + b"\xff" * frame.proof_length
-                    )
-                )
+            data = Bytes(frame.data)
+            if int(frame.mode) == PROOF_FRAME_MODE:
+                end = claim_length(data)
+                proof_length = len(data) - end
+                data = Bytes(data[:end] + b"\xff" * proof_length)
+            charged_bytes.append(data)
         return charged_bytes
 
     @classmethod
@@ -199,32 +230,72 @@ class EIP8141(BaseFork):
         )
 
     @classmethod
+    def _frame_encoded_size(cls, frame: FrameGasInfo) -> int:
+        """
+        Return the length of the frame's RLP encoding in the transaction
+        payload, `[mode, flags, target, [execution, state], value, data]`.
+        """
+        target = b"" if frame.target is None else bytes(Bytes(frame.target))
+        return encoded_size(
+            [
+                Uint(int(frame.mode)),
+                Uint(int(frame.flags)),
+                target,
+                [Uint(int(frame.gas_limit)), Uint(int(frame.state_gas_limit))],
+                Uint(int(frame.value)),
+                bytes(Bytes(frame.data)),
+            ]
+        )
+
+    @classmethod
+    def _frame_protocol_proof_size(cls, frame: FrameGasInfo) -> int:
+        """
+        Return the length of the proof a `PROOF` frame hands its own
+        target when that target is the secp256k1 or the leanSPHINCS
+        protocol verifier, and zero for any other frame.
+
+        These are named rather than read from `protocol_verifiers()`: an
+        EIP that adds a protocol verifier specifies its own proof floor.
+        """
+        if int(frame.mode) != PROOF_FRAME_MODE or frame.target is None:
+            return 0
+        proof_floor_verifiers = {
+            bytes(SECP256K1_VERIFIER),
+            bytes(LEANSPHINCS_VERIFIER),
+        }
+        if bytes(Address(frame.target)) not in proof_floor_verifiers:
+            return 0
+        data = Bytes(frame.data)
+        return len(data) - claim_length(data)
+
+    @classmethod
     def frame_transaction_data_floor_cost_calculator(
         cls,
     ) -> FrameTransactionDataFloorCostCalculator:
         """
         Frame transaction data floor cost is introduced.
 
-        Every charged byte counts uniformly at the floor price on top
-        of the costs the transaction always pays regardless of
-        execution.
+        Every byte of every encoded frame counts at the floor price of
+        a non-zero byte, on top of the base cost, except the proof a
+        `PROOF` frame hands a protocol verifier it names, which counts
+        at the proof floor price. The per-frame and value transfer costs
+        stay out of the floor.
         """
         gas_costs = cls.gas_costs()
+        floor_per_byte = 4 * gas_costs.TX_DATA_TOKEN_FLOOR
+        proof_floor_per_byte = gas_costs.TX_FRAME_PROOF_FLOOR_PER_BYTE
 
-        def fn(
-            *,
-            frames: Sequence[FrameGasInfo] | int,
-            sender: BytesConvertible | None = None,
-        ) -> int:
-            frame_list = cls._frame_list(frames)
-            data_length = sum(
-                len(data)
-                for data in cls._frame_transaction_charged_bytes(frame_list)
+        def fn(*, frames: Sequence[FrameGasInfo]) -> int:
+            content_bytes = sum(
+                cls._frame_encoded_size(frame) for frame in frames
             )
-            return cls._frame_transaction_base_cost(frame_list, sender) + (
-                data_length
-                * gas_costs.TX_DATA_TOKEN_STANDARD
-                * gas_costs.TX_DATA_TOKEN_FLOOR
+            proof_bytes = sum(
+                cls._frame_protocol_proof_size(frame) for frame in frames
+            )
+            return (
+                gas_costs.TX_FRAME_INTRINSIC
+                + (content_bytes - proof_bytes) * floor_per_byte
+                + proof_bytes * proof_floor_per_byte
             )
 
         return fn
@@ -312,8 +383,7 @@ class EIP8141(BaseFork):
             )
             return max(
                 standard_gas_limit,
-                floor_cost_calculator(frames=frame_list, sender=sender)
-                + total_state_gas,
+                floor_cost_calculator(frames=frame_list) + total_state_gas,
             )
 
         return fn

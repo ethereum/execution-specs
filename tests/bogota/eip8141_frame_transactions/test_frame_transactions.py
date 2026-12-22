@@ -15,19 +15,14 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
-    Block,
-    BlockchainTestFiller,
     Bytecode,
     Bytes,
     Conditional,
-    DepositRequest,
     Fork,
     Frame,
     FrameOutcome,
     GasFee,
-    Header,
     Op,
-    Requests,
     StateTestFiller,
     Transaction,
     TransactionException,
@@ -221,6 +216,57 @@ def test_sender_frame_before_approval(
         tx=tx,
         post={
             target: Account(storage={SLOT_EXECUTED: 0}),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(FrameOutcome.REVERT, id="batch_reverts"),
+        pytest.param(FrameOutcome.HALT, id="batch_halts"),
+    ],
+)
+def test_skipped_sender_frame_before_approval(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    failure: FrameOutcome,
+) -> None:
+    """
+    Accept a frame transaction whose `SENDER` frame before any approval
+    is skipped, because the atomic batch it ends fails first: only a
+    `SENDER` frame that executes needs execution approval.
+    """
+    sender = pre.fund_eoa()
+    failing_code = Op.SSTORE(SLOT_EXECUTED, 1) + (
+        Op.REVERT(0, 0) if failure is FrameOutcome.REVERT else Op.INVALID
+    )
+    failing = pre.deploy_contract(code=failing_code)
+    skipped = pre.deploy_contract(code=Op.SSTORE(SLOT_EXECUTED, 1) + Op.STOP)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.default(
+                flags=Spec.ATOMIC_BATCH_FLAG,
+                target=failing,
+                code=failing_code,
+                state_gas_limit=failing_code.state_cost(fork),
+                outcome=failure,
+            ),
+            Frame.sender(target=skipped, outcome=FrameOutcome.SKIPPED),
+            Frame.verify(),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            failing: Account(storage={SLOT_EXECUTED: 0}),
+            skipped: Account(storage={SLOT_EXECUTED: 0}),
         },
     )
 
@@ -457,23 +503,29 @@ def test_call_revert_above_approve_discards_the_approval(
     )
 
 
+STATIC_APPROVAL_CASES = [
+    pytest.param(Frame.verify, False, id="approve-verify_frame"),
+    pytest.param(
+        Frame.verify,
+        True,
+        id="sstore_then_approve-verify_frame",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        Frame.default,
+        False,
+        id="approve-default_frame",
+        marks=pytest.mark.exception_test,
+    ),
+]
+"""
+The frame mode approving inside a static self-call, and whether that
+call writes storage before it approves.
+"""
+
+
 @pytest.mark.parametrize(
-    "approving_frame",
-    [
-        pytest.param(Frame.verify, id="verify_frame"),
-        pytest.param(Frame.default, id="default_frame"),
-    ],
-)
-@pytest.mark.parametrize(
-    "static_call_writes",
-    [
-        pytest.param(False, id="approve"),
-        pytest.param(
-            True,
-            id="sstore_then_approve",
-            marks=pytest.mark.exception_test,
-        ),
-    ],
+    "approving_frame,static_call_writes", STATIC_APPROVAL_CASES
 )
 def test_approve_inside_staticcall(
     state_test: StateTestFiller,
@@ -484,9 +536,8 @@ def test_approve_inside_staticcall(
 ) -> None:
     """
     An `APPROVE` issued inside a `STATICCALL` back into the frame's
-    target counts: the approval's effects are exempt from the static
-    restriction wherever the approval runs, not only at the top of a
-    `VERIFY` frame.
+    target counts in a `VERIFY` frame, whose approvals are exempt from
+    the static restriction, and halts in any other frame mode.
 
     The `sstore_then_approve` case is the control: the same static
     call writing storage before approving halts, which pins that the
@@ -509,6 +560,7 @@ def test_approve_inside_staticcall(
         if_false=inner,
     )
     sender = pre.deploy_contract(code=sender_code, balance=10**18)
+    approves = approving_frame == Frame.verify and not static_call_writes
 
     tx = Transaction(
         sender=sender,
@@ -523,9 +575,9 @@ def test_approve_inside_staticcall(
             ),
         ],
         error=(
-            TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
-            if static_call_writes
-            else None
+            None
+            if approves
+            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
         ),
     ).resolve_frames(fork)
 
@@ -533,25 +585,18 @@ def test_approve_inside_staticcall(
         pre=pre,
         tx=tx,
         # The approval's nonce increment is the witness that it counted.
-        post={sender: Account(nonce_change=0 if static_call_writes else 1)},
+        post={sender: Account(nonce_change=1 if approves else 0)},
     )
 
 
 @pytest.mark.parametrize(
-    "approving_frame",
+    "approving_frame,static_call_writes",
     [
-        pytest.param(Frame.verify, id="verify_frame"),
-        pytest.param(Frame.default, id="default_frame"),
-        pytest.param(Frame.sender, id="sender_frame"),
-    ],
-)
-@pytest.mark.parametrize(
-    "static_call_writes",
-    [
-        pytest.param(False, id="approve"),
+        *STATIC_APPROVAL_CASES,
         pytest.param(
-            True,
-            id="sstore_then_approve",
+            Frame.sender,
+            False,
+            id="approve-sender_frame",
             marks=pytest.mark.exception_test,
         ),
     ],
@@ -565,7 +610,8 @@ def test_approve_payment_inside_staticcall(
 ) -> None:
     """
     A payer approving payment inside a `STATICCALL` back into itself
-    binds as the payer in every frame mode allowed to approve payment.
+    binds as the payer in a `VERIFY` frame, and halts in every other
+    frame mode allowed to approve payment.
 
     The `sstore_then_approve` case is the control: the same static
     call writing storage before approving halts, which pins that the
@@ -590,6 +636,7 @@ def test_approve_payment_inside_staticcall(
         if_false=inner,
     )
     payer = pre.deploy_contract(code=payer_code, balance=10**18)
+    approves = approving_frame == Frame.verify and not static_call_writes
 
     tx = Transaction(
         sender=sender,
@@ -605,9 +652,9 @@ def test_approve_payment_inside_staticcall(
             ),
         ],
         error=(
-            TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
-            if static_call_writes
-            else None
+            None
+            if approves
+            else TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
         ),
     ).resolve_frames(fork, payer=payer)
 
@@ -615,7 +662,7 @@ def test_approve_payment_inside_staticcall(
         pre=pre,
         tx=tx,
         # Approving payment increments the sender's nonce.
-        post={sender: Account(nonce_change=0 if static_call_writes else 1)},
+        post={sender: Account(nonce_change=1 if approves else 0)},
     )
 
 
@@ -713,6 +760,12 @@ REFUSED_RETURN_DATA_SIZE = 1024
         ),
         pytest.param(
             Op.DELEGATECALL,
+            2**64 + Spec.APPROVE_PAYMENT,
+            False,
+            id="scope_beyond_64_bits",
+        ),
+        pytest.param(
+            Op.DELEGATECALL,
             Spec.APPROVE_EXECUTION,
             False,
             id="scope_not_allowed",
@@ -796,54 +849,6 @@ def test_refused_approval_charges_memory_expansion(
             target: Account(
                 balance_change=0,
                 storage={SLOT_CALL_OUTCOME: 0, SLOT_EXECUTED: 1},
-            ),
-        },
-    )
-
-
-def test_deposits_from_frame_logs(
-    blockchain_test: BlockchainTestFiller,
-    pre: Alloc,
-) -> None:
-    """
-    Read a deposit request from each `SENDER` frame that makes one, in
-    frame order: a frame transaction's logs are its frames' logs.
-    """
-    deposits = [
-        DepositRequest(
-            pubkey=index + 1,
-            withdrawal_credentials=0x02,
-            amount=32_000_000_000,
-            signature=0x03,
-            index=index,
-        )
-        for index in range(2)
-    ]
-    deposit_contract = DepositRequest.system_contract_address
-    sender = pre.fund_eoa()
-    tx = Transaction(
-        sender=sender,
-        frames=[Frame.verify()]
-        + [
-            Frame.sender(
-                target=deposit_contract,
-                value=deposit.value,
-                data=deposit.calldata,
-            )
-            for deposit in deposits
-        ],
-    )
-    blockchain_test(
-        pre=pre,
-        blocks=[
-            Block(
-                txs=[tx],
-                header_verify=Header(requests_hash=Requests(*deposits)),
-            )
-        ],
-        post={
-            deposit_contract: Account(
-                balance=sum(deposit.value for deposit in deposits)
             ),
         },
     )

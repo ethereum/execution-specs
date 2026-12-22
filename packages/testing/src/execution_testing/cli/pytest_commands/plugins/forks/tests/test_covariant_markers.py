@@ -1,7 +1,10 @@
 """Test fork covariant markers and their effect on test parametrization."""
 
+from typing import List
+
 import pytest
 
+from execution_testing import FrameMode
 from execution_testing.forks import Bogota
 
 
@@ -541,6 +544,56 @@ def test_with_all_protocol_verifiers(pytester: pytest.Pytester) -> None:
     # `--fork Bogota` also selects the transition fork into Bogota, which
     # is parametrized with the same verifiers.
     result.assert_outcomes(passed=2 * len(Bogota.protocol_verifiers()))
+
+
+@pytest.mark.parametrize(
+    "marker,expected_modes",
+    [
+        pytest.param(
+            "with_all_frame_modes()",
+            Bogota.frame_modes(),
+            id="all_modes",
+        ),
+        pytest.param(
+            "with_all_frame_modes("
+            "selector=lambda frame_mode: frame_mode != FrameMode.PROOF)",
+            [m for m in Bogota.frame_modes() if m != FrameMode.PROOF],
+            id="selector_without_proof",
+        ),
+    ],
+)
+def test_with_all_frame_modes(
+    pytester: pytest.Pytester, marker: str, expected_modes: List[FrameMode]
+) -> None:
+    """
+    Test that `with_all_frame_modes` yields one case for each frame mode
+    of the fork, named after the mode, and that a selector narrows them.
+    """
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from execution_testing import FrameMode
+        @pytest.mark.{marker}
+        @pytest.mark.valid_from("Bogota")
+        @pytest.mark.valid_until("Bogota")
+        @pytest.mark.state_test_only
+        def test_case(state_test, fork, frame_mode):
+            assert isinstance(frame_mode, FrameMode)
+            assert frame_mode in fork.frame_modes()
+        """
+    )
+    pytester.copy_example(
+        name="src/execution_testing/cli/pytest_commands/pytest_ini_files/pytest-fill.ini"
+    )
+    result = pytester.runpytest(
+        "-c", "pytest-fill.ini", "--fork", "Bogota", "-v"
+    )
+    # `--fork Bogota` also selects the transition fork into Bogota, which
+    # is parametrized with the same modes.
+    result.assert_outcomes(passed=2 * len(expected_modes))
+    result.stdout.fnmatch_lines_random(
+        [f"*fork_Bogota-frame_mode_{mode.name}*" for mode in expected_modes]
+    )
 
 
 def test_with_all_delegation_designations_sets_the_pre_default(

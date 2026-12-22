@@ -14,6 +14,7 @@ effects of the `APPROVE` instruction, during execution.
 from typing import Tuple
 
 from ethereum_rlp import rlp
+from ethereum_types.bytes import Bytes
 from ethereum_types.numeric import U256, Uint
 
 from ethereum.merkle_patricia_trie import trie_set
@@ -21,9 +22,10 @@ from ethereum.state import Address
 
 from . import vm
 from .blocks import (
-    BasicFrameReceipt,
+    FrameReceipt,
     FrameTransactionReceipt,
-    frame_receipt_trie_value,
+    Receipt,
+    encode_receipt,
 )
 from .exceptions import InsufficientMaxFeeError
 from .fork_types import ExecutionGas, StateGas
@@ -114,8 +116,8 @@ def check_frame_transaction(
     execution_gas_grant = Uint(0)
     state_reservation = Uint(0)
     for frame in tx.frames:
-        execution_gas_grant += Uint(frame.limits.execution)
-        state_reservation += Uint(frame.limits.state)
+        execution_gas_grant += Uint(frame.gas_limits.execution)
+        state_reservation += Uint(frame.gas_limits.state)
 
     # Explicit budgets make the block reservations exact per
     # dimension; the execution reservation carries the calldata floor,
@@ -159,7 +161,7 @@ def check_frame_transaction(
         top_level_context=None,
         frame_context=vm.FrameContext(
             tx=tx,
-            signature_hash=validation.signature_hash,
+            signature_hash_40=validation.signature_hash_40,
             standard_gas_limit=validation.standard_gas_limit,
             max_cost=max_cost,
             current_frame_index=Uint(0),
@@ -197,15 +199,14 @@ def calculate_frame_transaction_fees(
         block_env.excess_blob_gas
     )
     required_max_fee = max_gas * block_env.base_fee_per_gas + blob_fee
-    max_fee = Uint(tx.fees.max_fee)
-    if max_fee < required_max_fee:
+    if tx.fees.max_fee < required_max_fee:
         raise InsufficientMaxFeeError(
-            f"max fee {max_fee} below the required {required_max_fee}"
+            f"max fee {tx.fees.max_fee} below the required {required_max_fee}"
         )
 
-    budget_left = max_fee - required_max_fee
+    budget_left = tx.fees.max_fee - required_max_fee
     max_priority_fee = min(
-        Uint(tx.fees.max_priority_fee_per_gas) * max_gas, budget_left
+        tx.fees.max_priority_fee_per_gas * max_gas, budget_left
     )
     max_cost = required_max_fee + max_priority_fee
     gas_price = block_env.base_fee_per_gas + max_priority_fee // max_gas
@@ -239,7 +240,7 @@ def disburse_frame_gas_fees(
     )
     base_fee_paid = gas_used * block_env.base_fee_per_gas + blob_fee
     priority_fee_paid = min(
-        Uint(tx.fees.max_priority_fee_per_gas) * gas_used,
+        tx.fees.max_priority_fee_per_gas * gas_used,
         frame_context.max_cost - base_fee_paid,
     )
     payer_refund = frame_context.max_cost - base_fee_paid - priority_fee_paid
@@ -249,10 +250,11 @@ def disburse_frame_gas_fees(
 
 
 def make_frame_receipt(
+    tx: FrameTransaction,
     payer: Address,
     cumulative_gas_used: Uint,
-    frame_receipts: Tuple[BasicFrameReceipt, ...],
-) -> FrameTransactionReceipt:
+    frame_receipts: Tuple[FrameReceipt, ...],
+) -> Bytes | Receipt:
     """
     Make the receipt for a frame transaction that was executed.
 
@@ -260,11 +262,13 @@ def make_frame_receipt(
     no bloom filter: outcomes are reported per frame, and the frames'
     logs reach the block's log bloom through the block accumulator.
     """
-    return FrameTransactionReceipt(
+    receipt = FrameTransactionReceipt(
         cumulative_gas_used=cumulative_gas_used,
         payer=payer,
         frame_receipts=frame_receipts,
     )
+
+    return encode_receipt(tx, receipt)
 
 
 def process_frame_transaction(
@@ -307,6 +311,7 @@ def process_frame_transaction(
 
     block_output.cumulative_gas_used += settlement.gas_used
     receipt = make_frame_receipt(
+        tx,
         payer,
         block_output.cumulative_gas_used,
         tuple(frame_context.frame_receipts),
@@ -318,9 +323,8 @@ def process_frame_transaction(
     trie_set(
         block_output.receipts_trie,
         receipt_key,
-        frame_receipt_trie_value(receipt),
+        receipt,
     )
-    block_output.frame_receipts[receipt_key] = receipt
 
     block_output.block_logs += tx_output.logs
 

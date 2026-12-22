@@ -3,10 +3,10 @@ Value transfer tests for
 [EIP-8141: Frame Transaction](https://eips.ethereum.org/EIPS/eip-8141).
 
 Only `SENDER` frames carry value. A frame paying an account other than
-the sender is charged the value transfer cost — in the intrinsic cost
-and the calldata floor alike — covering the recipient balance write
-and the transfer log of [EIP-7708]; a frame paying the sender itself
-is exempt and emits no log.
+the sender is charged the value transfer cost in the intrinsic cost,
+covering the recipient balance write and the transfer log of
+[EIP-7708]; a frame paying the sender itself is exempt and emits no
+log.
 
 [EIP-7708]: https://eips.ethereum.org/EIPS/eip-7708
 """
@@ -26,10 +26,12 @@ from execution_testing import (
     Op,
     StateTestFiller,
     Transaction,
+    TransactionLog,
 )
 
 from tests.amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
 
+from .helpers import floor_padding_code
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -60,8 +62,7 @@ def test_value_transfer(
     cost and the frame receipt's logs.
 
     A frame whose explicit target differs from the sender is charged
-    the value transfer cost — the pinned cost carries it in both
-    settlement anchors — and its receipt holds the EIP-7708 transfer
+    the value transfer cost, and its receipt holds the EIP-7708 transfer
     log. A frame paying the sender itself, explicitly or through an
     empty target resolving to it, is exempt and emits no log.
     """
@@ -83,19 +84,67 @@ def test_value_transfer(
     else:
         value_frame = Frame.sender(value=TRANSFER_VALUE, logs=[])
 
-    # Neither frame runs code beyond its target's entry access, so the
-    # floor may bind; both anchors carry the value transfer cost, so
-    # the pin exercises it either way.
+    frames = [Frame.proof(sender), Frame.verify(logs=[]), value_frame]
+    # The value transfer cost is on the standard side only, so the pinned
+    # gas shows whether it was charged only while the floor does not
+    # bind. A worker burning the floor of the other frames keeps it so.
+    worker_code = floor_padding_code(fork, frames)
+    worker = pre.deploy_contract(code=worker_code)
     tx = Transaction(
         sender=sender,
-        frames=[Frame.verify(logs=[]), value_frame],
+        frames=[
+            *frames,
+            Frame.default(target=worker, code=worker_code, logs=[]),
+        ],
     ).resolve_frames(fork)
+    assert not tx.frame_settlement(fork).floor_binds()
 
     post = {sender: Account(nonce=1)}
     if target_kind == "other":
         post[recipient] = Account(balance_change=TRANSFER_VALUE)
 
     state_test(pre=pre, tx=tx, post=post)
+
+
+def test_transfer_log_precedes_target_logs(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    Test that a `SENDER` frame sending value to a contract that emits a
+    log lists the EIP-7708 transfer log first in its receipt, then the
+    contract's log.
+    """
+    sender = pre.fund_eoa()
+    topic = 1
+    target_code = Op.LOG1(0, 0, topic) + Op.STOP
+    target = pre.deploy_contract(code=target_code)
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame.sender(
+                target=target,
+                value=TRANSFER_VALUE,
+                code=target_code,
+                logs=[
+                    transfer_log(sender, target, TRANSFER_VALUE),
+                    TransactionLog(address=target, topics=[topic]),
+                ],
+            ),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce_change=1),
+            target: Account(balance_change=TRANSFER_VALUE),
+        },
+    )
 
 
 def transfer_exceeding_balance(
@@ -169,6 +218,63 @@ def test_value_transfer_exceeding_balance(
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations=bal_accounts
         ),
+    )
+
+
+@pytest.mark.parametrize(
+    "shortfall",
+    [
+        pytest.param(0, id="whole_balance"),
+        pytest.param(1, id="one_wei_short"),
+    ],
+)
+@pytest.mark.parametrize(
+    "explicit_target",
+    [
+        pytest.param(False, id="empty_target"),
+        pytest.param(True, id="sender_as_target"),
+    ],
+)
+def test_self_transfer_balance_check(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    explicit_target: bool,
+    shortfall: int,
+) -> None:
+    """
+    Test that a `SENDER` frame sending the sender its whole balance, to
+    itself, succeeds without a transfer log, and one wei more reverts on
+    the balance check, although the transfer would leave every balance
+    unchanged.
+    """
+    # A sponsor pays, so the sender's balance alone sets the shortfall.
+    sender_balance = 1
+    sender = pre.fund_eoa(amount=sender_balance)
+    payer = pre.fund_eoa()
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            Frame.proof(payer),
+            Frame.verify(flags=Spec.APPROVE_EXECUTION),
+            Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
+            Frame.sender(
+                target=sender if explicit_target else None,
+                value=sender_balance + shortfall,
+                outcome=FrameOutcome.REVERT
+                if shortfall
+                else FrameOutcome.SUCCESS,
+                logs=[],
+            ),
+        ],
+    ).resolve_frames(fork, payer=payer)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce_change=1, balance_change=0)},
     )
 
 

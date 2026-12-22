@@ -42,6 +42,7 @@ from .constants import (
     TestPrivateKey2,
 )
 from .conversions import to_bytes, to_hex
+from .frame_types import FrameMode
 from .pydantic import CamelModel, EthereumTestBaseModel, EthereumTestRootModel
 from .reference_spec import ReferenceSpec
 from .serialization import (
@@ -53,9 +54,14 @@ from .serialization import (
 )
 from .signer_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
+    MAX_CLAIM_FIELD_LENGTH,
+    MAX_CLAIM_LENGTH,
+    MIN_CLAIM_FIELD_LENGTH,
+    MIN_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     Signer,
+    claim_length,
+    encode_claim,
 )
 from .typing_utils import unwrap_annotation
 
@@ -80,7 +86,10 @@ __all__ = (
     "EthereumTestRootModel",
     "FixedSizeBytes",
     "LEANSPHINCS_VERIFIER",
-    "P256_VERIFIER",
+    "MAX_CLAIM_FIELD_LENGTH",
+    "MAX_CLAIM_LENGTH",
+    "MIN_CLAIM_FIELD_LENGTH",
+    "MIN_CLAIM_LENGTH",
     "SECP256K1_VERIFIER",
     "ForkBlobSchedule",
     "ForkHash",
@@ -95,6 +104,8 @@ __all__ = (
     "RLPSerializable",
     "SignableRLPSerializable",
     "Signer",
+    "claim_length",
+    "encode_claim",
     "encoded_prefixed_size",
     "encoded_size",
     "StateCommitment",
@@ -107,6 +118,7 @@ __all__ = (
     "TestPrivateKey2",
     "Wei",
     "ZeroPaddedHexNumber",
+    "FrameMode",
     "to_bytes",
     "to_hex",
     "to_json",

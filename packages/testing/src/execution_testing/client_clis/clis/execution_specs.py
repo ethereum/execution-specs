@@ -272,6 +272,9 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         TransactionException.PRIORITY_GREATER_THAN_MAX_FEE_PER_GAS: (
             "PriorityFeeGreaterThanMaxFeeError"
         ),
+        TransactionException.PRIORITY_OVERFLOW: (
+            "FeeOverflowError('Max priority fee per gas too high')"
+        ),
         TransactionException.GASLIMIT_PRICE_PRODUCT_OVERFLOW: (
             "MaxCostOverflowError"
         ),
@@ -321,6 +324,11 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         TransactionException.INSUFFICIENT_MAX_FEE_PER_GAS: (
             r"InsufficientMaxFeeError"
         ),
+        # The per-gas fee cap of the regular types and the `max_fee`
+        # budget of frame transactions overflow alike.
+        TransactionException.GASPRICE_OVERFLOW: (
+            r"FeeOverflowError\('Max fee (per gas )?too high'\)"
+        ),
         TransactionException.TYPE_1_TX_PRE_FORK: (
             r"module '.*transactions' has no attribute "
             r"'AccessListTransaction'|"
@@ -347,5 +355,10 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         # schemes), which on a real client fail to decode.
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             r"FrameCountError|invalid frame (signature )?field"
+        ),
+        # The t8n transaction loader's message for an integer wider
+        # than the type of its field.
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"frame field too wide"
         ),
     }

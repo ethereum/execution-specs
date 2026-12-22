@@ -11,9 +11,9 @@ from pydantic import BaseModel
 
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     SECP256K1_VERIFIER,
     BlobSchedule,
+    FrameMode,
 )
 from execution_testing.vm import Opcodes
 
@@ -429,10 +429,17 @@ def test_protocol_verifiers() -> None:
     assert Amsterdam.protocol_verifiers() == []
     assert Bogota.protocol_verifiers() == [
         SECP256K1_VERIFIER,
-        P256_VERIFIER,
         LEANSPHINCS_VERIFIER,
     ]
     assert not set(Bogota.protocol_verifiers()) & set(Bogota.precompiles())
+
+
+def test_frame_modes() -> None:
+    """
+    The frame modes arrive with EIP-8141, which defines all four.
+    """
+    assert Amsterdam.frame_modes() == []
+    assert Bogota.frame_modes() == list(FrameMode)
 
 
 def test_protocol_verifier_addresses() -> None:

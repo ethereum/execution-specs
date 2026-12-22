@@ -186,6 +186,33 @@ class GasCosts:
     [`Frame`]: ref:ethereum.forks.bogota.transactions.frame_transaction.Frame
     """  # noqa: E501
 
+    TX_FRAME_FLOOR_PER_BYTE: Final[ExecutionGas] = ExecutionGas(
+        Uint(4) * TX_DATA_TOKEN_FLOOR
+    )
+    """
+    Calldata floor gas per byte of an encoded [`Frame`], the floor price of
+    one non-zero calldata byte. [EIP-8141] calls it `FLOOR_GAS_PER_BYTE`.
+
+    [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
+    [`Frame`]: ref:ethereum.forks.bogota.transactions.frame_transaction.Frame
+    """  # noqa: E501
+
+    TX_FRAME_PROOF_FLOOR_PER_BYTE: Final[ExecutionGas] = ExecutionGas(Uint(48))
+    """
+    Calldata floor gas per byte of the proof of a [`PROOF`][p] frame that
+    targets a protocol verifier. [EIP-8141] calls it
+    `PROOF_FLOOR_GAS_PER_BYTE`.
+
+    Such a verifier accepts only a valid proof of one length, so the proof
+    cannot carry arbitrary data, and its floor only bounds the bytes of a
+    block. The rest of the frame, and the proof of a contract verifier,
+    stay at [`TX_FRAME_FLOOR_PER_BYTE`][fpb].
+
+    [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [fpb]: ref:ethereum.forks.bogota.vm.gas.GasCosts.TX_FRAME_FLOOR_PER_BYTE
+    """  # noqa: E501
+
     # Frames
     PROTOCOL_VERIFIER_SECP256K1: Final[ExecutionGas] = ExecutionGas(Uint(3000))
     """
@@ -194,15 +221,8 @@ class GasCosts:
     [v]: ref:ethereum.forks.bogota.vm.protocol_verifiers.secp256k1.secp256k1_verifier
     """  # noqa: E501
 
-    PROTOCOL_VERIFIER_P256: Final[ExecutionGas] = ExecutionGas(Uint(6900))
-    """
-    Cost of the [`p256_verifier`][v] protocol verifier on every input.
-
-    [v]: ref:ethereum.forks.bogota.vm.protocol_verifiers.p256.p256_verifier
-    """
-
     PROTOCOL_VERIFIER_LEANSPHINCS: Final[ExecutionGas] = ExecutionGas(
-        Uint(13200)
+        Uint(23500)
     )
     """
     Cost of the [`leansphincs_verifier`][v] protocol verifier on every
@@ -588,7 +608,7 @@ def credit_frame_state_gas_refund(
         # A refund only ever undoes a charge, so the pool never
         # exceeds the frame's declared budget.
         frame = frame_context.tx.frames[int(owner)]
-        assert frame_context.state_gas_left <= Uint(frame.limits.state)
+        assert frame_context.state_gas_left <= Uint(frame.gas_limits.state)
     else:
         receipt = frame_context.frame_receipts[int(owner)]
         frame_context.frame_receipts[int(owner)] = replace(

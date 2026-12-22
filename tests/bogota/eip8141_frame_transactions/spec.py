@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 from execution_testing import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     SECP256K1_VERIFIER,
     Address,
     FrameFlag,
@@ -13,6 +12,7 @@ from execution_testing import (
     TransactionType,
 )
 from execution_testing.forks.forks.eips.bogota.eip_8141 import (
+    ENTRY_POINT_ADDRESS,
     EXPIRY_VERIFIER_ADDRESS,
 )
 
@@ -26,7 +26,7 @@ class ReferenceSpec:
 
 
 ref_spec_8141 = ReferenceSpec(
-    "EIPS/eip-8141.md", "8489b4e569631c8660bf7d16a9198fda80359633"
+    "EIPS/eip-8141.md", "ae109e3840b60bd184e7386d4646a82d859287dc"
 )
 
 
@@ -38,7 +38,7 @@ class Spec:
     """
 
     FRAME_TX_TYPE = TransactionType.FRAME
-    ENTRY_POINT = Address(0xAA)
+    ENTRY_POINT = Address(ENTRY_POINT_ADDRESS)
     EXPIRY_VERIFIER = Address(EXPIRY_VERIFIER_ADDRESS)
     EXPIRY_DATA_LENGTH = 8
     MAX_FRAMES = 64
@@ -62,17 +62,31 @@ class Spec:
     # Flag bit 3, the lowest reserved bit: no frame of any mode may set
     # it. It is no `FrameFlag` member, since it has no meaning.
     RESERVED_FLAG = 0x08
+    # Flag bit 6 marks a proof frame elided in a signature hash preimage.
+    # Valid with no mode, so no frame of a transaction may set it.
+    ELIDED_FLAG = FrameFlag.ELIDED
 
     # Protocol verifiers, at the EIP's provisional devnet addresses,
     # and their fixed costs.
     SECP256K1_VERIFIER = SECP256K1_VERIFIER
-    P256_VERIFIER = P256_VERIFIER
     LEANSPHINCS_VERIFIER = LEANSPHINCS_VERIFIER
     SECP256K1_VERIFIER_GAS = 3_000
-    P256_VERIFIER_GAS = 6_900
-    LEANSPHINCS_VERIFIER_GAS = 13_200
-    LEANSPHINCS_SIGNATURE_LENGTH = 7_740
-    PROOF_CLAIM_LENGTH = 64
+    LEANSPHINCS_VERIFIER_GAS = 23_500
+    # The address of the P-256 protocol verifier the EIP removed: an
+    # ordinary address again.
+    REMOVED_P256_VERIFIER = Address(0x81A2)
+    LEANSPHINCS_PUBLIC_KEY_LENGTH = 40
+    LEANSPHINCS_MESSAGE_LENGTH = 40
+    LEANSPHINCS_SIGNATURE_LENGTH = 6_772
+    # A claim is `k || m || key || msg`, with both lengths from 32 to 64
+    # bytes; a zero `msg` of 32 or 40 bytes stands for the signature hash
+    # of that length.
+    CLAIM_LENGTHS_SIZE = 2
+    MIN_CLAIM_FIELD_LENGTH = 32
+    MAX_CLAIM_FIELD_LENGTH = 64
+    MIN_CLAIM_LENGTH = 66
+    MAX_CLAIM_LENGTH = 130
+    WIDE_SIG_HASH_LENGTH = 40
 
     STATUS_FAILURE = FrameStatus.FAILURE
     STATUS_SUCCESS = FrameStatus.SUCCESS
@@ -85,7 +99,6 @@ class Spec:
     TXPARAM_MAX_PRIORITY_FEE_PER_GAS = 0x03
     TXPARAM_MAX_FEE = 0x04
     TXPARAM_BLOB_COUNT = 0x07
-    TXPARAM_SIG_HASH = 0x08
     TXPARAM_FRAME_COUNT = 0x09
     TXPARAM_CURRENT_FRAME_INDEX = 0x0A
     TXPARAM_STATE_GAS_LEFT = 0x0B

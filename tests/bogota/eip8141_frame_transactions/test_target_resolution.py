@@ -22,6 +22,8 @@ from execution_testing import (
     BalAccountExpectation,
     BalBalanceChange,
     BlockAccessListExpectation,
+    Bytecode,
+    DelegationDesignation,
     Environment,
     Fork,
     Frame,
@@ -32,8 +34,18 @@ from execution_testing import (
     TransactionException,
 )
 
-from .helpers import BASE_FEE
-from .proof_helpers import DIGEST, protocol_verifier_proof
+from ...prague.eip7702_set_code_tx.helpers import (
+    CodeAt,
+    place_code_at,
+    with_code_at_precompile,
+)
+from .helpers import (
+    APPROVE_ALL,
+    BASE_FEE,
+    identity_gas,
+    with_code_at_verifier,
+)
+from .proof_helpers import DIGEST, protocol_verifier_proof, signed_digest
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -56,18 +68,11 @@ IN_THE_GAP = Address(0x12)
 OFF_THE_CURVE = b"\xff" * 128
 """`BN254_ADD` input that is not a pair of curve points."""
 
+DEFAULT_ACCOUNT = Address(0x8141)
+"""Address EIP-8141 reserves for the default code; it holds no code."""
+
 SLOT_CREATED = 0x01
 """Storage slot a worker contract creates."""
-
-
-def identity_gas(fork: Fork, data: bytes) -> int:
-    """Return the gas `IDENTITY` charges for `data`."""
-    gas_costs = fork.gas_costs()
-    words = (len(data) + 31) // 32
-    return (
-        gas_costs.PRECOMPILE_IDENTITY_BASE
-        + gas_costs.PRECOMPILE_IDENTITY_PER_WORD * words
-    )
 
 
 @pytest.mark.parametrize(
@@ -342,19 +347,25 @@ def test_dead_target_entry_charge(
     state_test(pre=pre, tx=tx, post=post)
 
 
+@pytest.mark.with_all_precompiles
 @pytest.mark.with_all_delegation_designations
+@with_code_at_precompile
 def test_delegated_to_precompile_target(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    precompile: int,
+    precompile_code: CodeAt,
 ) -> None:
     """
     Run no precompile for a frame whose target designates one:
     following a designation disables precompile dispatch, leaving the
-    frame to execute the designated address's empty code.
+    frame to execute the designated address's empty code, whatever
+    the precompile's address holds.
     """
+    placed = place_code_at(pre, Address(precompile), precompile_code)
     sender = pre.fund_eoa()
-    authority = pre.fund_eoa(delegation=IDENTITY)
+    authority = pre.fund_eoa(delegation=Address(precompile))
 
     tx = Transaction(
         sender=sender,
@@ -369,7 +380,21 @@ def test_delegated_to_precompile_target(
         ],
     ).resolve_frames(fork)
 
-    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            authority: Account(storage={}),
+            **placed.post,
+        },
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                Address(precompile): BalAccountExpectation.empty(),
+                **placed.absent_from_bal,
+            }
+        ),
+    )
 
 
 @pytest.mark.parametrize(
@@ -529,11 +554,15 @@ def test_default_code_entry_gas_shortfall(
     )
 
 
+@pytest.mark.with_all_precompiles
 @pytest.mark.with_all_delegation_designations
+@with_code_at_precompile
 def test_verify_frame_delegated_to_precompile_target(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    precompile: int,
+    precompile_code: CodeAt,
 ) -> None:
     """
     Follow the designation of a `VERIFY` frame's delegated target
@@ -544,10 +573,14 @@ def test_verify_frame_delegated_to_precompile_target(
 
     Deciding the default code from the resolved code hash instead would
     run it here, revert for want of a proof frame proving the target's
-    signature, and reject the transaction.
+    signature, and reject the transaction. Code at the precompile's
+    address, which would halt, does not run either.
     """
+    placed = place_code_at(
+        pre, Address(precompile), precompile_code, code=Op.INVALID
+    )
     sender = pre.fund_eoa()
-    authority = pre.fund_eoa(delegation=IDENTITY)
+    authority = pre.fund_eoa(delegation=Address(precompile))
 
     tx = Transaction(
         sender=sender,
@@ -562,7 +595,76 @@ def test_verify_frame_delegated_to_precompile_target(
         ],
     ).resolve_frames(fork)
 
-    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce=1), **placed.post},
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                Address(precompile): BalAccountExpectation.empty(),
+                **placed.absent_from_bal,
+            }
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(Spec.MODE_DEFAULT, id="default_mode"),
+        pytest.param(Spec.MODE_SENDER, id="sender_mode"),
+        pytest.param(Spec.MODE_VERIFY, id="verify_mode"),
+    ],
+)
+def test_delegated_to_default_account_target(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    mode: int,
+) -> None:
+    """
+    Follow a frame target's EIP-7702 designation of `DEFAULT_ACCOUNT` as
+    any other: charge its cold access, run its empty code, and record it
+    in the block access list.
+
+    Running the default code instead would skip that access and that
+    entry, and the `VERIFY` frame, which allows no scope, would revert in
+    it and reject the transaction.
+    """
+    sender = pre.fund_eoa()
+    # Pin the EIP-7702 designation: the ECDSA-disabled one of EIP-7851
+    # would run the default code.
+    authority = pre.fund_eoa(
+        delegation=DEFAULT_ACCOUNT,
+        delegation_designation=DelegationDesignation.ECDSA_ENABLED,
+    )
+    builders: Dict[int, Callable[..., Frame]] = {
+        Spec.MODE_DEFAULT: Frame.default,
+        Spec.MODE_SENDER: Frame.sender,
+        Spec.MODE_VERIFY: partial(Frame.verify, flags=Spec.APPROVE_NONE),
+    }
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            builders[mode](target=authority, delegated=True),
+        ],
+    ).resolve_frames(fork)
+
+    state_test(
+        pre=pre,
+        tx=tx,
+        post={
+            sender: Account(nonce=1),
+            DEFAULT_ACCOUNT: Account.NONEXISTENT,
+        },
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations={
+                DEFAULT_ACCOUNT: BalAccountExpectation.empty(),
+            }
+        ),
+    )
 
 
 FRAME_BUILDERS: Dict[int, Callable[..., Frame]] = {
@@ -587,6 +689,7 @@ FRAME_BUILDERS: Dict[int, Callable[..., Frame]] = {
         pytest.param(True, id="surplus_budget"),
     ],
 )
+@with_code_at_verifier
 def test_protocol_verifier_target(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -594,6 +697,7 @@ def test_protocol_verifier_target(
     protocol_verifier: Address,
     mode: int,
     surplus: bool,
+    verifier_code: CodeAt,
 ) -> None:
     """
     Halt the frame that targets a protocol verifier, even with data the
@@ -601,11 +705,13 @@ def test_protocol_verifier_target(
 
     The frame forfeits its whole budget. Budgeted its target's entry
     access alone, it would succeed at a codeless account that is not a
-    protocol verifier.
+    protocol verifier. Code at the verifier's address, which would
+    succeed on any budget, does not run.
     """
+    placed = place_code_at(pre, protocol_verifier, verifier_code, code=Op.STOP)
     sender = pre.fund_eoa()
     accepted_input = protocol_verifier_proof(
-        protocol_verifier, sender, msg=DIGEST
+        protocol_verifier, sender, msg=signed_digest(protocol_verifier)
     ).data
 
     tx = Transaction(
@@ -628,24 +734,31 @@ def test_protocol_verifier_target(
         tx=tx,
         post={
             sender: Account(nonce=1),
-            protocol_verifier: Account.NONEXISTENT,
+            **placed.post,
         },
+        expected_block_access_list=BlockAccessListExpectation(
+            account_expectations=placed.absent_from_bal
+        ),
     )
 
 
 @pytest.mark.exception_test
 @pytest.mark.with_all_protocol_verifiers
+@with_code_at_verifier
 def test_verify_frame_protocol_verifier_target(
     state_test: StateTestFiller,
     pre: Alloc,
     protocol_verifier: Address,
+    verifier_code: CodeAt,
 ) -> None:
     """
     Reject the transaction whose `VERIFY` frame targets a protocol
     verifier with data the verifier accepts in a proof frame: the frame
     halts as in any other mode, and a failed `VERIFY` frame invalidates
-    the transaction.
+    the transaction. Code at the verifier's address, which would
+    succeed, does not run.
     """
+    placed = place_code_at(pre, protocol_verifier, verifier_code, code=Op.STOP)
     sender = pre.fund_eoa()
 
     tx = Transaction(
@@ -656,7 +769,9 @@ def test_verify_frame_protocol_verifier_target(
                 flags=Spec.APPROVE_NONE,
                 target=protocol_verifier,
                 data=protocol_verifier_proof(
-                    protocol_verifier, sender, msg=DIGEST
+                    protocol_verifier,
+                    sender,
+                    msg=signed_digest(protocol_verifier),
                 ).data,
             ),
         ],
@@ -664,7 +779,7 @@ def test_verify_frame_protocol_verifier_target(
     )
 
     # The rejected transaction leaves the sender's nonce untouched.
-    state_test(pre=pre, tx=tx, post={sender: Account(nonce=0)})
+    state_test(pre=pre, tx=tx, post={sender: Account(nonce=0), **placed.post})
 
 
 @pytest.mark.with_all_protocol_verifiers
@@ -738,6 +853,13 @@ def test_protocol_verifier_target_unrolls_batch(
     ["cold_delegate", "one_gas_short", "warm_delegate"],
 )
 @pytest.mark.with_all_delegation_designations
+@with_code_at_verifier
+@pytest.mark.filter_combinations(
+    lambda budget, verifier_code, **_: (
+        budget == "cold_delegate" or verifier_code == CodeAt.WITHOUT_CODE
+    ),
+    reason="a frame that halts at entry never reaches the verifier's code",
+)
 def test_delegated_to_protocol_verifier_target(
     state_test: StateTestFiller,
     pre: Alloc,
@@ -746,6 +868,7 @@ def test_delegated_to_protocol_verifier_target(
     mode: int,
     value: int,
     budget: str,
+    verifier_code: CodeAt,
 ) -> None:
     """
     Run no code for a frame whose target designates a protocol verifier,
@@ -756,8 +879,10 @@ def test_delegated_to_protocol_verifier_target(
     transferred value lands on the target. Outside a proof frame a
     protocol verifier is not warm: the frame halts when its budget covers
     the designated address's warm access only, or its cold access less
-    one gas, before it reads the designated account.
+    one gas, before it reads the designated account. Code at the
+    verifier's address does not run.
     """
+    placed = place_code_at(pre, protocol_verifier, verifier_code)
     sender = pre.fund_eoa()
     authority = pre.fund_eoa(amount=1, delegation=protocol_verifier)
 
@@ -806,8 +931,10 @@ def test_delegated_to_protocol_verifier_target(
         tx=tx,
         post={
             sender: Account(nonce=1),
-            authority: Account(balance=1 + value if succeeds else 1),
-            protocol_verifier: Account.NONEXISTENT,
+            authority: Account(
+                balance=1 + value if succeeds else 1, storage={}
+            ),
+            **placed.post,
         },
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations={
@@ -815,6 +942,7 @@ def test_delegated_to_protocol_verifier_target(
                 protocol_verifier: (
                     BalAccountExpectation.empty() if succeeds else None
                 ),
+                **placed.absent_from_bal,
             }
         ),
     )
@@ -827,27 +955,45 @@ SLOT_CALL_SUCCEEDED = 0x01
 @pytest.mark.exception_test
 @pytest.mark.with_all_protocol_verifiers
 @pytest.mark.with_all_delegation_designations
-def test_verify_frame_sender_delegated_to_protocol_verifier(
+@pytest.mark.parametrize("account", ["sender", "payer"])
+@with_code_at_verifier
+def test_verify_frame_account_delegated_to_protocol_verifier(
     state_test: StateTestFiller,
     pre: Alloc,
+    fork: Fork,
     protocol_verifier: Address,
+    account: str,
+    verifier_code: CodeAt,
 ) -> None:
     """
-    Reject the transaction whose sender designates a protocol verifier,
-    although a proof frame proves the sender's signature: the `VERIFY`
-    frame follows the designation rather than running the default code,
-    executes nothing, and so approves nothing.
+    Reject the transaction whose sender or payer designates a protocol
+    verifier, although a proof frame proves that account's signature:
+    its `VERIFY` frame follows the designation rather than running the
+    default code, executes nothing, and so approves nothing, also when
+    the verifier's address holds code that approves.
     """
-    sender = pre.fund_eoa(delegation=protocol_verifier)
-
-    tx = Transaction(
-        sender=sender,
-        frames=[Frame.proof(sender), Frame.verify()],
+    place_code_at(
+        pre, protocol_verifier, verifier_code, code=approving_code(account)
+    )
+    approver = pre.fund_eoa(delegation=protocol_verifier)
+    tx, post = verify_frame_approval(
+        pre,
+        fork,
+        approver,
+        account,
         error=TransactionException.TYPE_6_INVALID_FRAME_EXECUTION,
     )
+    state_test(pre=pre, tx=tx, post=post)
 
-    # The rejected transaction leaves the sender's nonce untouched.
-    state_test(pre=pre, tx=tx, post={sender: Account(nonce_change=0)})
+
+def approving_code(account: str) -> Bytecode:
+    """Return code that approves as `account` in its `VERIFY` frame."""
+    if account == "sender":
+        return APPROVE_ALL
+    elif account == "payer":
+        return Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT)
+    else:
+        raise ValueError(account)
 
 
 def verify_frame_approval(
@@ -937,6 +1083,11 @@ def verify_frame_approval(
         pytest.param(
             "no_account", marks=pytest.mark.exception_test, id="no_account"
         ),
+        pytest.param(
+            "default_account",
+            marks=pytest.mark.exception_test,
+            id="default_account",
+        ),
         pytest.param("not_delegated", id="not_delegated"),
     ],
 )
@@ -953,23 +1104,35 @@ def test_verify_frame_account_delegated_to_codeless_target(
     without code, although a proof frame proves that account's
     signature: its `VERIFY` frame follows the designation into empty
     code rather than running the default code, and so approves nothing.
-    An account without code gets the default code, which approves.
+    An EIP-7702 designation of `DEFAULT_ACCOUNT` is no exception. An
+    account without code gets the default code, which approves.
     """
-    delegate_eoa: EOA | None
+    delegate_eoa: EOA | None = None
+    delegation: Address | None
+    designation: DelegationDesignation | None = None
     if delegate == "key_only_account":
         delegate_eoa = pre.fund_eoa()
+        delegation = delegate_eoa
     elif delegate == "no_account":
         delegate_eoa = pre.fund_eoa(amount=0)
+        delegation = delegate_eoa
+    elif delegate == "default_account":
+        delegation = DEFAULT_ACCOUNT
+        # Pin the EIP-7702 designation: the ECDSA-disabled one of EIP-7851
+        # would run the default code.
+        designation = DelegationDesignation.ECDSA_ENABLED
     elif delegate == "not_delegated":
-        delegate_eoa = None
+        delegation = None
     else:
         raise ValueError(delegate)
 
-    if delegate_eoa is None:
+    if delegation is None:
         approver = pre.fund_eoa()
         error = None
     else:
-        approver = pre.fund_eoa(delegation=delegate_eoa)
+        approver = pre.fund_eoa(
+            delegation=delegation, delegation_designation=designation
+        )
         error = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
 
     tx, post = verify_frame_approval(
@@ -984,19 +1147,25 @@ def test_verify_frame_account_delegated_to_codeless_target(
 @pytest.mark.with_all_precompiles
 @pytest.mark.with_all_delegation_designations
 @pytest.mark.parametrize("account", ["sender", "payer"])
+@with_code_at_precompile
 def test_verify_frame_account_delegated_to_precompile(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     precompile: int,
     account: str,
+    precompile_code: CodeAt,
 ) -> None:
     """
     Reject the transaction whose sender or payer designates a
     precompile, although a proof frame proves that account's signature:
     its `VERIFY` frame runs the precompile's empty code, as any
-    delegated call does, rather than the default code.
+    delegated call does, rather than the default code, also when the
+    precompile's address holds code that approves.
     """
+    place_code_at(
+        pre, Address(precompile), precompile_code, code=approving_code(account)
+    )
     approver = pre.fund_eoa(delegation=Address(precompile))
     tx, post = verify_frame_approval(
         pre,

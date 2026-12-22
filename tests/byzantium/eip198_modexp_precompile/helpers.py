@@ -2,6 +2,7 @@
 Helper functions for the EIP-198 ModExp precompile tests.
 """
 
+import random
 from typing import Tuple
 
 from execution_testing import Bytes, TestParameterGroup
@@ -170,3 +171,73 @@ class ModExpOutput(TestParameterGroup):
     def __bytes__(self) -> bytes:
         """Return the returned data as bytes."""
         return bytes(self.returned_data)
+
+
+WORD_MAX = 2**64 - 1
+
+
+def saturated_words(rng: random.Random, words: int) -> int:
+    """
+    Return an integer of `words` 64-bit words that are mostly all ones.
+
+    Each word is 0 with probability 1/8, random with 1/8, all ones but the
+    lowest bit with 1/8 and all ones with 5/8.
+    """
+    value = 0
+    for _ in range(words):
+        choice = rng.randrange(8)
+        if choice == 0:
+            word = 0
+        elif choice == 1:
+            word = rng.getrandbits(64)
+        elif choice == 2:
+            word = WORD_MAX - 1
+        else:
+            word = WORD_MAX
+        value = (value << 64) | word
+    return value
+
+
+def saturated_odd_modulus(rng: random.Random, words: int) -> int:
+    """Return an odd modulus of exactly `words` mostly all-ones words."""
+    while True:
+        modulus = saturated_words(rng, words) | 1
+        if modulus.bit_length() > 64 * (words - 1):
+            return modulus
+
+
+def saturated_word_case(
+    shape: str, words: int
+) -> Tuple[ModExpInput, ModExpOutput]:
+    """
+    Return a MODEXP case of `words` 64-bit words, seeded by shape and size.
+
+    A base of `modulus - 1` keeps every intermediate power at plus or minus
+    1, so the operands stay structured instead of drifting to random values.
+    Bases that reduce to 0 or 1 are drawn again, and so are results that
+    start with 0xEF: the test deploys the result as code (EIP-3541).
+    """
+    rng = random.Random(f"{shape}-{words}")
+    size = 8 * words
+    while True:
+        if shape == "base-mod-minus-one":
+            modulus = saturated_odd_modulus(rng, words)
+            base = modulus - 1
+            exponent = WORD_MAX
+        elif shape == "mod-all-ones":
+            modulus = 2 ** (64 * words) - 1
+            base = saturated_words(rng, words)
+            exponent = rng.getrandbits(64)
+        else:
+            raise ValueError(f"Unknown shape: {shape}")
+        result = pow(base, exponent, modulus).to_bytes(size, "big")
+        if base % modulus > 1 and result[0] != 0xEF:
+            break
+    return (
+        ModExpInput(
+            base=base.to_bytes(size, "big"),
+            exponent=exponent.to_bytes(8, "big"),
+            modulus=modulus.to_bytes(size, "big"),
+        ),
+        ModExpOutput(returned_data=result),
+    )

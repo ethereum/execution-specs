@@ -67,10 +67,6 @@ class EthrexExceptionMapper(ExceptionMapper):
         BlockException.INVALID_BASEFEE_PER_GAS: (
             "Base fee per gas is incorrect"
         ),
-        TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
-            "Invalid frame transaction: VERIFY frame did not call APPROVE "
-            "or payer not approved"
-        ),
         # EIP-8141 permits fee fields up to 2**256, so a fixture testing
         # overflow encodes more than 256 bits and ethrex rejects it while
         # decoding the field rather than while validating the transaction.
@@ -231,6 +227,19 @@ class EthrexExceptionMapper(ExceptionMapper):
             r"Invalid frame transaction: signature validation failed|"
             r"Error decoding field 'frames' of type .*|"
             r"Error decoding field 'signatures' of type .*"
+        ),
+        TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
+            r"Invalid frame transaction: VERIFY frame did not call APPROVE "
+            r"or payer not approved|"
+            r"Invalid frame transaction: the claim of a proof frame does "
+            r"not hold"
+        ),
+        # A frame field too wide for its type fails while the frame list
+        # decodes, as an undefined mode or flag does, and a nonce key too
+        # wide while the key list decodes.
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"Error decoding field 'frames' of type .*|"
+            r"Error decoding field 'nonce_keys' of type .*"
         ),
     }
 

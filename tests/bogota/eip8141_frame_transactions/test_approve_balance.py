@@ -59,6 +59,8 @@ pytestmark = pytest.mark.valid_from("Bogota")
         # Half the full tip fits in the budget, so `max_cost` is the base
         # fee cost plus that half, all of `max_fee`.
         pytest.param("partial_tip", id="partial_tip"),
+        # A tip product past 128 bits escrows all of `max_fee`.
+        pytest.param("tip_beyond_128_bits", id="tip_beyond_128_bits"),
     ],
 )
 def test_sender_balance_covers_max_cost(
@@ -77,15 +79,21 @@ def test_sender_balance_covers_max_cost(
     sender = pre.fund_eoa(amount=0)
     fees = fee_budget(fork, sender, frames)
     max_gas, required_max_fee = fees.max_gas, fees.required_max_fee
-    priority_fee = (
-        PRIORITY_FEE if budget in ("surplus_with_tip", "partial_tip") else 0
-    )
+    priority_fee = {
+        "exact_budget": 0,
+        "surplus_without_tip": 0,
+        "surplus_with_tip": PRIORITY_FEE,
+        "partial_tip": PRIORITY_FEE,
+        # 2**127 times an even `max_gas` wraps to zero in 128 bits.
+        "tip_beyond_128_bits": 2**127,
+    }[budget]
     full_tip = PRIORITY_FEE * max_gas
     max_fee = {
         "exact_budget": required_max_fee,
         "surplus_without_tip": required_max_fee + full_tip,
         "surplus_with_tip": required_max_fee + 2 * full_tip,
         "partial_tip": required_max_fee + full_tip // 2,
+        "tip_beyond_128_bits": required_max_fee + full_tip,
     }[budget]
     max_cost = fee_budget(
         fork,
@@ -94,7 +102,15 @@ def test_sender_balance_covers_max_cost(
         max_priority_fee_per_gas=priority_fee,
         max_fee=max_fee,
     ).max_cost
-    assert (max_cost == max_fee) == (budget in ("exact_budget", "partial_tip"))
+    assert (max_cost == max_fee) == (
+        budget in ("exact_budget", "partial_tip", "tip_beyond_128_bits")
+    )
+    if budget == "tip_beyond_128_bits":
+        # Premise: `2**127` times an even `max_gas` wraps to zero in 128
+        # bits, so the wrapped escrow fits in a balance one wei short.
+        assert max_gas % 2 == 0
+        wrapped_max_cost = required_max_fee + (priority_fee * max_gas) % 2**128
+        assert wrapped_max_cost <= max_cost - 1
     pre.fund_address(sender, max_cost + balance_delta)
 
     tx = Transaction(
@@ -112,12 +128,23 @@ def test_sender_balance_covers_max_cost(
     if balance_delta:
         post = Account(nonce_change=0, balance_change=0)
     else:
-        # The tip on the gas used fits in what `max_cost` leaves after the
-        # base fee, so the payer pays both on every unit of gas used.
+        # The payer pays base fee plus tip per gas used, capped at `max_cost`.
+        gas_used = tx.frame_settlement(fork).payer_gas_used()
+        assert (gas_used * (BASE_FEE + priority_fee) > max_cost) == (
+            budget == "tip_beyond_128_bits"
+        )
+        if budget == "tip_beyond_128_bits":
+            # Premise: `2**127` times an even `gas_used` wraps to zero in
+            # 128 bits, so the wrapped tip leaves part of `max_cost` to
+            # refund.
+            assert gas_used % 2 == 0
+            wrapped_tip = (priority_fee * gas_used) % 2**128
+            assert wrapped_tip < max_cost - gas_used * BASE_FEE
         post = Account(
             nonce_change=1,
-            balance_change=-tx.frame_settlement(fork).payer_gas_used()
-            * (BASE_FEE + priority_fee),
+            balance_change=-min(
+                gas_used * (BASE_FEE + priority_fee), max_cost
+            ),
         )
     state_test(
         env=Environment(base_fee_per_gas=BASE_FEE),

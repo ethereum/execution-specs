@@ -158,6 +158,30 @@ def test_something_with_all_protocol_verifiers(
 
 In this example, the test will be parameterized for parameter `protocol_verifier` with the three verifiers that [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) introduces in fork Bogota. Earlier forks have no protocol verifiers.
 
+### `@pytest.mark.with_all_frame_modes`
+
+This marker is used to automatically parameterize a test with all frame modes that are valid for the fork being tested. A frame mode sets who a frame of an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) frame transaction executes as and when it runs.
+
+```python
+import pytest
+
+from execution_testing import Alloc, FrameMode, StateTestFiller
+
+
+@pytest.mark.with_all_frame_modes(
+    selector=lambda frame_mode: frame_mode != FrameMode.PROOF
+)
+@pytest.mark.valid_from("Bogota")
+def test_something_with_all_frame_modes(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    frame_mode: FrameMode,
+):
+    pass
+```
+
+In this example, the test will be parameterized for parameter `frame_mode` with the `DEFAULT`, `VERIFY` and `SENDER` modes that EIP-8141 introduces in fork Bogota: the selector leaves out `PROOF`, whose frames run in the pure context. Earlier forks have no frame modes.
+
 ### `@pytest.mark.with_all_delegation_designations`
 
 This marker is used to automatically parameterize a test with all delegation designations that are valid for the fork being tested. A delegation designation is the code prefix that makes an account delegate to another address.

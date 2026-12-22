@@ -19,20 +19,14 @@ from ethereum_types.bytes import Bytes, Bytes32
 from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U64, U256, Uint
 
-from ethereum.crypto.hash import Hash32, keccak256
+from ethereum.crypto.hash import Hash32, Hash40, keccak256
 from ethereum.exceptions import EthereumException
 from ethereum.merkle_patricia_trie import Trie
 from ethereum.state import Address
 from ethereum.utils.byte import left_pad_zero_bytes
 
 from ..block_access_lists import BlockAccessList, BlockAccessListBuilder
-from ..blocks import (
-    BasicFrameReceipt,
-    FrameTransactionReceipt,
-    Log,
-    Receipt,
-    Withdrawal,
-)
+from ..blocks import FrameReceipt, Log, Receipt, Withdrawal
 from ..fork_types import Authorization, ExecutionGas, StateGas, VersionedHash
 from ..state_tracker import (
     BlockState,
@@ -50,6 +44,7 @@ from ..transactions.frame_transaction import (
     FrameTransaction,
     resolve_frame_target,
 )
+from .exceptions import SenderNonceOverflowError
 from .gas import (
     GasMeter,
     StateGasCosts,
@@ -111,9 +106,6 @@ class BlockOutput:
         Trie root of all the receipts in the block.
     receipt_keys :
         Keys of all the receipts in the block.
-    frame_receipts :
-        The receipts of the block's frame transactions, by receipt key. The
-        receipts trie holds only their roots.
     block_logs : `Bloom`
         Logs bloom of all the logs included in all the transactions of the
         block.
@@ -137,9 +129,6 @@ class BlockOutput:
         default_factory=lambda: Trie(secured=False, default=None)
     )
     receipt_keys: Tuple[Bytes, ...] = field(default_factory=tuple)
-    frame_receipts: Dict[Bytes, FrameTransactionReceipt] = field(
-        default_factory=dict
-    )
     block_logs: Tuple[Log, ...] = field(default_factory=tuple)
     withdrawals_trie: Trie[Bytes, Optional[Bytes | Withdrawal]] = field(
         default_factory=lambda: Trie(secured=False, default=None)
@@ -210,9 +199,10 @@ class FrameContext:
     The frame transaction being executed.
     """
 
-    signature_hash: Hash32
+    signature_hash_40: Hash40
     """
-    The transaction's canonical signature hash.
+    The transaction's 40-byte signature hash, whose first 32 bytes are its
+    canonical signature hash.
     """
 
     standard_gas_limit: Uint
@@ -235,7 +225,7 @@ class FrameContext:
     loop.
     """
 
-    frame_receipts: List[BasicFrameReceipt]
+    frame_receipts: List[FrameReceipt]
     """
     Receipts of the completed frames, growing as frames complete.
 
@@ -402,6 +392,11 @@ def attempt_approval(
     needs no warming here: it is the frame's resolved target, whose
     access the frame charged and warmed at frame entry.
 
+    A payment approval that passes every check but finds the sender's
+    nonce already at its maximum, which earlier frames can reach by
+    creating contracts from the sender, halts the current call frame
+    exceptionally instead of incrementing it.
+
     When incrementing the nonce creates the sender account, the
     account creation is charged from the executing frame's state gas
     pool immediately before the increment. A pool that cannot cover
@@ -446,6 +441,12 @@ def attempt_approval(
         # The payer cannot cover the transaction's maximum cost.
         if Uint(payer_balance) < frame_context.max_cost:
             return False
+
+    if approves_payment:
+        # The sender's nonce has no room for the increment.
+        sender_nonce = get_account(tx_env.state, tx.sender).nonce
+        if sender_nonce == U64.MAX_VALUE:
+            raise SenderNonceOverflowError
 
     if approves_execution:
         frame_context.sender_approved = True

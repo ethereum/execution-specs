@@ -139,6 +139,16 @@ class KZGProofError(ExceptionalHalt):
     pass
 
 
+class SenderNonceOverflowError(ExceptionalHalt):
+    """
+    Raised when `APPROVE` would approve payment while the frame
+    transaction sender's nonce is already at its maximum, leaving no room
+    for the approval's increment.
+    """
+
+    pass
+
+
 class CallToProtocolVerifier(ExceptionalHalt):
     """
     Raised when a message call targets a protocol verifier, a claim-only

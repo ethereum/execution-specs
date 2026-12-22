@@ -19,6 +19,7 @@ from execution_testing import (
     EIPChecklist,
     Environment,
     Fork,
+    Header,
     RefundTypes,
     Transaction,
     TransactionException,
@@ -185,9 +186,10 @@ def test_trailing_tx_admission_all_transaction_types(
     # the block within its gas limit. The grant must also outgrow the
     # refund tx's state gas: the admission gate weighs a full gas limit
     # against the execution budget, so a block sized off the execution
-    # dimension alone would turn the refund tx itself away.
+    # dimension alone would turn the refund tx itself away. Three times,
+    # not two: a type-4 tx also pays its authorization's top-frame gas.
     trailing_tx_gas_limit = (
-        2
+        3
         * intrinsic_cost_calc(
             calldata=b"",
             authorization_list_or_count=trailing_auth,
@@ -203,9 +205,6 @@ def test_trailing_tx_admission_all_transaction_types(
         blob_versioned_hashes=(
             add_kzg_version([0x01], 0x01) if trailing_ty == 3 else None
         ),
-        error=None
-        if trailing_tx_succeeds
-        else TransactionException.GAS_ALLOWANCE_EXCEEDED,
     )
 
     block_gas_limit = (
@@ -216,13 +215,30 @@ def test_trailing_tx_admission_all_transaction_types(
     assert block_gas_limit >= refund_tx.gas_limit, (
         "block must admit the refund transaction itself"
     )
+    # Fill with room for the trailing tx, ship the real gas limit: the
+    # header is what a client without the rule builds.
+    fill_gas_limit = block_gas_limit - min(
+        trailing_tx_block_gas_limit_delta, 0
+    )
 
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
                 txs=[refund_tx, trailing_tx],
-                gas_limit=block_gas_limit,
+                gas_limit=fill_gas_limit,
+                header_verify=Header(
+                    gas_used=refund_tx.block_execution()
+                    + intrinsic_cost_calc(
+                        authorization_list_or_count=trailing_auth
+                    )
+                    + fork.transaction_top_frame_execution_gas(
+                        authorizations=trailing_auth or ()
+                    )
+                ),
+                rlp_modifier=None
+                if trailing_tx_succeeds
+                else Header(gas_limit=block_gas_limit),
                 exception=None
                 if trailing_tx_succeeds
                 else [

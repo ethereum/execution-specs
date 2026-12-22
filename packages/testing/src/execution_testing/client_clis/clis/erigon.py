@@ -148,6 +148,7 @@ class ErigonExceptionMapper(ExceptionMapper):
         ),
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             r"invalid frame count"
+            r"|frame nonce keys must be empty"
             r"|invalid frame \d+ mode or flags"
             r"|frame \d+ value requires sender mode"
             r"|frame \d+ execution approval requires sender target"
@@ -163,6 +164,13 @@ class ErigonExceptionMapper(ExceptionMapper):
             r"|rlp: input string too long for (?:\*uint256.Int|uint64), "
             r"decoding into \(types\.frameTransactionRLP\)\.(?:"
             r"Nonce|Frames\[\d+\]\.Limits\.(?:Execution|State))$"
+            r"|rlp: input list has too many elements for types\.FrameNonceKeys"
+            r", decoding into \(types\.frameTransactionRLP\)\.NonceKeys$"
+        ),
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"rlp: input string too long for uint64, decoding into "
+            r"\(types\.frameTransactionRLP\)\.Frames\[\d+\]\.Limits\."
+            r"(?:Execution|State)$"
         ),
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"verification frame \d+ failed:"

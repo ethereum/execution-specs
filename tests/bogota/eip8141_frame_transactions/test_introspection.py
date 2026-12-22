@@ -108,35 +108,20 @@ def test_txparam(
     )
 
 
-def test_txparam_sender_and_sig_hash(
+def test_txparam_sender(
     state_test: StateTestFiller,
     pre: Alloc,
 ) -> None:
-    """
-    Read the sender and the canonical signature hash through `TXPARAM`.
-
-    The canonical hash elides the proof of the sender's proof frame, so
-    it is not the hash that identifies the transaction, which covers
-    that proof.
-    """
+    """Read the sender through `TXPARAM`."""
     sender = pre.fund_eoa()
     probe = pre.deploy_contract(
-        code=Op.SSTORE(SLOT_RESULT, Op.TXPARAM(Spec.TXPARAM_SENDER))
-        + Op.SSTORE(SLOT_RESULT + 1, Op.TXPARAM(Spec.TXPARAM_SIG_HASH))
-        + Op.STOP
+        code=Op.SSTORE(SLOT_RESULT, Op.TXPARAM(Spec.TXPARAM_SENDER)) + Op.STOP
     )
-    tx = probe_transaction(sender, probe)
-    sig_hash = tx.signature_hash
-    assert sig_hash != tx.hash
 
     state_test(
         pre=pre,
-        tx=tx,
-        post={
-            probe: Account(
-                storage={SLOT_RESULT: sender, SLOT_RESULT + 1: sig_hash}
-            )
-        },
+        tx=probe_transaction(sender, probe),
+        post={probe: Account(storage={SLOT_RESULT: sender})},
     )
 
 
@@ -421,7 +406,11 @@ def test_frameparam_gas_used(
             id="state_gas_used_of_current_frame",
         ),
         pytest.param(3, Spec.FRAMEPARAM_MODE, id="frame_index_out_of_bounds"),
+        pytest.param(
+            2**64, Spec.FRAMEPARAM_MODE, id="frame_index_beyond_64_bits"
+        ),
         pytest.param(0, 0x0C, id="undefined_param"),
+        pytest.param(0, 2**64 + 1, id="param_beyond_64_bits"),
     ],
 )
 def test_frameparam_halts(
@@ -462,6 +451,20 @@ def test_frameparam_halts(
             Op.POP(Op.TXPARAM(0x0D)),
             id="txparam_undefined_param",
         ),
+        pytest.param(
+            Op.POP(Op.TXPARAM(2**64 + 1)),
+            id="txparam_param_beyond_64_bits",
+        ),
+        # The signature hash selectors were removed: code tests for a
+        # claim over the signature hash with a zero `msg` in `HASCLAIM`.
+        pytest.param(
+            Op.POP(Op.TXPARAM(0x08)),
+            id="txparam_removed_sig_hash",
+        ),
+        pytest.param(
+            Op.POP(Op.TXPARAM(0x10)),
+            id="txparam_removed_sig_hash_last32",
+        ),
         # The per-gas and per-blob-gas fee caps and the maximum cost
         # selectors were removed with the `max_fee` budget.
         pytest.param(
@@ -478,7 +481,13 @@ def test_frameparam_halts(
             Op.POP(Op.TXPARAM(0x0C)),
             id="txparam_former_state_gas_left",
         ),
-        # `HASCLAIM` takes a verifier, a key and a message, so two
+        # A slice of a claim's length at the greatest offset cannot pay
+        # for its memory, even when no proof frame proves its claim.
+        pytest.param(
+            Op.POP(Op.HASCLAIM(0, 2**256 - 1, Spec.MIN_CLAIM_LENGTH)),
+            id="hasclaim_max_offset_min_length",
+        ),
+        # `HASCLAIM` takes a verifier, an offset and a length, so two
         # operands underflow the stack.
         pytest.param(
             Op.PUSH0 + Op.PUSH0 + Op.HASCLAIM + Op.POP,
@@ -489,8 +498,16 @@ def test_frameparam_halts(
             id="framedataload_frame_index_out_of_bounds",
         ),
         pytest.param(
+            Op.POP(Op.FRAMEDATALOAD(0, 2**64 + 2)),
+            id="framedataload_frame_index_beyond_64_bits",
+        ),
+        pytest.param(
             Op.FRAMEDATACOPY(0, 0, 32, 3),
             id="framedatacopy_frame_index_out_of_bounds",
+        ),
+        pytest.param(
+            Op.FRAMEDATACOPY(0, 0, 32, 2**64 + 2),
+            id="framedatacopy_frame_index_beyond_64_bits",
         ),
     ],
 )
@@ -539,6 +556,7 @@ def test_introspection_halts(
             id="tail_zero_padded",
         ),
         pytest.param(2, 64, 0, id="past_the_end"),
+        pytest.param(2, 2**64, 0, id="offset_beyond_64_bits"),
         pytest.param(1, 0, 0, id="empty_frame_data"),
     ],
 )

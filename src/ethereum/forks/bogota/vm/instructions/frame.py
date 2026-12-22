@@ -18,16 +18,17 @@ from ethereum.utils.numeric import ceil32
 from ...fork_types import ExecutionGas
 from ...transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
+    CLAIM_LENGTHS_SIZE,
+    MAX_CLAIM_FIELD_LENGTH,
+    MIN_CLAIM_FIELD_LENGTH,
     FrameFlag,
     FrameMode,
-    ProofFrame,
-    frame_value,
     proves_claim,
     resolve_frame_target,
 )
 from ...vm.memory import buffer_read, memory_read_bytes, memory_write
 from .. import Evm, FrameContext, attempt_approval
-from ..exceptions import InvalidParameter, Revert
+from ..exceptions import InvalidParameter, Revert, WriteInStaticContext
 from ..gas import GasCosts, calculate_gas_extend_memory, charge_gas
 from ..stack import pop, push
 
@@ -44,7 +45,6 @@ class TransactionParameter(UintEnum):
     MAX_PRIORITY_FEE_PER_GAS = Uint(0x03)
     MAX_FEE = Uint(0x04)
     BLOB_COUNT = Uint(0x07)
-    SIG_HASH = Uint(0x08)
     FRAME_COUNT = Uint(0x09)
     CURRENT_FRAME_INDEX = Uint(0x0A)
     STATE_GAS_LEFT = Uint(0x0B)
@@ -94,7 +94,9 @@ def approve(evm: Evm) -> None:
     — reverts the current call frame, not the whole frame: a caller
     that handles the revert carries on. The approval's writes
     deliberately bypass the `VERIFY` static restriction: only
-    `APPROVE` may mutate state there.
+    `APPROVE` may mutate state there. In any other frame a static
+    context is a call's own, and `APPROVE` there halts exceptionally,
+    like any other write.
     """
     # STACK
     offset = pop(evm.stack)
@@ -112,6 +114,10 @@ def approve(evm: Evm) -> None:
     resolved_target = resolve_frame_target(tx, frame)
 
     evm.memory += b"\x00" * extend_memory.expand_by
+
+    # Only a `VERIFY` frame lets `APPROVE` write in a static context.
+    if evm.is_static and frame.mode != FrameMode.VERIFY:
+        raise WriteInStaticContext
 
     # Only the frame's resolved target may approve.
     if evm.current_target != resolved_target:
@@ -157,8 +163,6 @@ def txparam(evm: Evm) -> None:
         value = U256(tx.fees.max_fee)
     elif param == TransactionParameter.BLOB_COUNT:
         value = U256(len(tx.blob_versioned_hashes))
-    elif param == TransactionParameter.SIG_HASH:
-        value = U256.from_be_bytes(frame_context.signature_hash)
     elif param == TransactionParameter.FRAME_COUNT:
         value = U256(len(tx.frames))
     elif param == TransactionParameter.CURRENT_FRAME_INDEX:
@@ -193,8 +197,8 @@ def readable_frame_data(
     if frame_index >= U256(len(tx.frames)):
         raise InvalidParameter("frame index out of bounds")
     frame = tx.frames[int(frame_index)]
-    if isinstance(frame, ProofFrame):
-        raise InvalidParameter("a proof frame has no data")
+    if frame.mode == FrameMode.PROOF:
+        raise InvalidParameter("proof frame data is not readable")
     return frame.data
 
 
@@ -289,17 +293,13 @@ def frameparam(evm: Evm) -> None:
     if param == FrameParameter.RESOLVED_TARGET:
         value = U256.from_be_bytes(resolve_frame_target(tx, frame))
     elif param == FrameParameter.EXECUTION_GAS_LIMIT:
-        value = U256(frame.limits.execution)
+        value = U256(frame.gas_limits.execution)
     elif param == FrameParameter.MODE:
         value = U256(frame.mode)
     elif param == FrameParameter.FLAGS:
         value = U256(frame.flags)
     elif param == FrameParameter.DATA_LENGTH:
-        # A proof frame's length is that of its input, `key || msg || proof`.
-        if isinstance(frame, ProofFrame):
-            value = U256(64) + U256(frame.proof_length)
-        else:
-            value = U256(len(frame.data))
+        value = U256(len(frame.data))
     elif param == FrameParameter.STATUS:
         if frame_index >= U256(frame_context.current_frame_index):
             raise InvalidParameter(
@@ -315,9 +315,9 @@ def frameparam(evm: Evm) -> None:
         else:
             value = U256(0)
     elif param == FrameParameter.VALUE:
-        value = frame_value(frame)
+        value = frame.value
     elif param == FrameParameter.STATE_GAS_LIMIT:
-        value = U256(frame.limits.state)
+        value = U256(frame.gas_limits.state)
     elif param == FrameParameter.EXECUTION_GAS_USED:
         if frame_index >= U256(frame_context.current_frame_index):
             raise InvalidParameter(
@@ -343,37 +343,59 @@ def frameparam(evm: Evm) -> None:
 
 def hasclaim(evm: Evm) -> None:
     """
-    Push 1 onto the stack if the executing frame transaction proves the
-    claim given by the verifier, key, and message operands, and 0
-    otherwise.
+    Push 1 onto the stack if the executing frame transaction proves, under
+    the verifier operand, the claim held in the memory slice given by the
+    offset and length operands, and 0 otherwise.
 
-    The operands are compared as whole words with the claims of the
-    transaction's proof frames (see `proves_claim`): a verifier with any
-    of its upper 12 bytes set matches no claim, and a zero message is the
-    digest zero, not a stand-in for the canonical signature hash. A
-    transaction is valid only if every claim holds, so 1 means that the
-    verifier accepted a proof for the key and the message.
+    The slice must hold exactly one claim, both length bytes included,
+    and is resolved as a proof frame's claim is before it is compared
+    with the resolved claims of the transaction's proof frames (see
+    `proves_claim`): a zero message of a signature hash's length stands
+    for that hash. The verifier is compared as a whole word, so a verifier
+    with any of its upper 12 bytes set matches no claim. A transaction is
+    valid only if every claim holds, so 1 means that the verifier accepted
+    a proof of the claim.
+
+    A length that no encoded claim has matches no claim, reads no memory,
+    and costs only the base charge. Otherwise the slice is charged per
+    word and expands memory, even when no claim matches.
     """
     # STACK
     verifier = pop(evm.stack)
-    key = pop(evm.stack)
-    msg = pop(evm.stack)
+    offset = pop(evm.stack)
+    length = pop(evm.stack)
 
     # GAS
-    charge_gas(evm, GasCosts.OPCODE_HASCLAIM)
+    min_claim_length = CLAIM_LENGTHS_SIZE + 2 * MIN_CLAIM_FIELD_LENGTH
+    max_claim_length = CLAIM_LENGTHS_SIZE + 2 * MAX_CLAIM_FIELD_LENGTH
+    reads_claim = U256(min_claim_length) <= length <= U256(max_claim_length)
+    if reads_claim:
+        words = ceil32(Uint(length)) // Uint(32)
+        claim_slices = [(offset, length)]
+    else:
+        words = Uint(0)
+        claim_slices = []
+    extend_memory = calculate_gas_extend_memory(evm.memory, claim_slices)
+    charge_gas(
+        evm,
+        GasCosts.OPCODE_HASCLAIM
+        + ExecutionGas(GasCosts.OPCODE_COPY_PER_WORD * words)
+        + extend_memory.cost,
+    )
 
     # OPERATION
     frame_context = frame_transaction_context(evm)
-    if proves_claim(
-        frame_context.tx,
-        frame_context.signature_hash,
-        verifier.to_be_bytes32(),
-        key.to_be_bytes32(),
-        msg.to_be_bytes32(),
-    ):
-        push(evm.stack, U256(1))
-    else:
-        push(evm.stack, U256(0))
+    evm.memory += b"\x00" * extend_memory.expand_by
+    found = False
+    if reads_claim:
+        claim = Bytes(memory_read_bytes(evm.memory, offset, length))
+        found = proves_claim(
+            frame_context.tx,
+            frame_context.signature_hash_40,
+            verifier.to_be_bytes32(),
+            claim,
+        )
+    push(evm.stack, U256(1) if found else U256(0))
 
     # PROGRAM COUNTER
     evm.pc += Uint(1)

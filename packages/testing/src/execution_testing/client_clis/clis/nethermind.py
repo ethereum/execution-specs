@@ -473,6 +473,7 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"|frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF"
             r"|POST_TX frames must form a trailing suffix of the frame list"
             r"|POST_TX frames are not enabled"
+            r"|ASSERT frames are not enabled"
             r"|frame flags must not use reserved bits"
             r"|frame value is only allowed in SENDER mode"
             r"|frames allowed to approve execution must target the sender"
@@ -489,7 +490,7 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"|at most one expiry verifier frame is allowed"
             r"|PROOF frames must precede every other frame"
             r"|PROOF frames must have a zero state gas limit"
-            r"|PROOF frame data must start with a 64-byte claim"
+            r"|PROOF frame data must start with a (?:64-byte )?claim"
             r"|PROOF frame key must not be zero"
             r"|a committed PROOF frame must name an explicit msg"
             r"|unknown signature scheme"
@@ -514,6 +515,12 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"|Collection count"
             r"|An RLP limit exceeded"
         ),
+        # The decoder's guard for an integer wider than its type. It names
+        # neither the field nor the transaction type, so it widens the
+        # label rather than pinpoints it.
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"Unexpected length of integer value"
+        ),
         # A well-formed, correctly signed transaction that frame execution
         # then invalidates. Never a bare "frame": that would also catch the
         # format wordings above.
@@ -527,12 +534,15 @@ class NethermindExceptionMapper(ExceptionMapper):
         # A fee field wider than 32 bytes trips the decoder length guard,
         # which names neither the field nor the transaction type, so both fee
         # labels take the same pattern. The second wording is the same guard
-        # with the client trace logging enabled.
+        # with the client trace logging enabled. The third covers both frame
+        # transaction fees with one message.
         TransactionException.GASPRICE_OVERFLOW: (
             r"Collection count|An RLP limit exceeded"
+            r"|max_fee and max_priority_fee_per_gas must be less than 2\^128"
         ),
         TransactionException.PRIORITY_OVERFLOW: (
             r"Collection count|An RLP limit exceeded"
+            r"|max_fee and max_priority_fee_per_gas must be less than 2\^128"
         ),
         TransactionException.TYPE_3_TX_MAX_BLOB_GAS_ALLOWANCE_EXCEEDED: (
             r"BlockBlobGasExceeded: A block cannot have more than "
@@ -543,9 +553,11 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"exceeded MaxBlobGas per transaction=\d+"
         ),
         # A frame transaction reports the per-transaction gas cap against its
-        # own reservation rather than through the shared prefix.
+        # own reservation rather than through the shared prefix. A total past
+        # 64 bits is over that cap too.
         TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM: (
             r"TxGasLimitCapExceeded:|exceeds the transaction gas cap of"
+            r"|total frame gas must not exceed 2\^64 - 1"
         ),
         # Reached only when gas limit * price (+ value) overflows, never on a
         # plain balance shortfall. The client composes this onto its
@@ -563,11 +575,13 @@ class NethermindExceptionMapper(ExceptionMapper):
             r"calculated hash 0x[0-9a-f]+"
         ),
         BlockException.SYSTEM_CONTRACT_EMPTY: (
-            r"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits)"
+            r"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits"
+            r"|PqValidatorRegistrations|PqBuilderRegistrations)"
             r"Empty: Contract is not deployed\."
         ),
         BlockException.SYSTEM_CONTRACT_CALL_FAILED: (
-            r"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits)"
+            r"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits"
+            r"|PqValidatorRegistrations|PqBuilderRegistrations)"
             r"Failed: Contract execution failed\."
         ),
         # BAL Exceptions — specific exceptions have unique patterns, but

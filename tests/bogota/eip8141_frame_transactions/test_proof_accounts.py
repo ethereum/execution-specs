@@ -6,8 +6,8 @@ An account's code tests for a claim with `HASCLAIM`, naming the verifier,
 key and `msg` it expects: its owner's key under the owner's verifier, over
 the canonical signature hash to approve a transaction, or over a hash
 bound to the account to attest it to a contract. The owner proves with any
-verifier: the secp256k1, P-256 and leanSPHINCS protocol verifiers, or a
-contract verifier.
+verifier: the secp256k1 and leanSPHINCS protocol verifiers, or a contract
+verifier, such as one of P-256 signatures.
 """
 
 from dataclasses import dataclass
@@ -35,11 +35,14 @@ from execution_testing import (
     P256Signer,
     Signer,
     StateTestFiller,
+    Storage,
     Transaction,
     TransactionException,
     compute_create2_address,
+    compute_deterministic_create2_address,
 )
 
+from .proof_helpers import P256_CONTRACT_VERIFIER_CODE, has_claim
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -61,23 +64,29 @@ CONTRACT_VERIFIER_GAS = 20_000
 """Execution budget of a contract verifier's proof frame."""
 
 CONTRACT_VERIFIER_CODE = (
-    Op.MSTORE(0, Op.CALLDATALOAD(32))
-    + Op.MSTORE(32, Op.ADD(Op.SHR(248, Op.CALLDATALOAD(64)), 27))
-    + Op.CALLDATACOPY(64, 65, 64)
+    Op.MSTORE(0, Op.CALLDATALOAD(34))
+    + Op.MSTORE(32, Op.ADD(Op.SHR(248, Op.CALLDATALOAD(66)), 27))
+    + Op.CALLDATACOPY(64, 67, 64)
     + Op.POP(Op.STATICCALL(Op.GAS, ECRECOVER, 0, 128, 0, 32))
     + Conditional(
         condition=Op.AND(
-            Op.AND(Op.EQ(Op.CALLDATASIZE, 129), Op.EQ(Op.RETURNDATASIZE, 32)),
-            Op.EQ(Op.MLOAD(0), Op.CALLDATALOAD(0)),
+            Op.AND(
+                Op.AND(
+                    Op.EQ(Op.CALLDATASIZE, 131),
+                    Op.EQ(Op.SHR(240, Op.CALLDATALOAD(0)), 0x2020),
+                ),
+                Op.EQ(Op.RETURNDATASIZE, 32),
+            ),
+            Op.EQ(Op.MLOAD(0), Op.CALLDATALOAD(2)),
         ),
         if_true=Op.STOP,
         if_false=Op.REVERT(0, 0),
     )
 )
 """
-A contract verifier of secp256k1 signatures: it accepts the proof
-`v || r || s` when the `ecrecover` precompile recovers `key` from it over
-`msg`, within the pure context.
+A contract verifier of secp256k1 signatures: it accepts a 32-byte `key`
+and `msg` with the proof `v || r || s` when the `ecrecover` precompile
+recovers `key` from it over `msg`, within the pure context.
 """
 
 DEPLOY_GAS = dict(gas_limit=1_000_000, state_gas_limit=2_000_000)
@@ -133,20 +142,35 @@ class Owner:
     verifier: Address
 
     @property
-    def key(self) -> int:
-        """The claim key, as `HASCLAIM` takes it."""
-        return int.from_bytes(bytes(self.signer), "big")
+    def key(self) -> bytes:
+        """The claim key: the signer's bytes, left-padded to a word."""
+        return bytes(self.signer).rjust(32, b"\x00")
+
+    @property
+    def message_length(self) -> int:
+        """The length of the messages the owner's key signs."""
+        return self.signer.message_length
+
+    def message(self, digest: Optional[Hash]) -> Optional[bytes]:
+        """
+        Return `digest` as a message of the owner's length, followed by
+        zero bytes, or `None` for the signature hash.
+        """
+        if digest is None:
+            return None
+        return bytes(digest).ljust(self.message_length, b"\x00")
 
     def proof(self, msg: Optional[Hash] = None) -> Frame:
         """
-        Return the proof frame of the owner's signature of `msg`, the
-        canonical signature hash when unset.
+        Return the proof frame of the owner's signature of `msg`, as a
+        message of the owner's length, the signature hash of that length
+        when unset.
         """
         if self.verifier == self.signer.proof_verifier:
-            return Frame.proof(self.signer, msg=msg)
+            return Frame.proof(self.signer, msg=self.message(msg))
         return Frame.proof(
             self.signer,
-            msg=msg,
+            msg=self.message(msg),
             target=self.verifier,
             gas_limit=CONTRACT_VERIFIER_GAS,
         )
@@ -162,7 +186,10 @@ def make_owner(scheme: str, pre: Alloc, seed: int) -> Owner:
         case "secp256k1":
             return Owner(EOA(key=0x2000 + seed), Spec.SECP256K1_VERIFIER)
         case "p256":
-            return Owner(P256Signer(0x3000 + seed), Spec.P256_VERIFIER)
+            return Owner(
+                P256Signer(0x3000 + seed),
+                pre.deploy_contract(P256_CONTRACT_VERIFIER_CODE),
+            )
         case "leansphincs":
             return Owner(
                 LeanSphincsKey(bytes([seed]) * 32), Spec.LEANSPHINCS_VERIFIER
@@ -176,12 +203,16 @@ def make_owner(scheme: str, pre: Alloc, seed: int) -> Owner:
             raise ValueError(scheme)
 
 
-def claim_holds(owner: Owner, msg: Bytecode | int) -> Bytecode:
+def claim_holds(owner: Owner, msg: Bytecode | None = None) -> Bytecode:
     """
     Return code leaving whether the transaction proves that `owner`'s key
-    authorizes `msg` under the owner's verifier.
+    authorizes `msg`, a word followed by zero bytes up to the owner's
+    message length, or the signature hash of that length when unset,
+    under the owner's verifier.
     """
-    return Op.HASCLAIM(owner.verifier, owner.key, msg)
+    return has_claim(
+        owner.verifier, owner.key, msg, msg_length=owner.message_length
+    )
 
 
 def account_code(
@@ -198,15 +229,16 @@ def account_code(
     `signature`, since the proof is in a proof frame.
     """
     approve = Conditional(
-        condition=claim_holds(owner, Op.TXPARAM(Spec.TXPARAM_SIG_HASH)),
+        condition=claim_holds(owner),
         if_true=Op.APPROVE(0, 0, scope),
         if_false=Op.REVERT(0, 0),
     )
-    # Calldata: selector, hash, offset and length of `signature`.
+    # Calldata: selector, hash, offset and length of `signature`. The
+    # bound hash is read from above the claim, which starts at zero.
     attest = (
-        Op.MSTORE(0, Op.ADDRESS)
-        + Op.MSTORE(32, Op.CALLDATALOAD(4))
-        + Op.MSTORE(0, Op.MUL(claim_holds(owner, Op.SHA3(12, 52)), VALID))
+        Op.MSTORE(0x100, Op.ADDRESS)
+        + Op.MSTORE(0x120, Op.CALLDATALOAD(4))
+        + Op.MSTORE(0, Op.MUL(claim_holds(owner, Op.SHA3(0x10C, 52)), VALID))
         + Op.RETURN(0, 32)
     )
     return Conditional(
@@ -240,7 +272,8 @@ def forged_claim(owner: Owner, pre: Alloc, msg: Optional[Hash]) -> Frame:
     """
     return Frame.proof(
         key=bytes(owner.signer),
-        msg=msg,
+        msg=owner.message(msg),
+        msg_length=owner.message_length,
         proof=b"",
         target=pre.deploy_contract(Op.STOP),
         gas_limit=CONTRACT_VERIFIER_GAS,
@@ -332,7 +365,7 @@ def test_self_destructed_new_account_replays_its_transaction(
     owner = make_owner("secp256k1", pre, 1)
     beneficiary = pre.fund_eoa(amount=1)
     approve = Conditional(
-        condition=claim_holds(owner, Op.TXPARAM(Spec.TXPARAM_SIG_HASH)),
+        condition=claim_holds(owner),
         if_true=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION),
         if_false=Op.REVERT(0, 0),
     )
@@ -376,6 +409,159 @@ def test_self_destructed_new_account_replays_its_transaction(
             sender: Account.NONEXISTENT,
             # Each inclusion counts once.
             counter: Account(storage={SLOT_EXECUTED: 2}),
+        },
+    )
+
+
+SLOT_PAID_RUNS = 0x01
+"""Slot counting the copies that left the payer poorer than before."""
+
+SLOT_LAST_BALANCE = 0x02
+"""Slot holding the payer's balance the previous check found."""
+
+
+@pytest.mark.execute(
+    pytest.mark.skip(
+        reason="a node takes each transaction hash once, so not every "
+        "copy can land"
+    )
+)
+@pytest.mark.parametrize("sponsor", ["eoa", "reference_paymaster"])
+@pytest.mark.parametrize(
+    "self_destruct_in", ["sender_frame", "deploy_frame", "constructor"]
+)
+def test_self_destructed_sender_replays_sponsored_transaction(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    sponsor: str,
+    self_destruct_in: str,
+) -> None:
+    """
+    Include one sponsored frame transaction three times, in two blocks:
+    it deploys its sender, and the sender then self-destructs.
+
+    The sender is created in the transaction, so `SELFDESTRUCT` deletes
+    it and its nonce returns to zero. Only the payer proves a claim, and
+    its proof and approval hold again, so the same transaction is valid
+    again, even in the same block, and the payer pays each time.
+    """
+    funding = 10**18
+    beneficiary = pre.fund_eoa(amount=1)
+    # No claim: only the payer proves one, so nobody signs for the sender.
+    approve = Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION)
+    factory = fork.deterministic_factory_contract_address()
+    assert factory is not None
+
+    deployer = factory
+    # A `VERIFY` frame calls the account without calldata.
+    initcode = Initcode(
+        deploy_code=Conditional(
+            condition=Op.CALLDATASIZE,
+            if_true=Op.SELFDESTRUCT(beneficiary),
+            if_false=approve,
+        )
+    )
+    self_destruct_frames = []
+    match self_destruct_in:
+        case "sender_frame":
+            # After the prefix the public mempool validates.
+            self_destruct_frames = [Frame.sender(data=b"\x01")]
+        case "deploy_frame":
+            # Deploy the account as the factory does, then call it with
+            # calldata.
+            deployer = pre.deploy_contract(
+                Op.CALLDATACOPY(0, 32, Op.SUB(Op.CALLDATASIZE, 32))
+                + Op.CALL(
+                    address=Op.CREATE2(
+                        0, 0, Op.SUB(Op.CALLDATASIZE, 32), Op.CALLDATALOAD(0)
+                    ),
+                    args_size=1,
+                )
+                + Op.STOP
+            )
+        case "constructor":
+            # The deployed code holds no `SELFDESTRUCT`: the constructor
+            # reaches it through `DELEGATECALL`.
+            killer = pre.deploy_contract(Op.SELFDESTRUCT(beneficiary))
+            initcode = Initcode(
+                deploy_code=approve,
+                initcode_prefix=Op.POP(Op.DELEGATECALL(address=killer)),
+            )
+        case _:
+            raise ValueError(self_destruct_in)
+    sender = compute_create2_address(deployer, SALT, initcode)
+
+    payer: Address
+    match sponsor:
+        case "eoa":
+            payer = pre.fund_eoa(amount=funding)
+            payer_proof = Frame.proof(payer)
+        case "reference_paymaster":
+            # Pays on its owner's claim over the signature hash, which
+            # every copy of the transaction carries.
+            owner = make_owner("secp256k1", pre, 1)
+            payer = pre.deploy_contract(
+                paymaster_code(predeploy_pay_helper(pre, fork)),
+                storage={SLOT_PAYMASTER_OWNER: owner.signer},
+                balance=funding,
+            )
+            payer_proof = owner.proof()
+        case _:
+            raise ValueError(sponsor)
+
+    tx = Transaction(
+        sender=sender,
+        nonce=0,
+        frames=[
+            payer_proof,  # The transaction's only claim.
+            # Creates the sender, at the same address in every copy.
+            Frame.default(
+                target=deployer,
+                data=bytes(SALT) + bytes(initcode),
+                **DEPLOY_GAS,
+            ),
+            Frame.verify(flags=Spec.APPROVE_EXECUTION),
+            # Raises the sender's nonce, which its deletion resets.
+            Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
+            *self_destruct_frames,
+        ],
+    )
+
+    # Counts a copy when the payer is poorer than at the check before
+    # it, or than its funding. A copy's own frames would run before its
+    # settlement, so a transaction of its own reads the settled balance.
+    witness = pre.deploy_contract(
+        Op.SSTORE(
+            SLOT_PAID_RUNS,
+            Op.ADD(
+                Op.SLOAD(SLOT_PAID_RUNS),
+                Op.LT(Op.BALANCE(payer), Op.SLOAD(SLOT_LAST_BALANCE)),
+            ),
+        )
+        + Op.SSTORE(SLOT_LAST_BALANCE, Op.BALANCE(payer))
+        + Op.STOP,
+        storage={SLOT_LAST_BALANCE: funding},
+    )
+    checker = pre.fund_eoa()
+
+    def check() -> Transaction:
+        return Transaction(sender=checker, to=witness, gas_limit=1_000_000)
+
+    witness_storage = Storage()
+    witness_storage[SLOT_PAID_RUNS] = 3
+    witness_storage.set_expect_any(SLOT_LAST_BALANCE)
+    blockchain_test(
+        pre=pre,
+        # The second copy in a block finds the sender deleted by the first.
+        blocks=[
+            Block(txs=[tx, check()]),
+            Block(txs=[tx, check(), tx, check()]),
+        ],
+        post={
+            sender: Account.NONEXISTENT,
+            # Each of the three copies left the payer poorer.
+            witness: Account(storage=witness_storage),
         },
     )
 
@@ -581,7 +767,7 @@ def threshold_account_code(owners: List[Owner]) -> Bytecode:
     """
     signers = Bytecode()
     for position, owner in enumerate(owners):
-        signers += claim_holds(owner, Op.TXPARAM(Spec.TXPARAM_SIG_HASH))
+        signers += claim_holds(owner)
         if position:
             signers += Op.ADD
     return Conditional(
@@ -656,11 +842,7 @@ PAY_HELPER_CODE = Conditional(
     if_false=Conditional(
         condition=Op.EQ(Op.CALLDATASIZE, 64),
         if_true=Conditional(
-            condition=Op.HASCLAIM(
-                Op.CALLDATALOAD(32),
-                Op.CALLDATALOAD(0),
-                Op.TXPARAM(Spec.TXPARAM_SIG_HASH),
-            ),
+            condition=has_claim(Op.CALLDATALOAD(32), Op.CALLDATALOAD(0)),
             if_true=Op.APPROVE(0, 0, Spec.APPROVE_PAYMENT),
             if_false=Op.MSTORE(0, Op.SHL(224, INVALID_PROOF))
             + Op.REVERT(0, 4),
@@ -669,11 +851,11 @@ PAY_HELPER_CODE = Conditional(
     ),
 )
 """
-The pay path of the EIP's reference paymaster, the logic of
-`assets/eip-8141/CanonicalPaymasterPay.yul`: called through
-`DELEGATECALL` with `owner || verifier`, it approves the calling paymaster
-as payer when the transaction proves the owner's claim over the canonical
-signature hash, and it refuses a direct call.
+The pay path of the reference paymaster the EIP carried, before it
+dropped its assets, as `assets/eip-8141/CanonicalPaymasterPay.yul`: called
+through `DELEGATECALL` with `owner || verifier`, it approves the calling
+paymaster as payer when the transaction proves the owner's claim over the
+canonical signature hash, and it refuses a direct call.
 """
 
 SELF_PLACEHOLDER = slice(1, 33)
@@ -705,9 +887,9 @@ def pay_helper_initcode() -> Bytes:
 
 def paymaster_code(pay_helper: Address) -> Bytecode:
     """
-    Return the code of a paymaster as the `receive` function of
-    `assets/eip-8141/CanonicalPaymaster.sol` behaves: a call with value
-    deposits, and a call without is the pay frame, passed on to
+    Return the code of a paymaster as the `receive` function of the
+    EIP's former `assets/eip-8141/CanonicalPaymaster.sol` behaves: a call
+    with value deposits, and a call without is the pay frame, passed on to
     `pay_helper` with the stored owner and the secp256k1 verifier.
     """
     pay = (
@@ -723,6 +905,30 @@ def paymaster_code(pay_helper: Address) -> Bytecode:
         )
     )
     return Conditional(condition=Op.CALLVALUE, if_true=Op.STOP, if_false=pay)
+
+
+PAY_HELPER_SALT = Hash(1)
+"""
+Salt of a pay helper deployed before the test, apart from the helper a
+transaction deploys with `SALT`.
+"""
+
+
+def predeploy_pay_helper(pre: Alloc, fork: Fork) -> Address:
+    """Deploy the pay helper before the test, as its constructor would."""
+    initcode = pay_helper_initcode()
+    pay_helper = compute_deterministic_create2_address(
+        salt=PAY_HELPER_SALT, initcode=initcode, fork=fork
+    )
+    code = bytearray(bytes(PAY_HELPER_CODE))
+    code[SELF_PLACEHOLDER] = Hash(pay_helper, left_padding=True)
+    deployed = pre.deterministic_deploy_contract(
+        deploy_code=Bytes(bytes(code)),
+        salt=PAY_HELPER_SALT,
+        initcode=initcode,
+    )
+    assert deployed == pay_helper
+    return pay_helper
 
 
 @pytest.mark.parametrize(
@@ -782,7 +988,7 @@ def test_reference_paymaster_pay_path(
             pay = Frame.verify(
                 flags=Spec.APPROVE_PAYMENT,
                 target=pay_helper,
-                data=bytes(Hash(owner.key))
+                data=owner.key
                 + bytes(Hash(Spec.SECP256K1_VERIFIER, left_padding=True)),
             )
         case _:

@@ -30,6 +30,7 @@ from execution_testing.base_types import (
     AccessList,
     Address,
     BlobSchedule,
+    FrameMode,
     StateCommitment,
 )
 from execution_testing.base_types.conversions import BytesConvertible
@@ -174,8 +175,9 @@ class FrameGasInfo(Protocol):
     """
     Structural view of an EIP-8141 frame's contribution to the
     transaction's gas anchors. The test ``Frame`` satisfies it via its
-    ``data``, ``gas_limit``, ``state_gas_limit``, ``value``, and
-    ``target`` fields.
+    ``mode``, ``flags``, ``target``, ``gas_limit``, ``state_gas_limit``,
+    ``value``, and ``data`` fields, which the calldata floor prices as
+    encoded.
     """
 
     @property
@@ -210,19 +212,16 @@ class FrameGasInfo(Protocol):
         ...
 
     @property
-    def proof_claim(self) -> BytesConvertible:
+    def mode(self) -> int:
         """
-        Return a proof frame's claim, `key || msg`, priced as calldata,
-        or nothing for any other frame.
+        Return the frame's mode: the proof in a `PROOF` frame's data is
+        priced by its length alone.
         """
         ...
 
     @property
-    def proof_length(self) -> int | None:
-        """
-        Return the length of a proof frame's proof, priced as that many
-        non-zero bytes, or `None` for any other frame.
-        """
+    def flags(self) -> int:
+        """Return the frame's flags, part of its encoded size."""
         ...
 
 
@@ -288,20 +287,12 @@ class FrameTransactionDataFloorCostCalculator(Protocol):
     ``TransactionDataFloorCostCalculator`` for the frame shape.
     """
 
-    def __call__(
-        self,
-        *,
-        frames: Sequence[FrameGasInfo] | int,
-        sender: BytesConvertible | None = None,
-    ) -> int:
+    def __call__(self, *, frames: Sequence[FrameGasInfo]) -> int:
         """
         Return the calldata floor anchor of a frame transaction given
-        its frames: every byte of frame `data` is counted uniformly at the
-        floor price on top of the costs the transaction always pays
-        regardless of execution, including the value transfer cost of
-        each value-bearing frame whose explicit target differs from
-        `sender`. An integer stands for that many frames carrying no
-        data and no value.
+        its frames: the base cost plus every byte of every frame, as
+        RLP-encoded in the transaction payload, at the floor price of a
+        non-zero byte.
         """
         pass
 
@@ -1403,6 +1394,15 @@ class BaseFork(ForkOpcodeInterface, metaclass=BaseForkMeta):
         """
         Return list of protocol verifiers supported by the fork: the
         addresses valid only as the verifier of a proof frame.
+        """
+        pass
+
+    @classmethod
+    @abstractmethod
+    def frame_modes(cls) -> List[FrameMode]:
+        """
+        Return list of frame modes supported by the fork: the modes a
+        frame of a frame transaction can have.
         """
         pass
 

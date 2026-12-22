@@ -292,7 +292,16 @@ class ClientBackend:
         self, expected: Alloc, *, block_number: BlockNumberType = "latest"
     ) -> Alloc:
         """Fetch the post-state that ``expected`` constrains from client."""
-        return self.eth_rpc.get_alloc(expected, block_number=block_number)
+        got = self.eth_rpc.get_alloc(expected, block_number=block_number)
+        # The RPC reports an account that does not exist as an empty one,
+        # so an empty account is left out where the test expects none.
+        return Alloc(
+            {
+                address: account
+                for address, account in got.root.items()
+                if account or expected.root[address] is not None
+            }
+        )
 
     def extract_block_opcode_count(
         self, block_hash: Hash
