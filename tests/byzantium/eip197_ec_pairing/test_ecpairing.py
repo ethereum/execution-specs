@@ -442,6 +442,24 @@ def test_fail(
             Spec.INVALID,
             id="one_point_not_in_subgroup",
         ),
+        # Q of order 10069, a factor of the twist's cofactor. For the BN254
+        # parameter x, the different points [x-8]Q and [8]Q have the same y
+        # coordinate. Their sum may be a step of a subgroup check using [x]Q.
+        pytest.param(
+            Spec.INF_G1
+            + PointG2(
+                (
+                    0x0D7E01540225127723E51B9089E70AE554312D79DA420000CA77EEE9011E147F,
+                    0x1D1BB69AA1DB5FA8A2877FAC89AC621BDF2E48C0FCAF7D8A052E8C98852243EA,
+                ),
+                (
+                    0x18B1D57703FF725327F19A4001EBB25131E9EFD214347051FB61B0E2C245599B,
+                    0x1C234BE653E0B8DA72C413A712AFDA77A519F6B82CCFC2BD41F810F40FF147CC,
+                ),
+            ),
+            Spec.INVALID,
+            id="g2_order_10069",
+        ),
         pytest.param(
             PointG1(0x11, 0x2) + Spec.INF_G2,
             Spec.INVALID,
