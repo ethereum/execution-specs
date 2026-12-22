@@ -11,8 +11,8 @@ Introduction
 EVM gas constants and calculators.
 """
 
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Final, List, Optional, Tuple, final
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Final, List, Tuple, final
 
 from ethereum_types.numeric import U64, U256, Uint, ulen
 
@@ -35,7 +35,7 @@ from ..transactions import (
 from .exceptions import OutOfGasError
 
 if TYPE_CHECKING:
-    from . import BlockEnvironment, BlockOutput, Evm, FrameContext
+    from . import BlockEnvironment, BlockOutput, Evm
 
 
 # These may be patched at runtime by a future gas repricing utility to
@@ -331,25 +331,30 @@ MAX_BLOB_GAS_PER_BLOCK: Final[U64] = (
 
 @final
 @dataclass
-class StateGasReservoir:
+class GasMeter:
     """
-    The state gas reservoir of [EIP-8037]'s single-gas-field model.
+    Track a frame's gas consumption across both gas dimensions.
 
-    Transaction types carrying one gas field cannot declare a state
-    gas budget of their own; the gas above the transaction gas cap
-    becomes a reservoir spendable only on state charges, which spill
-    into execution gas once it empties. Frame transactions declare
-    per-frame state budgets explicitly instead, and carry no
-    reservoir: their meters hold `None` in place of this component.
+    Bundle every mutable gas quantity a frame maintains, so the frame
+    and its settlement work against one object instead of a scatter of
+    fields on the [`Evm`].
 
-    [EIP-8037]: https://eips.ethereum.org/EIPS/eip-8037
+    [`Evm`]: ref:ethereum.forks.bogota.vm.Evm
+    """
+
+    gas_left: ExecutionGas
+    """
+    Gas still available from the frame's execution-gas grant. Pays
+    execution-gas charges, and state charges as [spill] once the
+    reservoir empties.
+
+    [spill]: ref:ethereum.forks.bogota.vm.gas.GasMeter.state_gas_spilled
     """
 
     state_gas_left: StateGas
     """
     State gas still available in the frame's reservoir. Charges draw
-    from here first and spill into the meter's `gas_left` once it is
-    empty.
+    from here first and spill into `gas_left` once it is empty.
     """
 
     state_gas_baseline: StateGas
@@ -361,12 +366,15 @@ class StateGasReservoir:
     [commit]: ref:ethereum.forks.bogota.vm.gas.commit_state_gas
     """
 
+    refund_counter: int = 0
+    """Gas eligible for refund at the end of the transaction."""
+
     state_gas_spilled: StateGas = StateGas(Uint(0))
     """
     Execution gas spent covering state charges after the reservoir
-    emptied, not yet credited back. Credited back to the meter's
-    `gas_left` first, in LIFO order, on a refund or failure, and repaid
-    from the reservoir when a successful child merges
+    emptied, not yet credited back. Credited back to `gas_left` first,
+    in LIFO order, on a refund or failure, and repaid from the
+    reservoir when a successful child merges
     ([`repay_state_gas_spill`][repay]). [EIP-8037] names this
     quantity `state_gas_from_gas_left`.
 
@@ -383,52 +391,11 @@ class StateGasReservoir:
     each commit lowers the baseline, so it is the frame's grant minus
     `state_gas_baseline`.
 
-    [Spill]: ref:ethereum.forks.bogota.vm.gas.StateGasReservoir.state_gas_spilled
+    [Spill]: ref:ethereum.forks.bogota.vm.gas.GasMeter.state_gas_spilled
     [commit]: ref:ethereum.forks.bogota.vm.gas.commit_state_gas
     [restore]: ref:ethereum.forks.bogota.vm.gas.restore_state_gas
     [entry]: ref:ethereum.forks.bogota.vm.gas.restore_state_gas_to_entry
-    """  # noqa: E501
-
-
-@final
-@dataclass
-class GasMeter:
     """
-    Track a frame's gas consumption across both gas dimensions.
-
-    Bundle every mutable gas quantity a frame maintains, so the frame
-    and its settlement work against one object instead of a scatter of
-    fields on the [`Evm`].
-
-    The execution dimension (`gas_left`, `refund_counter`) serves every
-    transaction type. The state dimension depends on the transaction's
-    model: single-gas-field transactions carry a
-    [`StateGasReservoir`][r], while frame transactions carry `None`
-    here and draw state gas from their frame's explicit budget on the
-    frame context instead.
-
-    [`Evm`]: ref:ethereum.forks.bogota.vm.Evm
-    [r]: ref:ethereum.forks.bogota.vm.gas.StateGasReservoir
-    """
-
-    gas_left: ExecutionGas
-    """
-    Gas still available from the frame's execution-gas grant. Pays
-    execution-gas charges, and state charges as [spill] once a carried
-    reservoir empties.
-
-    [spill]: ref:ethereum.forks.bogota.vm.gas.StateGasReservoir.state_gas_spilled
-    """  # noqa: E501
-
-    reservoir: Optional[StateGasReservoir]
-    """
-    The state gas reservoir, for transaction types whose single gas
-    field funds both dimensions; `None` for frame transactions, whose
-    state budgets are explicit and frame-scoped.
-    """
-
-    refund_counter: int = 0
-    """Gas eligible for refund at the end of the transaction."""
 
 
 @final
@@ -522,10 +489,6 @@ def charge_state_gas_from_meter(gas_meter: GasMeter, amount: StateGas) -> None:
     Subtracts `amount` from the state gas reservoir, then from
     `gas_left` when the reservoir is empty, tracking any [spill].
 
-    Reservoir-model only: the meter must carry a reservoir. Frame
-    transactions charge state gas against their frame's explicit
-    budget through `charge_state_gas` instead.
-
     Parameters
     ----------
     gas_meter :
@@ -533,102 +496,24 @@ def charge_state_gas_from_meter(gas_meter: GasMeter, amount: StateGas) -> None:
     amount :
         The amount of state gas the current operation requires.
 
-    [spill]: ref:ethereum.forks.bogota.vm.gas.StateGasReservoir.state_gas_spilled
+    [spill]: ref:ethereum.forks.bogota.vm.gas.GasMeter.state_gas_spilled
 
-    """  # noqa: E501
-    reservoir = gas_meter.reservoir
-    assert reservoir is not None
-
-    if reservoir.state_gas_left >= amount:
-        reservoir.state_gas_left -= amount
-    elif Uint(reservoir.state_gas_left) + Uint(gas_meter.gas_left) >= amount:
-        remainder = amount - reservoir.state_gas_left
-        reservoir.state_gas_left = StateGas(Uint(0))
+    """
+    if gas_meter.state_gas_left >= amount:
+        gas_meter.state_gas_left -= amount
+    elif Uint(gas_meter.state_gas_left) + Uint(gas_meter.gas_left) >= amount:
+        remainder = amount - gas_meter.state_gas_left
+        gas_meter.state_gas_left = StateGas(Uint(0))
         gas_meter.gas_left = ExecutionGas(gas_meter.gas_left - Uint(remainder))
-        reservoir.state_gas_spilled += remainder
+        gas_meter.state_gas_spilled += remainder
     else:
         raise OutOfGasError
-
-
-def charge_frame_state_gas(
-    frame_context: "FrameContext", amount: StateGas
-) -> None:
-    """
-    Subtracts `amount` from the executing frame's state gas pool.
-
-    The pool is the only source of state gas within a frame
-    transaction: execution gas can never fund state charges, so a
-    charge exceeding the pool is an exceptional halt of the current
-    call frame, with ordinary out-of-gas semantics.
-
-    Parameters
-    ----------
-    frame_context :
-        The frame transaction's context.
-    amount :
-        The amount of state gas the current operation requires.
-
-    """
-    if frame_context.state_gas_left < amount:
-        raise OutOfGasError
-    frame_context.state_gas_left -= amount
-
-
-def credit_frame_state_gas_refund(
-    frame_context: "FrameContext", owner: Uint, amount: StateGas
-) -> None:
-    """
-    Credit a state gas refund to the frame that paid the charge, within
-    a frame transaction.
-
-    The refund lowers the owner's attributed state gas: back into the
-    executing frame's own pool when it is the owner — a frame's
-    refunds can never exceed its own charges, so the pool never
-    exceeds the frame's budget — or out of the owner's receipt
-    otherwise, returning the amount to the payer at settlement without
-    granting the executing frame budget it never declared.
-
-    The caller identifies the owner: the frame recorded in the
-    outstanding-charge ownership map for a storage slot refill, or the
-    executing frame itself when undoing a charge it just paid for an
-    account creation that failed or never happened.
-
-    Parameters
-    ----------
-    frame_context :
-        The frame transaction's context.
-    owner :
-        Index of the frame that paid the charge.
-    amount :
-        The amount of state gas the original charge paid.
-
-    """
-    if owner == frame_context.current_frame_index:
-        frame_context.state_gas_left += amount
-        # A refund only ever undoes a charge, so the pool never
-        # exceeds the frame's declared budget.
-        frame = frame_context.tx.frames[int(owner)]
-        assert frame_context.state_gas_left <= Uint(frame.gas_limits.state)
-    else:
-        receipt = frame_context.frame_receipts[int(owner)]
-        frame_context.frame_receipts[int(owner)] = replace(
-            receipt,
-            gas_used=replace(
-                receipt.gas_used,
-                state=receipt.gas_used.state - Uint(amount),
-            ),
-        )
 
 
 def charge_state_gas(evm: "Evm", amount: StateGas) -> None:
     """
-    Charge `amount` of state gas to the transaction's state gas
-    source.
-
-    This is the junction between the two state gas models: a frame
-    transaction draws from the executing frame's declared pool, while
-    every other transaction type draws from its meter's reservoir,
-    spilling into `gas_left` once the reservoir is empty.
+    Subtracts `amount` from the state gas reservoir, then from
+    `gas_left` when the reservoir is empty, tracking any [spill].
 
     Parameters
     ----------
@@ -637,35 +522,12 @@ def charge_state_gas(evm: "Evm", amount: StateGas) -> None:
     amount :
         The amount of state gas the current operation requires.
 
+    [spill]: ref:ethereum.forks.bogota.vm.gas.GasMeter.state_gas_spilled
+
     """
     evm_trace(evm, StateGasAndRefund(int(amount)))
 
-    frame_context = evm.tx_env.frame_context
-    if frame_context is None:
-        charge_state_gas_from_meter(evm.gas_meter, amount)
-    else:
-        charge_frame_state_gas(frame_context, amount)
-
-
-def refund_state_gas(evm: "Evm", amount: StateGas) -> None:
-    """
-    Refund `amount` of state gas to the source that the current call
-    frame's own charge drew it from.
-
-    This is the refunding counterpart of [`charge_state_gas`][charge],
-    for a charge the current call frame paid and that bought no state:
-    a frame transaction refills the executing frame's declared pool,
-    while every other transaction type refills its meter's reservoir.
-
-    [charge]: ref:ethereum.forks.bogota.vm.gas.charge_state_gas
-    """
-    frame_context = evm.tx_env.frame_context
-    if frame_context is None:
-        credit_state_gas_refund(evm.gas_meter, amount)
-    else:
-        credit_frame_state_gas_refund(
-            frame_context, frame_context.current_frame_index, amount
-        )
+    charge_state_gas_from_meter(evm.gas_meter, amount)
 
 
 def commit_state_gas(gas_meter: GasMeter) -> None:
@@ -694,47 +556,38 @@ def commit_state_gas(gas_meter: GasMeter) -> None:
     [entry]: ref:ethereum.forks.bogota.vm.gas.restore_state_gas_to_entry
 
     """
-    reservoir = gas_meter.reservoir
-    assert reservoir is not None
-
     # Only charges precede a commit, so no refund has pushed the
     # reservoir above the baseline: a commit only ever lowers it.
-    assert reservoir.state_gas_left <= reservoir.state_gas_baseline
-    reservoir.state_gas_committed_spill += reservoir.state_gas_spilled
-    reservoir.state_gas_baseline = reservoir.state_gas_left
-    reservoir.state_gas_spilled = StateGas(Uint(0))
+    assert gas_meter.state_gas_left <= gas_meter.state_gas_baseline
+    gas_meter.state_gas_committed_spill += gas_meter.state_gas_spilled
+    gas_meter.state_gas_baseline = gas_meter.state_gas_left
+    gas_meter.state_gas_spilled = StateGas(Uint(0))
 
 
 def restore_state_gas(gas_meter: GasMeter) -> None:
     """
-    Roll a failing frame's state gas back on revert or halt.
+    Roll the frame's state gas back to the baseline on revert or halt.
 
-    The frame's state changes are undone, so the state gas consumed on
-    them is credited back. With a reservoir, in LIFO order: the
-    [spill] returns to `gas_left` first, then the reservoir resets to
-    the [baseline]; state gas committed as non-refillable stays
-    charged. A frame transaction's meter carries no reservoir — its
-    pool and attribution roll back with the transaction state, through
-    the frame-context snapshot taken alongside the state snapshot — so
-    there is nothing to restore on the meter. In both models the
-    refunds accrued on the undone changes are discarded with them.
+    The frame's state changes are undone, so the state gas consumed
+    since the [baseline] is credited back in LIFO order: the [spill]
+    returns to `gas_left` first, then the reservoir resets to the
+    baseline. The refunds accrued on the undone changes are discarded
+    with them. State gas committed as non-refillable stays charged.
 
     Parameters
     ----------
     gas_meter :
         The frame's gas meter.
 
-    [baseline]: ref:ethereum.forks.bogota.vm.gas.StateGasReservoir.state_gas_baseline
-    [spill]: ref:ethereum.forks.bogota.vm.gas.StateGasReservoir.state_gas_spilled
+    [baseline]: ref:ethereum.forks.bogota.vm.gas.GasMeter.state_gas_baseline
+    [spill]: ref:ethereum.forks.bogota.vm.gas.GasMeter.state_gas_spilled
 
     """  # noqa: E501
-    reservoir = gas_meter.reservoir
-    if reservoir is not None:
-        gas_meter.gas_left = ExecutionGas(
-            gas_meter.gas_left + Uint(reservoir.state_gas_spilled)
-        )
-        reservoir.state_gas_spilled = StateGas(Uint(0))
-        reservoir.state_gas_left = reservoir.state_gas_baseline
+    gas_meter.gas_left = ExecutionGas(
+        gas_meter.gas_left + Uint(gas_meter.state_gas_spilled)
+    )
+    gas_meter.state_gas_spilled = StateGas(Uint(0))
+    gas_meter.state_gas_left = gas_meter.state_gas_baseline
     gas_meter.refund_counter = 0
 
 
@@ -760,61 +613,55 @@ def restore_state_gas_to_entry(
     [grant]: ref:ethereum.forks.bogota.vm.TransactionEnvironment.state_gas_reservoir
 
     """  # noqa: E501
-    reservoir = gas_meter.reservoir
-    assert reservoir is not None
-
     # The baseline starts at the grant and only ever moves down.
-    assert reservoir.state_gas_baseline <= state_gas_reservoir
+    assert gas_meter.state_gas_baseline <= state_gas_reservoir
     # Only pre-dispatch failures roll back to entry, and no refund
     # accrues before dispatch.
     assert gas_meter.refund_counter == 0
     gas_meter.gas_left = ExecutionGas(
         gas_meter.gas_left
-        + Uint(reservoir.state_gas_spilled)
-        + Uint(reservoir.state_gas_committed_spill)
+        + Uint(gas_meter.state_gas_spilled)
+        + Uint(gas_meter.state_gas_committed_spill)
     )
-    reservoir.state_gas_spilled = StateGas(Uint(0))
-    reservoir.state_gas_committed_spill = StateGas(Uint(0))
-    reservoir.state_gas_left = state_gas_reservoir
-    reservoir.state_gas_baseline = state_gas_reservoir
+    gas_meter.state_gas_spilled = StateGas(Uint(0))
+    gas_meter.state_gas_committed_spill = StateGas(Uint(0))
+    gas_meter.state_gas_left = state_gas_reservoir
+    gas_meter.state_gas_baseline = state_gas_reservoir
 
 
 def tx_state_gas_used(
     gas_meter: GasMeter, state_gas_reservoir: StateGas
 ) -> int:
     """
-    Return the net state gas a transaction's execution consumed.
+    Return the net state gas a transaction's execution consumed, or
+    that one frame of a frame transaction consumed.
 
     Measured off the top frame's finished gas meter: the reservoir
-    drawn down since the transaction's grant plus the [spill],
-    outstanding or committed. May be negative when refunds exceed
-    charges.
+    drawn down since the grant plus the [spill], outstanding or
+    committed. May be negative when refunds exceed charges.
 
     Parameters
     ----------
     gas_meter :
         The top frame's finished gas meter.
     state_gas_reservoir :
-        The transaction's immutable state gas grant.
+        The immutable state gas grant the meter started with.
 
     Returns
     -------
     state_gas_used : `int`
         The net state gas consumed.
 
-    [spill]: ref:ethereum.forks.bogota.vm.gas.StateGasReservoir.state_gas_spilled
+    [spill]: ref:ethereum.forks.bogota.vm.gas.GasMeter.state_gas_spilled
 
-    """  # noqa: E501
-    reservoir = gas_meter.reservoir
-    assert reservoir is not None
-
+    """
     # The baseline starts at the grant and only ever moves down.
-    assert reservoir.state_gas_baseline <= state_gas_reservoir
+    assert gas_meter.state_gas_baseline <= state_gas_reservoir
     return (
         int(state_gas_reservoir)
-        - int(reservoir.state_gas_left)
-        + int(reservoir.state_gas_spilled)
-        + int(reservoir.state_gas_committed_spill)
+        - int(gas_meter.state_gas_left)
+        + int(gas_meter.state_gas_spilled)
+        + int(gas_meter.state_gas_committed_spill)
     )
 
 
@@ -834,16 +681,13 @@ def credit_state_gas_refund(gas_meter: GasMeter, amount: StateGas) -> None:
     amount :
         The refund amount to credit.
 
-    [spill]: ref:ethereum.forks.bogota.vm.gas.StateGasReservoir.state_gas_spilled
+    [spill]: ref:ethereum.forks.bogota.vm.gas.GasMeter.state_gas_spilled
 
-    """  # noqa: E501
-    reservoir = gas_meter.reservoir
-    assert reservoir is not None
-
-    from_gas_left = min(amount, reservoir.state_gas_spilled)
+    """
+    from_gas_left = min(amount, gas_meter.state_gas_spilled)
     gas_meter.gas_left = ExecutionGas(gas_meter.gas_left + Uint(from_gas_left))
-    reservoir.state_gas_spilled -= from_gas_left
-    reservoir.state_gas_left += amount - from_gas_left
+    gas_meter.state_gas_spilled -= from_gas_left
+    gas_meter.state_gas_left += amount - from_gas_left
 
 
 def repay_state_gas_spill(gas_meter: GasMeter) -> None:
@@ -859,28 +703,21 @@ def repay_state_gas_spill(gas_meter: GasMeter) -> None:
     undone, so the used counters do not move; gas only crosses back
     between the two pools it drifted across.
 
-    Reservoir-model only: the meter must carry a reservoir. Frame
-    transactions have no spill to repay, their state gas living on the
-    frame context.
-
     Parameters
     ----------
     gas_meter :
         The merged gas meter.
 
-    [spill]: ref:ethereum.forks.bogota.vm.gas.StateGasReservoir.state_gas_spilled
+    [spill]: ref:ethereum.forks.bogota.vm.gas.GasMeter.state_gas_spilled
 
     """  # noqa: E501
-    reservoir = gas_meter.reservoir
-    assert reservoir is not None
-
-    repayment = min(reservoir.state_gas_left, reservoir.state_gas_spilled)
+    repayment = min(gas_meter.state_gas_left, gas_meter.state_gas_spilled)
     gas_meter.gas_left = ExecutionGas(gas_meter.gas_left + Uint(repayment))
-    reservoir.state_gas_left -= repayment
-    reservoir.state_gas_spilled -= repayment
+    gas_meter.state_gas_left -= repayment
+    gas_meter.state_gas_spilled -= repayment
     # The claim and the credit cannot both survive a repayment.
-    assert reservoir.state_gas_left == Uint(0) or (
-        reservoir.state_gas_spilled == Uint(0)
+    assert gas_meter.state_gas_left == Uint(0) or (
+        gas_meter.state_gas_spilled == Uint(0)
     )
 
 
@@ -894,10 +731,9 @@ def forfeit_remaining_gas(gas_meter: GasMeter) -> None:
         The halted frame's gas meter.
 
     """
-    if gas_meter.reservoir is not None:
-        # A rollback owes any outstanding spill back to `gas_left`; it
-        # must be restored before the remainder burns.
-        assert gas_meter.reservoir.state_gas_spilled == Uint(0)
+    # A rollback owes any outstanding spill back to `gas_left`; it
+    # must be restored before the remainder burns.
+    assert gas_meter.state_gas_spilled == Uint(0)
     gas_meter.gas_left = ExecutionGas(Uint(0))
 
 
@@ -943,22 +779,20 @@ def drain_state_gas_reservoir(gas_meter: GasMeter) -> StateGas:
         The state gas granted to the child frame.
 
     """
-    reservoir = gas_meter.reservoir
-    assert reservoir is not None
-
-    drained = reservoir.state_gas_left
-    reservoir.state_gas_left = StateGas(Uint(0))
-    return drained
+    reservoir = gas_meter.state_gas_left
+    gas_meter.state_gas_left = StateGas(Uint(0))
+    return reservoir
 
 
-def restore_child_gas(gas_meter: GasMeter, gas: ExecutionGas) -> None:
+def restore_child_gas(
+    gas_meter: GasMeter, gas: ExecutionGas, state_gas_reservoir: StateGas
+) -> None:
     """
-    Return a child frame's unused execution gas grant to the parent.
+    Return a child frame's unused gas grant to the parent.
 
     Used when the child frame is never entered (for example, a stack
-    depth or balance check fails): the withheld execution gas is
-    returned untouched. The state dimension needs no restoring, since
-    it is handed down only after the preflight checks pass.
+    depth or balance check fails): the withheld execution gas and
+    drained reservoir are returned untouched.
 
     Parameters
     ----------
@@ -966,9 +800,12 @@ def restore_child_gas(gas_meter: GasMeter, gas: ExecutionGas) -> None:
         The parent frame's gas meter.
     gas :
         The execution gas grant to return.
+    state_gas_reservoir :
+        The state gas reservoir to return.
 
     """
     gas_meter.gas_left += gas
+    gas_meter.state_gas_left += state_gas_reservoir
 
 
 def calculate_memory_gas_cost(size_in_bytes: Uint) -> ExecutionGas:
@@ -1284,9 +1121,9 @@ def check_block_gas_capacity(
 
     Each dimension is checked against its own remaining budget:
     execution gas, state gas, and blob gas. The caller supplies the
-    gas the transaction reserves in each dimension: exact per-frame
-    budgets for a frame transaction, while the reservoir model of the
-    regular flow reserves the whole gas limit in both dimensions.
+    gas the transaction reserves in each dimension. State charges can
+    spill into execution gas, so the state reservation includes the
+    execution gas that a transaction could spend on state.
 
     Parameters
     ----------
@@ -1505,21 +1342,18 @@ def settle_frame_transaction_gas(
     - the storage refund, capped at one fifth of the pre-refund usage
       ([EIP-3529]) — state gas refills bypass the cap by design: a
       refill reverses a charge for state that was never durably
-      created, and has already reduced the owning frame's receipt, and
-      with it the pre-refund usage;
-    - the payer-facing execution dimension, as the post-refund usage
-      less the final attributed state gas, held to the calldata floor
-      ([EIP-7976]); and
+      created, and has already returned to the frame's gas pools, which
+      lowers the pre-refund usage;
+    - the gas the payer is charged, taken as the larger of the
+      post-refund usage and the calldata floor ([EIP-7976]); and
     - the block-accounted execution dimension, as the pre-refund usage
-      less the final attributed state gas, held to the same floor.
-      Storage refunds therefore reduce what the payer pays without
-      reducing block execution gas ([EIP-7778]).
+      less the net state gas, held to the same floor. Storage refunds
+      therefore reduce what the payer pays without reducing block
+      execution gas ([EIP-7778]).
 
-    The floor binds the execution dimension alone, so a floor-bound
-    transaction pays the floor plus its state gas in full. The refund
-    cap of a state-dominated transaction can exceed its intrinsic cost
-    plus execution usage, driving the payer-facing subtraction negative,
-    so it is computed in plain integers before the floor clamps it.
+    This mirrors [`settle_transaction_gas`][stg], anchored on
+    `standard_gas_limit` because a frame transaction has no gas limit
+    field.
 
     Parameters
     ----------
@@ -1529,15 +1363,12 @@ def settle_frame_transaction_gas(
     calldata_floor :
         The transaction's calldata floor gas.
     tx_unused_gas :
-        Gas not charged at settlement, over both dimensions: gas left
-        in the frames' pools at frame exit, skipped-frame budgets, and
-        state gas removed from a receipt by a later refill or
-        rollback.
+        Gas not charged at settlement: the execution gas and reservoir
+        left in the frames' final gas meters.
     refund_counter :
         The storage refund accrued across all frames.
     tx_state_gas :
-        The frames' final attributed state gas: the sum of their
-        receipts' state gas usage.
+        The net state gas used over all frames.
 
     Returns
     -------
@@ -1547,6 +1378,7 @@ def settle_frame_transaction_gas(
     [EIP-3529]: https://eips.ethereum.org/EIPS/eip-3529
     [EIP-7778]: https://eips.ethereum.org/EIPS/eip-7778
     [EIP-7976]: https://eips.ethereum.org/EIPS/eip-7976
+    [stg]: ref:ethereum.forks.bogota.vm.gas.settle_transaction_gas
 
     """
     gas_used_before_refund = standard_gas_limit - tx_unused_gas
@@ -1555,14 +1387,6 @@ def settle_frame_transaction_gas(
     )
     gas_used_after_refund = gas_used_before_refund - applied_refund
 
-    payer_execution_gas_used = ExecutionGas(
-        Uint(
-            max(
-                int(gas_used_after_refund) - int(tx_state_gas),
-                int(calldata_floor),
-            )
-        )
-    )
     block_execution_gas_used = ExecutionGas(
         max(
             gas_used_before_refund - Uint(tx_state_gas),
@@ -1570,7 +1394,7 @@ def settle_frame_transaction_gas(
         )
     )
     return FrameTransactionGasSettlement(
-        gas_used=Uint(payer_execution_gas_used) + Uint(tx_state_gas),
+        gas_used=max(gas_used_after_refund, calldata_floor),
         execution_gas_used=block_execution_gas_used,
         state_gas_used=tx_state_gas,
     )

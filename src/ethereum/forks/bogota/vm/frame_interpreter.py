@@ -4,7 +4,7 @@ Execute the frames of an [EIP-8141] frame transaction.
 Where a regular transaction describes a single top-level call, a frame
 transaction describes a list of frames that `process_frames` executes
 in order, each as its own top-level call with a fresh gas meter
-holding the frame's gas limit. The frames share the transaction's
+holding the frame's gas limits. The frames share the transaction's
 state, a `FrameJournal` of the effects accrued across frames, and
 the approval context that the `APPROVE` instruction advances.
 
@@ -12,7 +12,7 @@ the approval context that the `APPROVE` instruction advances.
 """
 
 from dataclasses import dataclass, replace
-from typing import Optional, Set, Tuple, final
+from typing import List, Optional, Set, Tuple, final
 
 from ethereum_types.bytes import Bytes, Bytes32
 from ethereum_types.numeric import U256, Uint
@@ -28,7 +28,6 @@ from ..state_tracker import (
     copy_tx_state,
     get_account,
     get_code,
-    is_account_alive,
     restore_tx_state,
 )
 from ..transactions.frame_transaction import (
@@ -46,7 +45,6 @@ from . import (
     FRAME_ENTRY_POINT,
     BlockEnvironment,
     Evm,
-    FrameContext,
     TransactionEnvironment,
     attempt_approval,
     copy_frame_context,
@@ -57,11 +55,16 @@ from .exceptions import ExceptionalHalt
 from .gas import (
     GasCosts,
     GasMeter,
-    StateGasCosts,
-    charge_frame_state_gas,
     charge_gas_from_meter,
+    forfeit_remaining_gas,
+    restore_state_gas,
+    tx_state_gas_used,
 )
-from .interpreter import TransactionOutput, process_call
+from .interpreter import (
+    TransactionOutput,
+    charge_value_transfer_to_non_alive_account,
+    process_call,
+)
 from .precompiled_contracts.mapping import PRE_COMPILED_CONTRACTS
 from .protocol_verifiers import SECP256K1_VERIFIER_ADDRESS, address_key
 from .protocol_verifiers.mapping import PROTOCOL_VERIFIERS
@@ -77,10 +80,10 @@ class FrameJournal:
     Each finished frame's contributions are incorporated here: the
     warm journal that successful frames feed, and the refunds and
     scheduled deletions that settle the transaction once the last
-    frame has run. Everything gas-shaped settles from the frame
-    receipts instead. When an atomic batch opens, a copy of the
-    journal joins the batch's rollback point; unrolling the batch
-    resumes from that copy.
+    frame has run. The gas used settles from the frames' gas meters
+    instead. When an atomic batch opens, a copy of the journal joins
+    the batch's rollback point; unrolling the batch resumes from that
+    copy.
     """
 
     warm_addresses: Set[Address]
@@ -126,8 +129,7 @@ class AtomicBatch:
     A frame carrying the atomic batch flag opens a batch that runs up
     to and including the next frame without the flag. When a batch
     frame fails, `unroll_atomic_batch` restores everything captured
-    here: one snapshot per rollback domain — the transaction state,
-    the frame context, and the frame journal.
+    here: the transaction state and the frame journal.
     """
 
     first_frame_index: Uint
@@ -138,14 +140,6 @@ class AtomicBatch:
     state_snapshot: TransactionState
     """
     Copy of the transaction state taken before the batch began.
-    """
-
-    context_snapshot: FrameContext
-    """
-    Copy of the frame context taken before the batch began: the
-    approval fields, the receipts of the pre-batch frames — restoring
-    them undoes the refills the batch's frames applied to pre-batch
-    state charges — and the outstanding-charge ownership map.
     """
 
     journal: FrameJournal
@@ -161,11 +155,9 @@ class FrameOutcome:
     Reduced outcome of a single frame.
 
     A finished frame's EVM is read once and immediately reduced to
-    this record: the consensus receipt entry, plus the quantities the
-    frame contributes to the transaction's settlement that the
-    receipt does not carry. Everything gas-shaped is derived from the
-    receipt: the frame's unused gas, in either dimension, is its
-    budget less its receipt's usage.
+    this record: the consensus receipt entry, plus the refunds and
+    scheduled deletions the frame contributes to the transaction's
+    settlement. The gas it used settles from its gas meter.
     """
 
     receipt: FrameReceipt
@@ -200,47 +192,83 @@ def incorporate_frame_outcome(
     journal.accounts_to_delete |= outcome.accounts_to_delete
 
 
+def make_frame_gas_meter(frame: Frame) -> GasMeter:
+    """
+    Make the gas meter a frame starts with.
+
+    The frame boundary takes the place of [EIP-8037]'s transaction
+    boundary: the frame's execution gas limit is its execution gas grant
+    and its state gas limit is its state gas reservoir. State charges
+    draw from the reservoir first and spill into the execution gas.
+
+    [EIP-8037]: https://eips.ethereum.org/EIPS/eip-8037
+    """
+    state_gas_reservoir = StateGas(Uint(frame.gas_limits.state))
+    return GasMeter(
+        gas_left=ExecutionGas(Uint(frame.gas_limits.execution)),
+        state_gas_left=state_gas_reservoir,
+        state_gas_baseline=state_gas_reservoir,
+    )
+
+
+def frame_state_gas_used(frame: Frame, gas_meter: GasMeter) -> int:
+    """
+    Return the net state gas a finished frame used; negative when the
+    frame refilled more than it charged, by clearing storage slots that
+    earlier frames created.
+    """
+    return tx_state_gas_used(gas_meter, StateGas(Uint(frame.gas_limits.state)))
+
+
+def frame_gas_used(frame: Frame, gas_meter: GasMeter) -> GasUsed:
+    """
+    Return the gas usage a finished frame's receipt reports.
+
+    The execution gas that paid for state gas counts as state gas, and
+    a frame that refilled more state gas than it charged reports zero.
+    """
+    return GasUsed(
+        execution=(
+            Uint(frame.gas_limits.execution)
+            - Uint(gas_meter.gas_left)
+            - Uint(gas_meter.state_gas_spilled)
+        ),
+        state=Uint(max(frame_state_gas_used(frame, gas_meter), 0)),
+    )
+
+
 def unroll_atomic_batch(
     tx_env: TransactionEnvironment,
     batch: AtomicBatch,
+    gas_meters: List[GasMeter],
 ) -> FrameJournal:
     """
     Unroll a failed atomic batch.
 
-    The transaction state and the frame context are restored to the
-    condition immediately before the batch began — undoing, with the
-    batch's state changes, the refills its frames applied to pre-batch
-    receipts — and the receipts of the executed batch frames are
-    re-appended keeping their status and execution gas, with their
-    logs emptied and their state gas zeroed. Return the batch's
-    journal copy for the frame loop to continue from; the gas the
-    batch frames consumed remains charged, since their receipts keep
-    it.
+    The transaction state is restored to the condition immediately
+    before the batch began, and the state gas of every executed batch
+    frame is rolled back with it, as if the frame had reverted. The
+    frames' receipts keep their status and execution gas, with their
+    logs emptied and their state gas zeroed. Return the batch's journal
+    copy for the frame loop to continue from.
+
+    The approval context needs no rollback: static validity bans
+    approval scopes on batch frames.
     """
     frame_context = tx_env.frame_context
     assert frame_context is not None
-
-    # Static validity bans approval scopes on batch frames, so the
-    # unroll can never move the approval context.
-    assert frame_context.payer == batch.context_snapshot.payer
-    assert (
-        frame_context.sender_approved == batch.context_snapshot.sender_approved
-    )
-
-    executed_batch_receipts = frame_context.frame_receipts[
-        int(batch.first_frame_index) :
-    ]
+    receipts = frame_context.frame_receipts
 
     restore_tx_state(tx_env.state, batch.state_snapshot)
-    restore_frame_context(tx_env, batch.context_snapshot)
 
-    for receipt in executed_batch_receipts:
-        frame_context.frame_receipts.append(
-            replace(
-                receipt,
-                gas_used=replace(receipt.gas_used, state=Uint(0)),
-                logs=(),
-            )
+    for index in range(int(batch.first_frame_index), len(receipts)):
+        restore_state_gas(gas_meters[index])
+        receipts[index] = replace(
+            receipts[index],
+            gas_used=frame_gas_used(
+                frame_context.tx.frames[index], gas_meters[index]
+            ),
+            logs=(),
         )
 
     return batch.journal
@@ -261,20 +289,16 @@ def create_evm_from_frame(
     The access sets arrive from `execute_frame`, which seeded them
     from the journal shared across frames and charged the resolved
     target's warm or cold access into them at frame entry. Charged
-    here are the frame's remaining entry costs: the access for
-    resolving an EIP-7702 delegation, from the frame's own execution
-    gas budget, and the state gas for a value transfer reviving a
-    dead account — after the caller's balance check and before the
-    frame's code executes. A charge exceeding either budget raises
-    instead of building the EVM, failing the frame.
+    here are the frame's remaining entry costs: the state gas for a
+    value transfer reviving a dead account, and the access for
+    resolving an EIP-7702 delegation — after the caller's balance check
+    and before the frame's code executes. A charge the frame's gas
+    meter cannot cover raises instead of building the EVM, failing the
+    frame.
     """
-    frame_context = tx_env.frame_context
-    assert frame_context is not None
-
-    if frame.value > U256(0) and not is_account_alive(
-        tx_env.state, resolved_target
-    ):
-        charge_frame_state_gas(frame_context, StateGasCosts.NEW_ACCOUNT)
+    charge_value_transfer_to_non_alive_account(
+        tx_env.state, gas_meter, resolved_target, frame.value
+    )
 
     code_address, disable_precompiles = resolve_delegated_code_address(
         tx_env.state, gas_meter, accessed_addresses, resolved_target
@@ -358,6 +382,7 @@ def proves_default_code_signature(
 def execute_default_verify_code(
     tx_env: TransactionEnvironment,
     frame: Frame,
+    gas_meter: GasMeter,
 ) -> FrameStatus:
     """
     Execute the protocol default code of a `VERIFY` frame whose
@@ -367,8 +392,8 @@ def execute_default_verify_code(
     only execution charge is the resolved target's access, taken by
     `execute_frame` at frame entry. It can consume state gas through
     `APPROVE`, when incrementing the nonce creates the sender
-    account; a pool that cannot cover that charge raises, halting the
-    frame exceptionally.
+    account; a gas meter that cannot cover that charge raises, halting
+    the frame exceptionally.
 
     The default code approves the scope allowed by the frame's flags,
     provided the transaction proves the resolved target's secp256k1
@@ -384,7 +409,7 @@ def execute_default_verify_code(
     if not proves_default_code_signature(tx_env, frame):
         return FrameStatus.FAILURE
 
-    if not attempt_approval(tx_env, allowed_scope):
+    if not attempt_approval(tx_env, gas_meter, allowed_scope):
         return FrameStatus.FAILURE
 
     return FrameStatus.SUCCESS
@@ -394,6 +419,7 @@ def verify_claim(
     block_env: BlockEnvironment,
     tx_env: TransactionEnvironment,
     frame: Frame,
+    gas_meter: GasMeter,
 ) -> bool:
     """
     Evaluate a proof frame's verifier, returning whether its claim holds.
@@ -416,10 +442,6 @@ def verify_claim(
     tx = frame_context.tx
     verifier = resolve_frame_target(tx, frame)
 
-    gas_meter = GasMeter(
-        gas_left=ExecutionGas(Uint(frame.gas_limits.execution)),
-        reservoir=None,
-    )
     accessed_addresses: Set[Address] = set(PRE_COMPILED_CONTRACTS.keys())
     accessed_addresses.update(PROTOCOL_VERIFIERS.keys())
     accessed_storage_keys: Set[Tuple[Address, Bytes32]] = set()
@@ -493,10 +515,35 @@ def verify_claim(
     return evm.error is None
 
 
+def fail_frame_at_entry(
+    frame: Frame, gas_meter: GasMeter, halted: bool
+) -> FrameOutcome:
+    """
+    Settle a frame that fails before its code runs and reduce its
+    outcome.
+
+    The frame's state gas is rolled back, and an exceptional halt also
+    consumes its remaining execution gas.
+    """
+    restore_state_gas(gas_meter)
+    if halted:
+        forfeit_remaining_gas(gas_meter)
+    return FrameOutcome(
+        receipt=FrameReceipt(
+            status=FrameStatus.FAILURE,
+            gas_used=frame_gas_used(frame, gas_meter),
+            logs=(),
+        ),
+        refund_counter=0,
+        accounts_to_delete=set(),
+    )
+
+
 def execute_frame(
     block_env: BlockEnvironment,
     tx_env: TransactionEnvironment,
     frame: Frame,
+    gas_meter: GasMeter,
     journal: FrameJournal,
 ) -> FrameOutcome:
     """
@@ -514,12 +561,11 @@ def execute_frame(
     cannot cover the transferred value reverts the frame, consuming the
     gas charged so far.
 
-    The frame's receipt reports its usage of both gas dimensions at
-    frame exit: the execution gas its meter consumed — the whole
-    budget when the frame halted exceptionally — and its state budget
-    less the remaining pool. A failing frame's state gas, the
-    frame-entry charge included, rolls back to the checkpoint taken
-    here at frame entry, so its receipt reports zero state gas.
+    The frame leaves `gas_meter` settled: a failing frame's state gas,
+    the frame-entry charge included, is rolled back, and an exceptional
+    halt then consumes the remaining execution gas. The frame's receipt
+    reports its usage off that meter (see `frame_gas_used`), so a failed
+    frame reports zero state gas.
 
     On success the frame's accesses are committed back to the
     journal's warm sets — the resolved target included, which is what
@@ -531,18 +577,6 @@ def execute_frame(
     tx = frame_context.tx
     tx_state = tx_env.state
     resolved_target = resolve_frame_target(tx, frame)
-
-    # Checkpoint at frame entry, before any charge: a failing frame's
-    # state gas restores to here, and any edits it made to earlier
-    # receipts are undone with it.
-    entry_snapshot = copy_frame_context(tx_env)
-    state_budget = Uint(frame.gas_limits.state)
-    execution_budget = Uint(frame.gas_limits.execution)
-
-    gas_meter = GasMeter(
-        gas_left=ExecutionGas(execution_budget),
-        reservoir=None,
-    )
 
     ## Warm up the frame's access sets
     accessed_addresses: Set[Address] = set(journal.warm_addresses)
@@ -558,19 +592,7 @@ def execute_frame(
             charge_gas_from_meter(gas_meter, GasCosts.COLD_ACCOUNT_ACCESS)
             accessed_addresses.add(resolved_target)
     except ExceptionalHalt:
-        # The target's access exceeded the frame's execution budget:
-        # the frame halts exceptionally, consuming the budget whole.
-        # Nothing else has been charged, so there is nothing to
-        # restore.
-        return FrameOutcome(
-            receipt=FrameReceipt(
-                status=FrameStatus.FAILURE,
-                gas_used=GasUsed(execution=execution_budget, state=Uint(0)),
-                logs=(),
-            ),
-            refund_counter=0,
-            accounts_to_delete=set(),
-        )
+        return fail_frame_at_entry(frame, gas_meter, halted=True)
 
     target_account = get_account(tx_state, resolved_target)
     if (
@@ -579,34 +601,20 @@ def execute_frame(
         and resolved_target not in PRE_COMPILED_CONTRACTS
         and target_account.code_hash == EMPTY_CODE_HASH
     ):
+        context_snapshot = copy_frame_context(tx_env)
         try:
-            status = execute_default_verify_code(tx_env, frame)
+            status = execute_default_verify_code(tx_env, frame, gas_meter)
         except ExceptionalHalt:
-            # `APPROVE` could not cover the sender-creation state
-            # charge: the frame halts exceptionally with no approval
-            # effects, consuming its execution budget.
-            restore_frame_context(tx_env, entry_snapshot)
-            return FrameOutcome(
-                receipt=FrameReceipt(
-                    status=FrameStatus.FAILURE,
-                    gas_used=GasUsed(
-                        execution=execution_budget,
-                        state=Uint(0),
-                    ),
-                    logs=(),
-                ),
-                refund_counter=0,
-                accounts_to_delete=set(),
-            )
+            # The sender-creation charge halted `APPROVE`, which leaves
+            # no approval effects.
+            restore_frame_context(tx_env, context_snapshot)
+            return fail_frame_at_entry(frame, gas_meter, halted=True)
         if status == FrameStatus.SUCCESS:
             journal.warm_addresses.update(accessed_addresses)
         return FrameOutcome(
             receipt=FrameReceipt(
                 status=status,
-                gas_used=GasUsed(
-                    execution=execution_budget - Uint(gas_meter.gas_left),
-                    state=state_budget - Uint(frame_context.state_gas_left),
-                ),
+                gas_used=frame_gas_used(frame, gas_meter),
                 logs=(),
             ),
             refund_counter=0,
@@ -616,18 +624,7 @@ def execute_frame(
     if frame.value != U256(0):
         caller_balance = get_account(tx_state, tx_env.origin).balance
         if caller_balance < frame.value:
-            return FrameOutcome(
-                receipt=FrameReceipt(
-                    status=FrameStatus.FAILURE,
-                    gas_used=GasUsed(
-                        execution=execution_budget - Uint(gas_meter.gas_left),
-                        state=Uint(0),
-                    ),
-                    logs=(),
-                ),
-                refund_counter=0,
-                accounts_to_delete=set(),
-            )
+            return fail_frame_at_entry(frame, gas_meter, halted=False)
 
     try:
         evm = create_evm_from_frame(
@@ -640,49 +637,29 @@ def execute_frame(
             accessed_storage_keys,
         )
     except ExceptionalHalt:
-        # The frame's entry charges exceeded its own budgets: the
-        # frame halts exceptionally, consuming its execution budget.
-        restore_frame_context(tx_env, entry_snapshot)
-        return FrameOutcome(
-            receipt=FrameReceipt(
-                status=FrameStatus.FAILURE,
-                gas_used=GasUsed(
-                    execution=execution_budget,
-                    state=Uint(0),
-                ),
-                logs=(),
-            ),
-            refund_counter=0,
-            accounts_to_delete=set(),
-        )
+        return fail_frame_at_entry(frame, gas_meter, halted=True)
 
+    # The reservoir baseline is the frame's state gas limit, so a failing
+    # call rolls the frame-entry charge back with its own.
     process_call(evm)
 
-    if evm.error is not None:
-        # The frame failed: `process_call` rolled its state gas back
-        # to the call, and this restore extends the rollback over the
-        # frame-entry charge.
-        restore_frame_context(tx_env, entry_snapshot)
-
-    gas_used = GasUsed(
-        execution=execution_budget - Uint(gas_meter.gas_left),
-        state=state_budget - Uint(frame_context.state_gas_left),
-    )
     if evm.error is None:
+        status = FrameStatus.SUCCESS
+        logs = evm.logs
+        accounts_to_delete = set(evm.accounts_to_delete)
         journal.warm_addresses.update(evm.accessed_addresses)
         journal.warm_storage_keys.update(evm.accessed_storage_keys)
-        receipt = FrameReceipt(
-            status=FrameStatus.SUCCESS, gas_used=gas_used, logs=evm.logs
-        )
-        accounts_to_delete = set(evm.accounts_to_delete)
     else:
-        receipt = FrameReceipt(
-            status=FrameStatus.FAILURE, gas_used=gas_used, logs=()
-        )
+        status = FrameStatus.FAILURE
+        logs = ()
         accounts_to_delete = set()
 
     return FrameOutcome(
-        receipt=receipt,
+        receipt=FrameReceipt(
+            status=status,
+            gas_used=frame_gas_used(frame, gas_meter),
+            logs=logs,
+        ),
         refund_counter=gas_meter.refund_counter,
         accounts_to_delete=accounts_to_delete,
     )
@@ -695,20 +672,19 @@ def process_frames(
     """
     Execute the frames of a frame transaction in order.
 
-    Each frame runs against fresh gas pools holding its declared
-    budgets: a gas meter for the execution dimension and the frame
-    context's state gas pool for the state dimension. Unused gas is
-    not available to later frames. Between frames the transient
-    storage is discarded and the environment's origin is rebound to
-    the caller of the frame about to run.
+    Each frame runs against a fresh gas meter holding its declared
+    limits. Unused gas is not available to later frames. Between frames
+    the transient storage is discarded and the environment's origin is
+    rebound to the caller of the frame about to run.
 
     A failing frame of an atomic batch unrolls the batch, and the
     remaining batch frames are skipped.
 
-    Both gas dimensions settle from the final receipts: each frame's
-    unused gas is its budget less its receipt's usage, so gas a
-    rollback or a later frame's refill removed from a receipt counts
-    as unused without further accounting.
+    Both gas dimensions settle from the frames' final gas meters: a
+    skipped frame's still holds its full limits, and a batch unroll
+    rolls the meters of the batch's frames back. The receipts cannot
+    settle the state dimension, because they report a frame that
+    refilled more than it charged as zero.
 
     A `PROOF` frame evaluates its verifier through `verify_claim`, and
     is charged its full execution budget.
@@ -733,31 +709,30 @@ def process_frames(
         accounts_to_delete=set(),
     )
 
+    gas_meters: List[GasMeter] = []
     open_batch: Optional[AtomicBatch] = None
     skip_batch = False
 
     for index, frame in enumerate(tx.frames):
         frame_context.current_frame_index = Uint(index)
+        gas_meter = make_frame_gas_meter(frame)
+        gas_meters.append(gas_meter)
         has_batch_flag = FrameFlag.ATOMIC_BATCH in frame.flags
 
         if has_batch_flag and open_batch is None:
-            context_snapshot = copy_frame_context(tx_env)
-            assert context_snapshot is not None
             open_batch = AtomicBatch(
                 first_frame_index=Uint(index),
                 state_snapshot=copy_tx_state(tx_state),
-                context_snapshot=context_snapshot,
                 journal=copy_frame_journal(journal),
             )
 
         if skip_batch:
-            # A frame of a failed atomic batch never executes; its
-            # zero-usage receipt makes its allotted gas — in both
-            # dimensions — count as unused.
+            # A frame of a failed atomic batch never executes: its
+            # untouched gas meter makes its limits count as unused.
             frame_context.frame_receipts.append(
                 FrameReceipt(
                     status=FrameStatus.SKIPPED,
-                    gas_used=GasUsed(execution=Uint(0), state=Uint(0)),
+                    gas_used=frame_gas_used(frame, gas_meter),
                     logs=(),
                 )
             )
@@ -784,29 +759,24 @@ def process_frames(
         else:
             tx_env.origin = FRAME_ENTRY_POINT
 
-        # Seed the frame's state gas pool from its declared budget.
-        frame_context.state_gas_left = StateGas(Uint(frame.gas_limits.state))
-
         if frame.mode == FrameMode.PROOF:
-            if not verify_claim(block_env, tx_env, frame):
+            if not verify_claim(block_env, tx_env, frame, gas_meter):
                 raise FrameTransactionExecutionError(
                     "proof frame claim does not hold"
                 )
             # A proof frame is charged its full execution budget, so its
             # usage does not depend on the proof.
+            forfeit_remaining_gas(gas_meter)
             frame_context.frame_receipts.append(
                 FrameReceipt(
                     status=FrameStatus.SUCCESS,
-                    gas_used=GasUsed(
-                        execution=Uint(frame.gas_limits.execution),
-                        state=Uint(0),
-                    ),
+                    gas_used=frame_gas_used(frame, gas_meter),
                     logs=(),
                 )
             )
             continue
 
-        outcome = execute_frame(block_env, tx_env, frame, journal)
+        outcome = execute_frame(block_env, tx_env, frame, gas_meter, journal)
         receipt = outcome.receipt
 
         if (
@@ -820,7 +790,7 @@ def process_frames(
 
         terminates_batch = open_batch is not None and not has_batch_flag
         if receipt.status == FrameStatus.FAILURE and open_batch is not None:
-            journal = unroll_atomic_batch(tx_env, open_batch)
+            journal = unroll_atomic_batch(tx_env, open_batch, gas_meters)
             if terminates_batch:
                 open_batch = None
             else:
@@ -835,29 +805,21 @@ def process_frames(
     for receipt in frame_context.frame_receipts:
         logs += receipt.logs
 
-    # Settle both dimensions from the final receipts; every frame has
-    # exactly one.
-    unused_execution_gas = Uint(0)
-    unused_state_gas = Uint(0)
-    state_gas_used = Uint(0)
-    for frame, receipt in zip(
-        tx.frames, frame_context.frame_receipts, strict=True
-    ):
-        unused_execution_gas += (
-            Uint(frame.gas_limits.execution) - receipt.gas_used.execution
-        )
-        unused_state_gas += (
-            Uint(frame.gas_limits.state) - receipt.gas_used.state
-        )
-        state_gas_used += receipt.gas_used.state
+    gas_left = ExecutionGas(Uint(0))
+    state_gas_left = StateGas(Uint(0))
+    state_gas_used = 0
+    for frame, gas_meter in zip(tx.frames, gas_meters, strict=True):
+        gas_left += gas_meter.gas_left
+        state_gas_left += gas_meter.state_gas_left
+        state_gas_used += frame_state_gas_used(frame, gas_meter)
 
     return TransactionOutput(
-        gas_left=ExecutionGas(unused_execution_gas),
+        gas_left=gas_left,
         refund_counter=U256(journal.refund_counter),
         logs=logs,
         accounts_to_delete=journal.accounts_to_delete,
         error=None,
         return_data=Bytes(b""),
-        state_gas_left=StateGas(unused_state_gas),
-        state_gas_used=int(state_gas_used),
+        state_gas_left=state_gas_left,
+        state_gas_used=state_gas_used,
     )

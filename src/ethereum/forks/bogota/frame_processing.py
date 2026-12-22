@@ -108,20 +108,18 @@ def check_frame_transaction(
     validation = validate_frame_transaction(tx)
     tx_state = TransactionState(parent=block_env.state)
 
-    # The frames' total gas budget in each dimension. The execution
-    # total becomes the grant the frames draw from; frame transactions
-    # declare their state gas budgets explicitly per frame, so the
-    # reservoir model of the regular flow does not apply and the
-    # reservoir is empty.
+    # The execution total becomes the grant the frames draw from. Each
+    # frame declares its own state gas reservoir, so the transaction
+    # carries none. A state charge draws from a frame's execution gas
+    # once its reservoir empties, so the execution budgets are reserved
+    # in both dimensions.
     execution_gas_grant = Uint(0)
     state_reservation = Uint(0)
     for frame in tx.frames:
         execution_gas_grant += Uint(frame.gas_limits.execution)
+        state_reservation += Uint(frame.gas_limits.execution)
         state_reservation += Uint(frame.gas_limits.state)
 
-    # Explicit budgets make the block reservations exact per
-    # dimension; the execution reservation carries the calldata floor,
-    # which binds the execution dimension.
     execution_reservation = max(
         Uint(validation.intrinsic.execution) + execution_gas_grant,
         Uint(validation.intrinsic.calldata_floor),
@@ -168,8 +166,6 @@ def check_frame_transaction(
             frame_receipts=[],
             payer=None,
             sender_approved=False,
-            state_gas_left=StateGas(Uint(0)),
-            outstanding_charge_owners={},
         ),
     )
 
