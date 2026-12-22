@@ -83,8 +83,9 @@ class ProofTransactions:
         Return the most proof frames beside the `VERIFY` frame whose
         transaction fits the transaction gas limit cap.
         """
-        # A proof frame is priced by its budget and its length alone, so
-        # copies of one proof price a batch of any proofs.
+        # A proof frame's claim is priced by its zero bytes, but the calldata
+        # floor binds and prices only length, so copies of one proof price a
+        # batch of any proofs.
         probe = self.proof()
         cap = fork.transaction_gas_limit_cap()
         for proof_count in range(Spec.MAX_FRAMES - 1, 0, -1):

@@ -31,7 +31,7 @@ pytestmark = [
 
 
 @pytest.mark.with_all_protocol_verifiers
-@pytest.mark.parametrize("failure", ["wrong_length", "other_message"])
+@pytest.mark.parametrize("failure", ["wrong_length", "corrupted_proof"])
 def test_invalid_last_proof(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
@@ -52,11 +52,11 @@ def test_invalid_last_proof(
     proof = signer.sign_message(msg)
     if failure == "wrong_length":
         # Rejected on its length, before any cryptography.
-        bad_proof = Frame.proof(signer, msg=msg, proof=proof[:-1])
-    elif failure == "other_message":
+        bad_proof = Frame.proof(signer, msg=msg, proof=proof + b"\x00")
+    elif failure == "corrupted_proof":
         # Well formed, so rejected only once verified in full.
         bad_proof = Frame.proof(
-            signer, msg=transactions.fresh_hash(), proof=proof
+            signer, msg=msg, proof=proof[:-1] + bytes([proof[-1] ^ 0xFF])
         )
     else:
         raise ValueError(f"unknown failure: {failure}")
@@ -69,10 +69,10 @@ def test_invalid_last_proof(
     )
     tx_gas = first.frame_settlement(fork).block_header_gas_used()
     tx_count = gas_benchmark_value // tx_gas
-    if tx_count < 2:
-        pytest.skip("no valid transaction fits before the failing one")
+    if tx_count == 0:
+        pytest.skip("the failing transaction exceeds the benchmark gas value")
 
-    txs = [first] + [
+    txs = ([first] if tx_count > 1 else []) + [
         transactions.build(proofs(batch_size), nonce=nonce).resolve_frames(
             fork, pin_total_gas=False
         )
