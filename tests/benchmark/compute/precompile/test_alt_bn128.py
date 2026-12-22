@@ -9,6 +9,7 @@ from execution_testing import (
     BenchmarkTestFiller,
     Bytecode,
     Bytes,
+    Conditional,
     Fork,
     JumpLoopGenerator,
     Op,
@@ -19,6 +20,7 @@ from execution_testing import (
 )
 from py_ecc.optimized_bn128 import G1, G2, multiply, normalize
 
+from tests.benchmark.helper.loops import looped_opcode_count
 from tests.benchmark.helper.precompile import Precompile
 from tests.byzantium.eip196_ec_add_mul.spec import PointG1, Scalar
 from tests.byzantium.eip196_ec_add_mul.spec import Spec as EIP196Spec
@@ -85,8 +87,8 @@ def test_ec_pairing(
             inner_call_cost=gas_costs.PRECOMPILE_ECADD,
         )
     )
-    pairing = Op.POP(
-        Op.STATICCALL(
+    pairing = Conditional(
+        condition=Op.STATICCALL(
             address=EIP197Spec.ECPAIRING,
             args_offset=64,
             args_size=192 * num_pairs,
@@ -94,9 +96,20 @@ def test_ec_pairing(
             address_warm=True,
             inner_call_cost=gas_costs.PRECOMPILE_ECPAIRING_BASE
             + gas_costs.PRECOMPILE_ECPAIRING_PER_POINT * num_pairs,
-        )
+        ),
+        if_false=Op.REVERT(0, 0),
     )
-    code = setup + WhileGas(body=add_q_to_first_point + pairing, fork=fork)
+    pairing_gas = pairing.gas_cost(fork)
+    # The part of the gas a call cannot forward.
+    extra_gas = fork.min_gas_for_call_forward(pairing_gas) - pairing_gas
+    loop = WhileGas(
+        body=add_q_to_first_point + pairing, fork=fork, extra_gas=extra_gas
+    )
+    # The last transaction can be too short for a single pairing.
+    code = setup + Conditional(
+        condition=Op.GT(Op.GAS, loop.gas_cost(fork) + extra_gas),
+        if_true=loop,
+    )
 
     benchmark_test(
         target_opcode=Precompile.BN128_PAIRING,
@@ -128,26 +141,39 @@ def test_ec_pairing(
 )
 def test_alt_bn128_uncachable(
     benchmark_test: BenchmarkTestFiller,
+    fork: Fork,
+    gas_benchmark_value: int,
     precompile_address: Address,
     operand: PointG1 | Scalar,
     target: OpcodeTarget,
 ) -> None:
     """Benchmark ecAdd/ecMul with each output being the next input point."""
+    gas_costs = fork.gas_costs()
+    attack_block = Op.POP(
+        Op.STATICCALL(
+            address=precompile_address,
+            args_offset=Op.PUSH0,
+            args_size=Op.CALLDATASIZE,
+            ret_offset=Op.PUSH0,
+            ret_size=64,
+            # gas accounting
+            address_warm=True,
+            inner_call_cost=gas_costs.PRECOMPILE_ECADD
+            if precompile_address == EIP196Spec.ECADD
+            else gas_costs.PRECOMPILE_ECMUL,
+        )
+    )
+
     benchmark_test(
         target_opcode=target,
         code_generator=JumpLoopGenerator(
             setup=Op.CALLDATACOPY(0, 0, 64)
             + _scale_by_sender_balance(ret_offset=0)
             + Op.CALLDATACOPY(64, 64, 64),
-            attack_block=Op.POP(
-                Op.STATICCALL(
-                    address=precompile_address,
-                    args_offset=Op.PUSH0,
-                    args_size=Op.CALLDATASIZE,
-                    ret_offset=Op.PUSH0,
-                    ret_size=64,
-                )
-            ),
+            attack_block=attack_block,
             tx_kwargs={"data": EIP196Spec.P1 + operand},
+        ),
+        expected_opcode_count=looped_opcode_count(
+            Op.STATICCALL, attack_block, gas_benchmark_value, fork
         ),
     )
