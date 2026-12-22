@@ -197,9 +197,9 @@ class TransactionException(ExceptionBase):
     TYPE_6_INVALID_FRAME_FORMAT = auto()
     """
     Transaction is type 6, but violates a static frame transaction
-    constraint (frame count, mode, flags, value, nonce keys, total frame
-    gas, proof frame shape, expiry verifier frame shape, etc.). The
-    transaction is rejected for the violation before any frame runs.
+    constraint (frame count, mode, flags, value, nonce keys, proof frame
+    shape, expiry verifier frame shape, etc.). The transaction is
+    rejected for the violation before any frame runs.
 
     A static rule shared with other transaction types, such as a blob
     field or the gas limit cap, raises that rule's own exception.

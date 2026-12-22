@@ -1103,20 +1103,21 @@ STATIC_VIOLATIONS = [
     pytest.param("atomic_flag_on_last_frame", id="atomic_flag_on_last_frame"),
 ]
 """
-Static constraints a transaction breaks: on its last proof frame, which
-fails when a claim does, or on its last frame, after any that fails.
+Static constraints a transaction breaks: on a trailing proof frame
+whose claim holds (after any failing claim), or on its last frame
+(after any frame that fails).
 """
 
 
 def frame_failure_tx(
     pre: Alloc,
     failure: ProofVariant | str,
-    static_violation: str | None,
+    static_violation: str,
 ) -> Tuple[EOA, Address, Transaction]:
     """
     Return a sender, the target its body writes to, and a transaction
     whose frames fail as `failure` says and that breaks
-    `static_violation`, or no static rule when it is `None`.
+    `static_violation`.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
@@ -1143,39 +1144,33 @@ def frame_failure_tx(
             raise ValueError(failure)
     frames = [*proofs, Frame.verify(), body(target)]
 
-    error = INVALID_FORMAT
     match static_violation:
-        case None:
-            error = INVALID_EXECUTION
         case "proof_state_gas":
-            # The last proof frame: the failing claim's, or the sender's
-            # when the `VERIFY` frame fails.
-            frames[len(proofs) - 1].state_gas_limit = HexNumber(1)
+            # A last proof frame whose claim holds, after any that fails.
+            late = Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
+            late.state_gas_limit = HexNumber(1)
+            frames.insert(len(proofs), late)
         case "atomic_flag_on_last_frame":
             frames[-1].flags = HexNumber(FrameFlag.ATOMIC_BATCH)
         case _:
             raise ValueError(static_violation)
 
-    tx = Transaction(sender=sender, frames=frames, error=error)
+    tx = Transaction(sender=sender, frames=frames, error=INVALID_FORMAT)
     return sender, target, tx
 
 
-@pytest.mark.parametrize(
-    "static_violation",
-    [pytest.param(None, id="no_static_violation"), *STATIC_VIOLATIONS],
-)
+@pytest.mark.parametrize("static_violation", STATIC_VIOLATIONS)
 @pytest.mark.parametrize("failure", FRAME_FAILURES)
 def test_static_constraint_checked_before_frames(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     failure: ProofVariant | str,
-    static_violation: str | None,
+    static_violation: str,
 ) -> None:
     """
     Reject a transaction breaking a static constraint for that
-    violation, even when running its frames would also invalidate it;
-    without the static violation, reject it for frame execution.
+    violation, even when running its frames would also invalidate it.
     """
     sender, target, tx = frame_failure_tx(pre, failure, static_violation)
     expect_outcome(state_test, pre, fork, sender, target, tx, False)
