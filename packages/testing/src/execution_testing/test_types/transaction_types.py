@@ -1301,7 +1301,7 @@ class Transaction(
         A sender holding a key signs the canonical signature hash; the
         proof stays a placeholder until the transaction is signed.
         Contract senders authorize via their code, so no proof is added.
-        A `VERIFY` frame running the default code takes no data: the
+        The `VERIFY` frame of a sender without code takes no data: the
         default code tests for the claim that such a proof frame proves.
         """
         assert self.frames is not None and self.sender is not None

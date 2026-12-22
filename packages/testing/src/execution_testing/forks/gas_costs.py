@@ -78,14 +78,16 @@ class GasCosts:
     TX_ACCESS_LIST_STORAGE_KEY: int
 
     # Frame Transactions
-    # Intrinsic costs of the EIP-8141 frame transaction type and the fixed
-    # cost of each protocol verifier; 0 before frame transactions are
-    # introduced.
+    # Intrinsic costs of the EIP-8141 frame transaction type, the fixed
+    # cost of each protocol verifier, and the cost of testing the claim
+    # that authorizes a call to the default code; 0 before frame
+    # transactions are introduced.
     TX_FRAME_INTRINSIC: int = 0
     TX_PER_FRAME: int = 0
     TX_FRAME_PROOF_FLOOR_PER_BYTE: int = 0
     PROTOCOL_VERIFIER_SECP256K1: int = 0
     PROTOCOL_VERIFIER_LEANSPHINCS: int = 0
+    DEFAULT_CODE_CALL_CLAIM: int = 0
 
     # Refunds
     REFUND_STORAGE_CLEAR: int

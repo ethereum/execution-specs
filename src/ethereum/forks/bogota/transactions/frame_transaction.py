@@ -17,7 +17,7 @@ from enum import STRICT
 from typing import TYPE_CHECKING, Final, Tuple, final
 
 from ethereum_rlp import rlp
-from ethereum_types.bytes import Bytes, Bytes0, Bytes32
+from ethereum_types.bytes import Bytes, Bytes0, Bytes4, Bytes32
 from ethereum_types.enum import UintEnum, UintFlag
 from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U32, U64, U256, Uint, ulen
@@ -86,27 +86,28 @@ of the protocol default code.
 
 SET_DELEGATE_DATA_LENGTH: Final[int] = 21
 """
-Exact length, in bytes, of a set-delegate frame's data: the selector
-followed by the delegate's 20-byte address.
-"""
-
-SET_KEY_SELECTOR: Final[bytes] = b"\x01"
-"""
-Byte that leads the data of a frame that runs the set-key operation of
-the protocol default code: the selector, a verifier's 20-byte address and
-the new key.
+Length, in bytes, of what leads a set-delegate frame's data: the selector
+and the delegate's 20-byte address. The name of a key may follow.
 """
 
 VOUCH_SELECTOR: Final[bytes] = b"\x02"
 """
-Byte that leads the data of a frame that runs the vouch operation of the
-protocol default code.
+Byte that leads the data of a frame or a call that runs the vouch operation
+of the protocol default code.
 """
 
 VOUCH_DATA_LENGTH: Final[int] = 65
 """
-Exact length, in bytes, of a vouch frame's data: the selector followed by
-the 32-byte vouch key and the 32-byte value.
+Length, in bytes, of what leads the vouch operation's data: the selector,
+the 32-byte vouch key and the 32-byte value. The name of a key may follow.
+"""
+
+ERC1271_SELECTOR: Final[Bytes4] = Bytes4(b"\x16\x26\xba\x7e")
+"""
+Selector of `isValidSignature` of [ERC-1271], which is also the value it
+returns for a valid signature.
+
+[ERC-1271]: https://eips.ethereum.org/EIPS/eip-1271
 """
 
 DEFAULT_ACCOUNT: Final[Address] = Address(
@@ -115,20 +116,27 @@ DEFAULT_ACCOUNT: Final[Address] = Address(
 """
 Reserved address that stands for the protocol default code. It holds no
 code. An account whose code is the ECDSA-disabled delegation indicator
-naming it is a _keyed account_: frames other than proof frames that
-target it run the default code, which authenticates it against the key in
-its storage at [`KEY_SLOT`][ks].
+naming it is _delegated to the default code_: frames other than proof
+frames that target it run the default code, which authenticates it against
+the keys it holds at [`KEYSTORE`][ks] and also answers calls to it.
 
-[ks]: ref:ethereum.forks.bogota.transactions.frame_transaction.KEY_SLOT
+[ks]: ref:ethereum.forks.bogota.transactions.frame_transaction.KEYSTORE
 """  # noqa: E501
 
-KEY_SLOT: Final[U256] = U256(
-    0x4CF110AF0614B7ABFDF5BFD60516D2AF6541BC1D8BEA938B4179B8D8C495C500
+KEYSTORE: Final[Address] = Address(
+    bytes.fromhex("0000000000000000000000000000000000008142")
 )
 """
-First storage slot of a keyed account's key: `verifier || k || key`,
-right-padded with zero bytes to whole words, in this slot and the ones
-after it.
+Address of the Keystore, the contract that holds the keys of accounts as
+rows, for the default code and for wallets alike. The protocol does not
+install it. The default code reads a row from its storage and does not call
+it (see [`keystore_verifier`][kv]).
+
+[EIP-8141] does not assign the address yet. This one is a placeholder until
+it does.
+
+[EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
+[kv]: ref:ethereum.forks.bogota.vm.default_code.keystore_verifier
 """
 
 MIN_CLAIM_FIELD_LENGTH: Final[int] = 32
