@@ -67,9 +67,9 @@ class EthrexExceptionMapper(ExceptionMapper):
         BlockException.INVALID_BASEFEE_PER_GAS: (
             "Base fee per gas is incorrect"
         ),
-        # EIP-8141 permits fee fields up to 2**256, so a fixture testing
-        # overflow encodes more than 256 bits and ethrex rejects it while
-        # decoding the field rather than while validating the transaction.
+        # EIP-8141 keeps both fee fields below 2**128 and ethrex decodes
+        # them as u128, so it rejects a wider fee while decoding the field
+        # rather than while validating the transaction.
         TransactionException.PRIORITY_OVERFLOW: (
             "Error decoding field 'max_priority_fee_per_gas'"
         ),
