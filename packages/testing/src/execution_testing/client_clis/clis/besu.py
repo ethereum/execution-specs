@@ -491,9 +491,13 @@ class BesuExceptionMapper(ExceptionMapper):
             r"no frame approved payment for the transaction|"
             r"the claim of PROOF frame \d+ does not hold"
         ),
-        TransactionException.GASPRICE_OVERFLOW: (r"max fee exceeds 2\^256-1"),
+        TransactionException.GASPRICE_OVERFLOW: (
+            r"max fee exceeds 2\^256-1|"
+            r"max fee must be less than 2\^128"
+        ),
         TransactionException.PRIORITY_OVERFLOW: (
-            r"max priority fee per gas exceeds 2\^256-1"
+            r"max priority fee per gas exceeds 2\^256-1|"
+            r"max priority fee per gas must be less than 2\^128"
         ),
         TransactionException.NONCE_MISMATCH_TOO_LOW: (
             r"(?:transaction invalid )?transaction nonce \d+ "
