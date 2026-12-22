@@ -10,7 +10,6 @@ from ..forks.eips.bogota.eip_8483 import (
     LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS,
     LEANXMSS_VERIFIER_PREDEPLOY_BYTECODE,
     BuilderPQRegistrationRequest,
-    SweepThreshold,
     ValidatorPQRegistrationRequest,
 )
 from ..forks.forks import Bogota
@@ -163,14 +162,17 @@ def test_eip8483_validator_registration_and_consolidation_layout() -> None:
     Validator registrations carry 2,394-byte calldata with sweep_threshold and
     signature; consolidations carry 128-byte PoP-less calldata with a 32-byte
     zero prefix and zero sweep_threshold; both serialize to 150-byte records.
+    The sweep threshold is big-endian in the calldata and little-endian in the
+    record.
     """
     reg = ValidatorPQRegistrationRequest.from_index(1)
     assert not reg.is_consolidation
     assert len(reg.calldata) == 2394
     assert len(bytes(reg)) == 150
-    assert reg.calldata[128:130] == bytes(reg.sweep_threshold)
-    assert bytes(reg)[148:150] == bytes(reg.sweep_threshold)
-    assert bytes(reg.sweep_threshold) != bytes(2)
+    assert reg.sweep_threshold != 0
+    asymmetric = reg.copy(sweep_threshold=0x1234)
+    assert asymmetric.calldata[128:130] == b"\x12\x34"
+    assert bytes(asymmetric)[148:150] == b"\x34\x12"
 
     cons = ValidatorPQRegistrationRequest.consolidation_from_index(0)
     assert cons.is_consolidation
@@ -182,36 +184,12 @@ def test_eip8483_validator_registration_and_consolidation_layout() -> None:
     assert bytes(cons)[148:150] == bytes(2)
 
     with pytest.raises(ValidationError):
-        cons.copy(sweep_threshold=b"\x34\x12")
-
-    # SweepThreshold rejects bare integers to avoid big-endian ETH mistakes
-    # and exposes explicit little-endian encoding via `from_eth`.
-    with pytest.raises(ValueError):
-        SweepThreshold(1)
-    with pytest.raises(ValueError):
-        SweepThreshold(True)
-    with pytest.raises(ValidationError):
-        reg.copy(sweep_threshold=1)
-    with pytest.raises(ValueError):
-        SweepThreshold.from_eth(-1)
-    with pytest.raises(ValueError):
-        SweepThreshold.from_eth(0x10000)
-    with pytest.raises(TypeError):
-        SweepThreshold.from_eth(True)
-
-    assert SweepThreshold.from_eth(0) == b"\x00\x00"
-    assert SweepThreshold.from_eth(1) == b"\x01\x00"
-    assert SweepThreshold.from_eth(0x1234) == b"\x34\x12"
-    assert SweepThreshold.from_eth(0xFFFF) == b"\xff\xff"
-    assert SweepThreshold(b"\x00\x01") != 1
-    assert SweepThreshold(b"\x01\x00") != 1
-    copied_reg = reg.copy(sweep_threshold=SweepThreshold.from_eth(0x1234))
-    assert bytes(copied_reg.sweep_threshold) == b"\x34\x12"
-    assert copied_reg.copy().sweep_threshold == b"\x34\x12"
+        cons.copy(sweep_threshold=0x1234)
+    for out_of_range in (-1, 0x10000):
+        with pytest.raises(ValidationError):
+            reg.copy(sweep_threshold=out_of_range)
     # `from_index` never wraps sweep_threshold to zero.
-    assert bytes(
-        ValidatorPQRegistrationRequest.from_index(0xEDCC).sweep_threshold
-    ) != bytes(2)
+    assert ValidatorPQRegistrationRequest.from_index(0xEDCC).sweep_threshold
 
     # Contradictory signature/prefix combinations are rejected when valid=True
     # and allowed when valid=False for explicit negative descriptors.
