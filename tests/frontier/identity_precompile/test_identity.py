@@ -37,7 +37,7 @@ from .common import CallArgs, generate_identity_call_bytecode
     pr=["https://github.com/ethereum/execution-spec-tests/pull/1344"],
     coverage_missed_reason="MPT related coverage lost, not relevant to test",
 )
-@pytest.mark.valid_from("Byzantium")
+@pytest.mark.valid_from("Frontier")
 @pytest.mark.parametrize("call_type", [Op.CALL, Op.CALLCODE])
 @pytest.mark.parametrize(
     [
@@ -123,8 +123,8 @@ def test_call_identity_precompile(
     contract_balance: int,
 ) -> None:
     """
-    Test identity precompile RETURNDATA is sized correctly based on the input
-    size.
+    Test the success of an identity precompile call by its input size, value
+    and gas, and the output in memory.
     """
     storage = Storage()
 
@@ -157,7 +157,7 @@ def test_call_identity_precompile(
     pr=["https://github.com/ethereum/execution-spec-tests/pull/1344"],
     coverage_missed_reason="MPT related coverage lost, not relevant to test",
 )
-@pytest.mark.valid_from("Byzantium")
+@pytest.mark.valid_from("Frontier")
 @pytest.mark.parametrize("call_type", [Op.CALL, Op.CALLCODE])
 @pytest.mark.parametrize(
     [
