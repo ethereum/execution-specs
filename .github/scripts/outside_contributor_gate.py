@@ -17,10 +17,10 @@ never closed. Collaborators, members and authors with write access are
 left alone, and so are bots, pull requests a maintainer reopened and
 authors listed in `.github/configs/outside-contributor-gate-bypass.txt`.
 
-A pull request event runs the workflow of the pull request's base
-branch, so `--sweep` gates the pull requests opened into every other
-branch in the last `SWEEP_HOURS` hours from a schedule on the default
-branch instead.
+A pull request event only gates pull requests into the default branch,
+and only where an Actions policy allows `pull_request_target`, so
+`--sweep` gates the pull requests opened into any branch in the last
+`SWEEP_HOURS` hours from a schedule instead.
 
 Read the event from `GITHUB_EVENT_PATH` (or the pull request from
 `--pr`) and the repository from `GITHUB_REPOSITORY`, and query GitHub
@@ -244,8 +244,7 @@ def gate(
 
 
 def sweep(repo: str, now: datetime, dry_run: bool) -> None:
-    """Gate recent pull requests into branches other than the default."""
-    default = api(f"repos/{repo}")["default_branch"]
+    """Gate recent pull requests into any branch."""
     since = now - timedelta(hours=SWEEP_HOURS)
     pulls = api_list(
         f"repos/{repo}/pulls",
@@ -254,8 +253,7 @@ def sweep(repo: str, now: datetime, dry_run: bool) -> None:
         direction="desc",
     )
     for pr in pulls:
-        recent = datetime.fromisoformat(pr["created_at"]) >= since
-        if recent and pr["base"]["ref"] != default:
+        if datetime.fromisoformat(pr["created_at"]) >= since:
             gate(repo, pr, pr["user"]["login"], dry_run, swept=True)
 
 
@@ -267,7 +265,7 @@ def main() -> None:
     target.add_argument(
         "--sweep",
         action="store_true",
-        help="gate recent pull requests into other branches",
+        help="gate recent pull requests into any branch",
     )
     parser.add_argument("--dry-run", action="store_true", help="print only")
     args = parser.parse_args()
