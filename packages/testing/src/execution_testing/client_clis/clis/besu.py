@@ -505,12 +505,15 @@ class BesuExceptionMapper(ExceptionMapper):
         ),
         TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM: (
             r"(?:transaction invalid )?Transaction gas limit "
-            r"must be at most \d+"
+            r"must be at most \d+|"
+            # A frame gas total past 63 bits is over the cap too.
+            r"frame gas limits exceed 2\^63-1"
         ),
         TransactionException.INVALID_SIGNATURE_VRS: (
             r"Failed to decode transactions from block parameter|"
             r"(?:transaction invalid )?Signature s value should be less "
             r"than \d+, but got \d+|"
+            r"Signature v value encodes a chain id wider than 64 bits|"
             # In-range r that is not an x-coordinate on the curve.
             r"Cannot recover public key from signature|"
             r"(?:transaction invalid )?sender could not be extracted from "
