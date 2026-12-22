@@ -1118,9 +1118,10 @@ def test_sender_creation_shortfall_halts_payment_approval(
 ) -> None:
     """
     Test the new-account charge for an absent sender when a sponsor
-    approves payment: one gas short of it, the sponsor's self-call halts
-    without approving; with exactly that state budget, a second
-    sponsor's approval succeeds.
+    approves payment. The sponsor's self-call halts without approving when
+    the frame's state budget and the gas forwarded to the call are short
+    of it together, whatever the sponsor still holds. A second sponsor's
+    approval succeeds.
     """
     # No opcode makes this charge: `APPROVE` creates the sender, priced
     # as `NEW_ACCOUNT` (the state gas of one new account).
@@ -1151,14 +1152,15 @@ def test_sender_creation_shortfall_halts_payment_approval(
             Frame.proof(sender),
             Frame.proof(second_payer),
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
-            # One gas short of the creation: the self-call halts and
+            # The gas forwarded to the self-call would cover the rest of
+            # the creation, had the call not run any code: it halts and
             # approves nothing, so the frame reports no state gas.
             Frame.default(
                 flags=Spec.APPROVE_PAYMENT,
                 target=sponsor,
                 data=Bytes(b"\x01"),
                 gas_limit=FRAME_GAS,
-                state_gas_limit=new_account_gas - 1,
+                state_gas_limit=new_account_gas - inner_call_gas,
                 pin_gas=False,
                 state_gas_used=0,
             ),

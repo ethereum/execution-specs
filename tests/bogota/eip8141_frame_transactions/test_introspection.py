@@ -125,44 +125,6 @@ def test_txparam_sender(
     )
 
 
-def test_txparam_state_gas_left(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    fork: Fork,
-) -> None:
-    """
-    Read the executing frame's remaining state gas pool through
-    `TXPARAM`, before and after a write that draws from it.
-
-    The first read happens before any state charge, so it reports the
-    frame's full budget; the write storing it creates a fresh slot, so
-    the second read reports the budget less that slot's creation.
-    """
-    sender = pre.fund_eoa()
-    first_write = Op.SSTORE(
-        SLOT_RESULT, Op.TXPARAM(Spec.TXPARAM_STATE_GAS_LEFT)
-    )
-    probe = pre.deploy_contract(
-        code=first_write
-        + Op.SSTORE(SLOT_RESULT + 1, Op.TXPARAM(Spec.TXPARAM_STATE_GAS_LEFT))
-        + Op.STOP
-    )
-
-    state_test(
-        pre=pre,
-        tx=probe_transaction(sender, probe),
-        post={
-            probe: Account(
-                storage={
-                    SLOT_RESULT: PROBE_FRAME_STATE_GAS,
-                    SLOT_RESULT + 1: PROBE_FRAME_STATE_GAS
-                    - first_write.state_cost(fork),
-                }
-            )
-        },
-    )
-
-
 @pytest.mark.parametrize(
     "frame_index,param,expected",
     [
@@ -326,10 +288,18 @@ def test_frameparam_atomic_batch_set(
     )
 
 
+@pytest.mark.parametrize(
+    "spills",
+    [
+        pytest.param(False, id="reservoir_pays"),
+        pytest.param(True, id="execution_gas_pays"),
+    ],
+)
 def test_frameparam_gas_used(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    spills: bool,
 ) -> None:
     """
     Read a completed frame's receipt gas usage — both dimensions —
@@ -338,10 +308,11 @@ def test_frameparam_gas_used(
     A worker frame performs one fresh storage write, so its receipt
     reports the frame entry's cold target access plus the write's
     execution gas in one dimension and the slot's creation in the
-    other.
+    other, whichever of its gas limits paid for the slot.
     """
     sender = pre.fund_eoa()
     worker_code = Op.SSTORE(SLOT_RESULT, 1) + Op.STOP
+    slot_creation = worker_code.state_cost(fork)
     worker = pre.deploy_contract(code=worker_code)
     probe_code = (
         Op.SSTORE(
@@ -362,7 +333,12 @@ def test_frameparam_gas_used(
         max_fee=MAX_FEE,
         frames=[
             Frame.verify(),
-            Frame.default(target=worker, code=worker_code),
+            Frame.default(
+                target=worker,
+                code=worker_code,
+                gas_limit_delta=slot_creation if spills else 0,
+                state_gas_limit=0 if spills else slot_creation,
+            ),
             Frame.default(
                 target=probe,
                 code=probe_code,
@@ -475,8 +451,12 @@ def test_frameparam_halts(
             Op.POP(Op.TXPARAM(0x06)),
             id="txparam_removed_max_cost",
         ),
-        # The state gas selector moved down to `0x0B`, which leaves the
-        # selector it had undefined.
+        # The state gas selector moved down to `0x0B` and was then
+        # removed: no instruction returns a frame's state gas reservoir.
+        pytest.param(
+            Op.POP(Op.TXPARAM(0x0B)),
+            id="txparam_removed_state_gas_left",
+        ),
         pytest.param(
             Op.POP(Op.TXPARAM(0x0C)),
             id="txparam_former_state_gas_left",

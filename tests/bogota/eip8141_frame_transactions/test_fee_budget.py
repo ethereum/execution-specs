@@ -52,7 +52,7 @@ PROBE_STATE_GAS = 1_000_000
 """State budget of a probe frame, covering the slot it creates."""
 
 
-FLOOR_ANCHOR_DATA_LENGTH = 4096
+FLOOR_ANCHOR_DATA_LENGTH = 16384
 """Frame data whose calldata floor outweighs the frames' default budgets."""
 
 
@@ -86,8 +86,8 @@ def test_max_fee_boundary(
     """
     Admit a transaction whose `max_fee` covers exactly its worst case,
     blob gas included, and reject one a wei short of it. The worst case
-    is `max_gas`, set by the frames' budgets or by the calldata floor
-    plus the state budgets.
+    is `max_gas`, set by the frames' budgets in both dimensions or by the
+    calldata floor.
     """
     sender = pre.fund_eoa(amount=FUNDS)
     target = pre.deploy_contract(code=Op.STOP)
@@ -106,7 +106,7 @@ def test_max_fee_boundary(
     sent = as_sent(sender, frames)
     floor_anchor = fork.frame_transaction_data_floor_cost_calculator()(
         frames=sent
-    ) + sum(int(frame.state_gas_limit) for frame in sent)
+    )
     # The premise of each case: which anchor sets `max_gas`.
     assert (budget.max_gas == floor_anchor) == (anchor == "floor")
 

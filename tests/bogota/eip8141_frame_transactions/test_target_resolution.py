@@ -289,30 +289,31 @@ TRANSFERRED_VALUE = 10**15
 
 
 @pytest.mark.parametrize(
-    "affordable",
+    "spill,affordable",
     [
-        pytest.param(True, id="affordable"),
-        pytest.param(False, id="unaffordable"),
+        pytest.param(0, True, id="reservoir_pays"),
+        pytest.param(1, True, id="execution_gas_pays_one"),
+        pytest.param(1, False, id="unaffordable"),
     ],
 )
 def test_dead_target_entry_charge(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    spill: int,
     affordable: bool,
 ) -> None:
     """
     Charge the state gas of reviving a target that is not alive at
-    frame entry, from the frame's state gas budget, on top of the
-    target's own access charged to its execution gas budget.
+    frame entry, from the frame's state gas budget and then from the
+    execution gas that the target's own access leaves.
 
     The target has no code, so the frame runs empty code and its
     receipt reports the entry charges alone: the target's access as
-    execution gas and the revival as state gas. Given one state gas
-    less than the revival charge, the frame never runs: it halts
-    exceptionally, forfeiting its whole execution gas budget with zero
-    state gas used, the target stays dead, and no transfer log is
-    emitted.
+    execution gas and the revival as state gas. Given one gas less than
+    both charges, the frame never runs: it halts exceptionally,
+    forfeiting its whole execution gas budget with zero state gas used,
+    the target stays dead, and no transfer log is emitted.
     """
     sender = pre.fund_eoa()
     dead = pre.nonexistent_account()
@@ -333,9 +334,8 @@ def test_dead_target_entry_charge(
             Frame.sender(
                 target=dead,
                 value=TRANSFERRED_VALUE,
-                state_gas_limit=(
-                    revival_state_gas if affordable else revival_state_gas - 1
-                ),
+                gas_limit_delta=spill if affordable else 0,
+                state_gas_limit=revival_state_gas - spill,
                 outcome=FrameOutcome.SUCCESS
                 if affordable
                 else FrameOutcome.HALT,

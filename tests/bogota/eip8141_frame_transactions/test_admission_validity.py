@@ -178,12 +178,12 @@ def test_block_capacity_reservations(
     """
     Reserve a block's remaining capacity per gas dimension.
 
-    A frame transaction's explicit budgets make its reservations exact:
-    the intrinsic cost plus the frames' execution budgets in the
-    execution dimension, or the calldata floor where it is larger, and
-    the frames' state budgets in the state dimension. A reservation at
-    the block's gas limit is includable; one unit above leaves the
-    transaction unincludable and the block invalid.
+    A frame transaction reserves the intrinsic cost plus the frames'
+    execution budgets in the execution dimension, or the calldata floor
+    where it is larger, and both of the frames' budgets in the state
+    dimension, since state charges can spill into execution gas. A
+    reservation at the block's gas limit is includable; one unit above
+    leaves the transaction unincludable and the block invalid.
     """
     sender = pre.deploy_contract(
         code=Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT),
@@ -208,7 +208,9 @@ def test_block_capacity_reservations(
         frames = [
             Frame.verify(
                 gas_limit=CAPACITY_EXECUTION_GAS,
-                state_gas_limit=BLOCK_GAS_LIMIT + excess,
+                state_gas_limit=(
+                    BLOCK_GAS_LIMIT - CAPACITY_EXECUTION_GAS + excess
+                ),
             )
         ]
     elif dimension == "floor":
