@@ -492,3 +492,24 @@ class TestErrorHandling:
         # Conversion should fail due to missing sender keys
         with pytest.raises(AssertionError):
             blockchain_test_from_fuzzer(fuzzer_output, fork=Osaka)
+
+
+class TestFastJSONHandler:
+    """Test FastJSONHandler file I/O edge cases."""
+
+    def test_load_json_mmap_read_only_file(self, tmp_path: Path) -> None:
+        """Test that load_json_mmap can load read-only JSON files."""
+        import os
+
+        from execution_testing.cli.fuzzer_bridge.performance_utils import (
+            FastJSONHandler,
+        )
+
+        json_file = tmp_path / "readonly_fixture.json"
+        json_file.write_text('{"status": "ok", "count": 42}', encoding="utf-8")
+        os.chmod(json_file, 0o444)
+        try:
+            loaded = FastJSONHandler.load_json_mmap(json_file)
+            assert loaded == {"status": "ok", "count": 42}
+        finally:
+            os.chmod(json_file, 0o644)

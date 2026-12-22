@@ -21,7 +21,7 @@ class FastJSONHandler:
     @staticmethod
     def load_json_mmap(file_path: Path) -> Dict[str, Any]:
         """Load JSON using memory-mapped file for better I/O performance."""
-        with open(file_path, "r+b") as f:
+        with open(file_path, "rb") as f:
             # Memory-map the file
             with mmap.mmap(
                 f.fileno(), 0, access=mmap.ACCESS_READ
