@@ -256,7 +256,7 @@ def test_bal_item_cap(
 @with_both_registrations
 @pytest.mark.parametrize(
     "case",
-    ["insufficient_fee", "wrong_size", "invalid_proof"],
+    ["insufficient_fee", "excessive_fee", "wrong_size", "invalid_proof"],
 )
 def test_bal_rejected_registration_verifier_access(
     blockchain_test: BlockchainTestFiller,
@@ -277,6 +277,10 @@ def test_bal_rejected_registration_verifier_access(
         calldata = valid_data
         value = fee - 1
         verifier_bal: BalAccountExpectation | None = None
+    elif case == "excessive_fee":
+        calldata = valid_data
+        value = fee + 1
+        verifier_bal = None
     elif case == "wrong_size":
         calldata = valid_data[:-1]
         value = fee
@@ -344,7 +348,7 @@ def test_bal_consolidation(
         bytes(zero_prefix_reg.validator_pubkey)
         + bytes(32)
         + bytes(zero_prefix_reg.pq_data)[32:]
-        + bytes(zero_prefix_reg.sweep_threshold)
+        + zero_prefix_reg.sweep_threshold.to_bytes(2, "big")
         + bytes(zero_prefix_reg.signature or b"")
     )
     assert len(zero_prefix_data) == len(zero_prefix_reg.calldata)

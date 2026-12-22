@@ -37,7 +37,8 @@ class Spec:
     """Constants from EIP-8483 that the framework's request classes lack."""
 
     # While the inhibitor slot holds `INHIBITOR`, registrations revert. A
-    # system call with calldata stores it, and the next one without clears it.
+    # system call with calldata stores it and dequeues nothing, and the next
+    # one without clears it.
     INHIBITOR = 2**256 - 1
     # Standalone leanXMSS verifier called via STATICCALL by both queues.
     LEANXMSS_VERIFIER = Address(

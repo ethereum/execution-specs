@@ -194,6 +194,7 @@ def test_registrations(
             "request_of_other_contract",
             marks=EIPChecklist.SystemContract.Test.Inputs.Invalid.Checks(),
         ),
+        "proof_of_other_role",
     ],
 )
 @EIPChecklist.SystemContract.Test.Inputs.Invalid(exact=True)
@@ -272,6 +273,20 @@ def test_invalid_request_rejected(
             cls for cls in PQ_REQUEST_CLASSES if cls is not request_class
         )
         rejected = other_class.from_index(0).calldata
+    elif case == "proof_of_other_role":
+        # A valid proof of the other role in this role's layout: only its
+        # domain separator is wrong.
+        (other_class,) = (
+            cls for cls in PQ_REQUEST_CLASSES if cls is not request_class
+        )
+        other_role = other_class.from_index(0)
+        assert other_role.signature is not None
+        rejected = (
+            other_role.calldata[:88]
+            + data[88:proof]
+            + bytes(other_role.signature)
+        )
+        assert len(rejected) == len(data)
     else:
         raise ValueError(f"unknown case {case}")
     assert rejected != data
@@ -438,32 +453,32 @@ def test_wrong_size_rejected(
     [
         pytest.param(
             bytes(40),
-            b"\x00\x00",
+            0,
             id="all_zeros",
             marks=EIPChecklist.SystemContract.Test.Inputs.AllZeros(),
         ),
         pytest.param(
             b"\xff" * 40,
-            b"\xff\xff",
+            0xFFFF,
             id="all_ones",
             marks=EIPChecklist.SystemContract.Test.Inputs.MaxValues(),
         ),
-        pytest.param(b"\x80" + bytes(39), b"\x80\x00", id="first_bit"),
-        pytest.param(bytes(39) + b"\x01", b"\x00\x01", id="last_bit"),
-        pytest.param(bytes(range(40)), b"\x34\x12", id="asymmetric_sweep"),
+        pytest.param(b"\x80" + bytes(39), 0x8000, id="first_bit"),
+        pytest.param(bytes(39) + b"\x01", 0x0001, id="last_bit"),
+        pytest.param(bytes(range(40)), 0x1234, id="asymmetric_sweep"),
     ],
 )
 def test_unsigned_validator_pq_data(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     unsigned: bytes,
-    sweep_threshold: bytes,
+    sweep_threshold: int,
 ) -> None:
     """
-    The proof of possession signs neither `pq_data[40:80]` nor the 2-byte
-    little-endian `sweep_threshold`, so any values there register, pack
-    `sweep_threshold` into slot 0 bits 240..255, emit the 150-byte `LOG0`,
-    and dequeue the exact 150-byte record.
+    The proof of possession signs neither `pq_data[40:80]` nor
+    `sweep_threshold`, so any values there register. The sweep threshold is
+    big-endian in the calldata, in the top of the record's first slot and in
+    the `LOG0` record, and little-endian in the dequeued record.
     """
     request_class = ValidatorPQRegistrationRequest
     predeploy = request_class.system_contract_address
@@ -505,7 +520,7 @@ def test_unsigned_validator_pq_data(
     "case",
     [
         "eoa_distinct_target",
-        "contract_overpaid",
+        "contract_distinct_target",
         "self_consolidation",
         "zero_target",
         "max_target",
@@ -518,7 +533,7 @@ def test_validator_consolidations(
 ) -> None:
     """
     A 128-byte PoP-less validator consolidation (`pubkey ++ 0x00*32 ++
-    target_pubkey`) pays the fixed fee (keeping any overpayment), records
+    target_pubkey`) pays the fixed fee, records
     `sweep_threshold = 0x0000` in slot 0 and in the 150-byte `LOG0`/dequeue
     record, and accepts arbitrary target public keys including self-, zero-,
     and max-value targets.
@@ -531,8 +546,8 @@ def test_validator_consolidations(
     if case == "eoa_distinct_target":
         consolidation = base.copy(fee=fee)
         via_contract = False
-    elif case == "contract_overpaid":
-        consolidation = base.copy(fee=fee + 7)
+    elif case == "contract_distinct_target":
+        consolidation = base.copy(fee=fee)
         via_contract = True
     elif case == "self_consolidation":
         consolidation = request_class.consolidation(
@@ -615,6 +630,7 @@ def test_validator_consolidations(
     [
         "zero_fee",
         "underpaid_fee",
+        "overpaid_fee",
         "non_zero_prefix_first_byte",
         "non_zero_prefix_middle_byte",
         "non_zero_prefix_last_byte",
@@ -659,6 +675,9 @@ def test_validator_consolidation_rejected(
     elif case == "underpaid_fee":
         rejected = cons_data
         rejected_value = fee - 1
+    elif case == "overpaid_fee":
+        rejected = cons_data
+        rejected_value = fee + 1
     elif case == "non_zero_prefix_first_byte":
         rejected = flip_cons(48)
     elif case == "non_zero_prefix_middle_byte":
@@ -687,7 +706,7 @@ def test_validator_consolidation_rejected(
             bytes(reg.validator_pubkey)
             + bytes(32)
             + bytes(reg.pq_data)[32:]
-            + bytes(reg.sweep_threshold)
+            + reg.sweep_threshold.to_bytes(2, "big")
             + bytes(reg.signature)
         )
         assert len(rejected) == len(reg.calldata)
@@ -779,16 +798,14 @@ def test_builder_rejects_consolidation(
 
 
 @pytest.mark.pre_alloc_mutable
-@pytest.mark.parametrize("paid", ["fee", "one_wei_over_fee"])
 def test_validator_consolidation_inhibited(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    paid: str,
 ) -> None:
     """
     While the validator queue inhibitor is set, a 128-byte consolidation
-    reverts even when paying the fee or overpaying; the system call clears
-    the inhibitor and the consolidation succeeds in the next block.
+    reverts even when paying the fee; the system call clears the inhibitor
+    and the consolidation succeeds in the next block.
     """
     request_class = ValidatorPQRegistrationRequest
     predeploy = request_class.system_contract_address
@@ -797,18 +814,11 @@ def test_validator_consolidation_inhibited(
         storage={request_class.inhibitor_slot: Spec.INHIBITOR},
     )
     fee = request_class.fixed_fee
-    if paid == "fee":
-        inhibited_value = fee
-    elif paid == "one_wei_over_fee":
-        inhibited_value = fee + 1
-    else:
-        raise ValueError(f"unknown payment {paid}")
-
     consolidation = request_class.consolidation_from_index(0).copy(fee=fee)
     inhibited_relay, inhibited = deploy_relay(
         pre,
         predeploy,
-        RelayCall(consolidation.calldata, inhibited_value, success=False),
+        RelayCall(consolidation.calldata, fee, success=False),
     )
     cleared_relay, cleared = deploy_relay(
         pre, predeploy, RelayCall(consolidation.calldata, fee, success=True)
@@ -878,7 +888,7 @@ def test_consolidation_reuses_drained_registration_slot(
 
     registration = (
         request_class.from_index(1)
-        .copy(sweep_threshold=b"\xff\xff", fee=fee)
+        .copy(sweep_threshold=0xFFFF, fee=fee)
         .with_source_address(reg_sender)
     )
     consolidation = (
@@ -972,7 +982,7 @@ def test_mixed_registrations_and_consolidations(
         request_class.consolidation_from_index(max_per_block + 5).copy(
             fee=fee
         ),
-        request_class.from_index(1).copy(sweep_threshold=b"\xcd\xab", fee=fee),
+        request_class.from_index(1).copy(sweep_threshold=0xABCD, fee=fee),
     ]
     interaction = SystemContractInteractionContract(
         requests=relay_requests
@@ -1056,24 +1066,34 @@ def test_mixed_registrations_and_consolidations(
 
 @with_both_registrations
 @EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Under()
+@EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Over()
 def test_fixed_fee(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     request_class: PQRequestClass,
 ) -> None:
     """
-    Every registration pays the constant fixed fee: zero or one wei less
-    reverts, exact fee succeeds for repeated requests in the same block,
-    an overpayment is kept in full, and the fee getter returns the fixed fee
+    Every registration pays exactly the fixed fee: any other value reverts,
+    whether it is under or over the fee, and the exact fee succeeds for
+    repeated requests in the same block. The fee getter returns the fixed fee
     and rejects any value.
     """
     predeploy = request_class.system_contract_address
     fixed_fee = request_class.fixed_fee
     requests = [
-        request_class.from_index(0).copy(fee=fixed_fee),
-        request_class.from_index(1).copy(fee=fixed_fee),
-        request_class.from_index(2).copy(fee=2 * fixed_fee),
+        request_class.from_index(index).copy(fee=fixed_fee)
+        for index in range(2)
     ]
+    # The last one equals the fee in its low 64 bits.
+    wrong_fees = (
+        0,
+        1,
+        fixed_fee - 1,
+        fixed_fee + 1,
+        2 * fixed_fee,
+        10**18,
+        2**64 + fixed_fee,
+    )
     address, made = deploy_relay(
         pre,
         predeploy,
@@ -1082,11 +1102,12 @@ def test_fixed_fee(
             RelayCall(b"", value, success=False, fee=0)
             for value in (1, 2, fixed_fee, 10**18)
         ),
-        RelayCall(requests[0].calldata, 0, success=False),
         RelayCall(requests[0].calldata, fixed_fee, success=True),
-        RelayCall(requests[1].calldata, fixed_fee - 1, success=False),
+        *(
+            RelayCall(requests[1].calldata, value, success=False)
+            for value in wrong_fees
+        ),
         RelayCall(requests[1].calldata, fixed_fee, success=True),
-        RelayCall(requests[2].calldata, 2 * fixed_fee, success=True),
     )
     records = [request.with_source_address(address) for request in requests]
     paid = sum(request.value for request in requests)
@@ -1188,18 +1209,16 @@ def test_non_inhibitor_slot_value(
 
 @pytest.mark.pre_alloc_mutable
 @with_both_registrations
-@pytest.mark.parametrize("paid", ["fee", "one_wei_over_fee"])
 def test_registration_inhibited(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     request_class: PQRequestClass,
-    paid: str,
 ) -> None:
     """
     A registration to a predeploy whose queue is disabled reverts and queues
-    nothing, even when it pays the fee or one wei over it; the end-of-block
-    system call clears the inhibitor, and the same registration in the next
-    block is queued and dequeued.
+    nothing, even when it pays the fee; the end-of-block system call clears
+    the inhibitor, and the same registration in the next block is queued and
+    dequeued.
     """
     predeploy = request_class.system_contract_address
     pre.update_account(
@@ -1207,18 +1226,11 @@ def test_registration_inhibited(
         storage={request_class.inhibitor_slot: Spec.INHIBITOR},
     )
     fee = request_class.fixed_fee
-    # Paying less than the fee reverts whether the queue is disabled or not.
-    if paid == "fee":
-        inhibited_value = fee
-    elif paid == "one_wei_over_fee":
-        inhibited_value = fee + 1
-    else:
-        raise ValueError(f"unknown payment {paid}")
     request = request_class.from_index(0).copy(fee=fee)
     inhibited_relay, inhibited = deploy_relay(
         pre,
         predeploy,
-        RelayCall(request.calldata, inhibited_value, success=False),
+        RelayCall(request.calldata, fee, success=False),
     )
     cleared_relay, cleared = deploy_relay(
         pre, predeploy, RelayCall(request.calldata, fee, success=True)
@@ -1267,6 +1279,110 @@ def test_registration_inhibited(
             # The inhibitor is back to zero, and the dequeue leaves the
             # record's slots behind.
             predeploy: Account(balance=fee, storage=record_storage(record, 0)),
+        },
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@with_both_registrations
+@pytest.mark.parametrize("calldata", ["one_zero_byte", "request"])
+def test_system_address_call_with_calldata(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: PQRequestClass,
+    calldata: str,
+) -> None:
+    """
+    A call from the system address with calldata disables the queue: it
+    returns no data and leaves the queue's head, tail and records as they
+    are, whatever the calldata holds. The end-of-block system call has no
+    calldata, so it enables the queue again and dequeues the kept records.
+    """
+    predeploy = request_class.system_contract_address
+    fee = request_class.fixed_fee
+    head = 3
+    records = seeded_records(request_class, 2)
+    storage = queue_storage(records, head=head)
+    pre.update_account(predeploy, storage=storage)
+    request = request_class.from_index(0).copy(fee=fee)
+    if calldata == "one_zero_byte":
+        data = bytes(1)
+    elif calldata == "request":
+        data = request.calldata
+    else:
+        raise ValueError(f"unknown calldata {calldata}")
+
+    # No key controls the system address, so the relay is placed at it.
+    system_address = Address(Spec.SYSTEM_ADDRESS)
+    disabling = relay(predeploy, RelayCall(data, 0, success=True))
+    pre[system_address] = Account(
+        code=disabling.code, storage=disabling.storage.canary()
+    )
+    disabled_relay, disabled = deploy_relay(
+        pre,
+        predeploy,
+        RelayCall(b"", 0, success=False, fee=0),
+        RelayCall(request.calldata, fee, success=False),
+    )
+    sender = pre.fund_eoa()
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=sender,
+                        to=to,
+                        data=made.calldata,
+                        expected_receipt=TransactionReceipt(logs=[]),
+                    )
+                    for to, made in (
+                        (system_address, disabling),
+                        (disabled_relay, disabled),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests(*records)),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            storage_changes=[
+                                BalStorageSlot.from_changes(
+                                    request_class.inhibitor_slot,
+                                    (1, Spec.INHIBITOR),
+                                    (3, 0),
+                                ),
+                                BalStorageSlot.from_changes(
+                                    request_class.queue_head_slot, (3, 0)
+                                ),
+                                BalStorageSlot.from_changes(
+                                    request_class.queue_tail_slot, (3, 0)
+                                ),
+                            ]
+                        )
+                    }
+                ),
+            ),
+            Block(header_verify=Header(requests_hash=Requests())),
+        ],
+        post={
+            system_address: Account(storage=disabling.storage),
+            disabled_relay: Account(
+                storage=disabled.storage, balance=disabled.kept
+            ),
+            # Dequeuing leaves the records' slots behind.
+            predeploy: Account(
+                balance=0,
+                storage={
+                    slot: value
+                    for slot, value in storage.items()
+                    if slot
+                    not in (
+                        request_class.queue_head_slot,
+                        request_class.queue_tail_slot,
+                    )
+                },
+            ),
         },
     )
 

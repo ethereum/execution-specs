@@ -246,8 +246,9 @@ class DynamicFeeSystemContractRequest(FeeSystemContractRequest):
 
 class FixedFeeSystemContractRequest(FeeSystemContractRequest):
     """
-    A `FeeSystemContractRequest` whose system contract charges a constant
-    `fixed_fee` for every request (EIP-8483).
+    A `FeeSystemContractRequest` whose system contract charges exactly the
+    constant `fixed_fee` for every request and rejects any other value
+    (EIP-8483).
 
     Slot 0 holds only the inhibitor flag and slot 1 is unused, so the system
     call touches only slots 0, 2 and 3 on an empty queue.
