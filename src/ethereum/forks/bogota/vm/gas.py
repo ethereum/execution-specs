@@ -318,6 +318,7 @@ class GasCosts:
     OPCODE_EXP_PER_BYTE: Final[ExecutionGas] = ExecutionGas(Uint(50))
     OPCODE_KECCAK256_BASE: Final[ExecutionGas] = ExecutionGas(Uint(30))
     OPCODE_KECCAK256_PER_WORD: Final[ExecutionGas] = ExecutionGas(Uint(6))
+    OPCODE_KECCAKF1600_BASE: Final[ExecutionGas] = ExecutionGas(Uint(60))
     OPCODE_LOG_BASE: Final[ExecutionGas] = ExecutionGas(Uint(375))
     OPCODE_LOG_DATA_PER_BYTE: Final[ExecutionGas] = ExecutionGas(Uint(8))
     OPCODE_LOG_TOPIC: Final[ExecutionGas] = ExecutionGas(Uint(375))

@@ -69,6 +69,7 @@ class Ops(enum.Enum):
 
     # Keccak Op
     KECCAK = 0x20
+    KECCAKF1600 = 0x21
 
     # Environmental Ops
     ADDRESS = 0x30
@@ -258,6 +259,7 @@ op_implementation: Dict[Ops, Callable] = {
     Ops.SAR: bitwise_instructions.bitwise_sar,
     Ops.CLZ: bitwise_instructions.count_leading_zeros,
     Ops.KECCAK: keccak_instructions.keccak,
+    Ops.KECCAKF1600: keccak_instructions.keccakf1600,
     Ops.SLOAD: storage_instructions.sload,
     Ops.BLOCKHASH: block_instructions.block_hash,
     Ops.COINBASE: block_instructions.coinbase,
