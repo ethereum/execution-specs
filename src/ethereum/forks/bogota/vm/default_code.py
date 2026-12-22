@@ -30,7 +30,12 @@ from ethereum_types.numeric import U256
 
 from ethereum.crypto.hash import Hash32, Hash40, keccak256, shake256
 from ethereum.state import Address
-from ethereum.trace import PrecompileEnd, PrecompileStart, evm_trace
+from ethereum.trace import (
+    PrecompileEnd,
+    PrecompileStart,
+    StorageRead,
+    evm_trace,
+)
 from ethereum.utils.byte import left_pad_zero_bytes, right_pad_zero_bytes
 
 from ..state_tracker import (
@@ -139,7 +144,9 @@ def read_keystore(evm: Evm, slot: Bytes32) -> Bytes32:
 
     evm.accessed_addresses.add(KEYSTORE)
     evm.accessed_storage_keys.add((KEYSTORE, slot))
-    return get_storage(evm.tx_env.state, KEYSTORE, slot).to_be_bytes32()
+    row = get_storage(evm.tx_env.state, KEYSTORE, slot)
+    evm_trace(evm, StorageRead(KEYSTORE, slot))
+    return row.to_be_bytes32()
 
 
 def keystore_verifier(evm: Evm, key: Bytes) -> Optional[Address]:

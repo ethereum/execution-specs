@@ -4,14 +4,22 @@ A witness of the storage slots execution accessed, for checking the BAL.
 The BAL is built from the state tracker's read and write sets, so a slot the
 tracker forgets is missing from those sets too. This tracer observes slots
 from the trace stream instead, recording the slots each `SLOAD` or `SSTORE`
-started on and the slots it finished on. `check_bal_access_witness` in
-`execution_testing.specs.invariants` checks the BAL against both.
+started on and the slots it finished on. A slot that native code reads counts
+as both. `check_bal_access_witness` in `execution_testing.specs.invariants`
+checks the BAL against both.
 """
 
 from dataclasses import dataclass
 from typing import Any, FrozenSet, Optional, Set, Tuple
 
-from ethereum.trace import EvmTracer, OpEnd, OpException, OpStart, TraceEvent
+from ethereum.trace import (
+    EvmTracer,
+    OpEnd,
+    OpException,
+    OpStart,
+    StorageRead,
+    TraceEvent,
+)
 
 SlotAccess = Tuple[int, int]
 """An accessed storage slot as `(account address, slot key)`."""
@@ -28,7 +36,7 @@ class BalWitness:
 
 
 class BalWitnessTracer(EvmTracer):
-    """Collect the storage slots each `SLOAD` and `SSTORE` touches."""
+    """Collect the storage slots that instructions and native code touch."""
 
     def __init__(self) -> None:
         self._started: Set[SlotAccess] = set()
@@ -36,7 +44,7 @@ class BalWitnessTracer(EvmTracer):
         self._pending: Optional[SlotAccess] = None
 
     def __call__(self, evm: Any, event: TraceEvent) -> None:
-        """Record the slot of a storage op when it starts and ends."""
+        """Record the slot of a storage op or of a native read."""
         if isinstance(event, OpStart):
             self._pending = None
             # The slot key is on top of the stack, and `current_target` is
@@ -52,6 +60,13 @@ class BalWitnessTracer(EvmTracer):
             self._pending = None
         elif isinstance(event, OpException):
             self._pending = None
+        elif isinstance(event, StorageRead):
+            slot = (
+                int.from_bytes(event.address, "big"),
+                int.from_bytes(event.key, "big"),
+            )
+            self._started.add(slot)
+            self._ended.add(slot)
 
     def witness(self) -> BalWitness:
         """Return the slots observed so far."""

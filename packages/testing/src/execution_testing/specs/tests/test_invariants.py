@@ -4,11 +4,15 @@ import pickle
 from typing import Any, Callable, Dict, List, Optional
 
 import pytest
+from ethereum.trace import StorageRead
 
-from execution_testing.base_types import Address
+from execution_testing.base_types import Address, Hash
 from execution_testing.client_clis import Result
 from execution_testing.client_clis.cli_types import OpcodeCount
-from execution_testing.evm_tools.t8n.evm_trace.bal_witness import BalWitness
+from execution_testing.evm_tools.t8n.evm_trace.bal_witness import (
+    BalWitness,
+    BalWitnessTracer,
+)
 from execution_testing.forks import Amsterdam, Cancun, Fork, Osaka, Shanghai
 from execution_testing.test_types import (
     Account,
@@ -390,6 +394,29 @@ def test_bal_slots_between_witness_bounds(
     else:
         assert violation is not None
         assert violation.invariant == "bal_access_witness"
+        assert violation.message.partition(" (")[0] == expected
+
+
+@pytest.mark.parametrize(
+    "listed,expected",
+    [
+        pytest.param(bal(storage_reads=[1]), None, id="listed"),
+        pytest.param(bal(), DROPPED, id="dropped"),
+    ],
+)
+def test_bal_lists_a_slot_that_native_code_reads(
+    listed: BlockAccessList, expected: Optional[str]
+) -> None:
+    """The BAL must list a slot that is read without an instruction."""
+    tracer = BalWitnessTracer()
+    tracer(None, StorageRead(ACCOUNT, Hash(1)))
+    violation = violated(
+        lambda: check_bal_access_witness(tracer.witness(), listed)
+    )
+    if expected is None:
+        assert violation is None
+    else:
+        assert violation is not None
         assert violation.message.partition(" (")[0] == expected
 
 
