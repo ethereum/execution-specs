@@ -332,7 +332,7 @@ def test_sets_the_first_delegation(
         "selector_alone",
         "padded_delegate",
         "zero_delegate",
-        "default_account_delegate",
+        "default_account_without_a_key",
     ],
 )
 @pytest.mark.parametrize("sender", ["exists", "does_not_exist"])
@@ -346,9 +346,9 @@ def test_reverts_for_a_malformed_input(
 ) -> None:
     """
     Revert, for the frame's entry cost alone, when the input is not
-    exactly the selector and one 20-byte address other than zero and the
-    default account, before any charge for a sender that does not exist
-    yet.
+    exactly the selector and one 20-byte address other than zero, before
+    any charge for a sender that does not exist yet. Only a move to the
+    default account names a key after the address, and it needs one.
     """
     data = set_delegate(recorder)
     if shape == "one_byte_short":
@@ -364,9 +364,7 @@ def test_reverts_for_a_malformed_input(
         )
     elif shape == "zero_delegate":
         data = set_delegate(Address(0))
-    elif shape == "default_account_delegate":
-        # Only the set-key operation writes a delegation to the default
-        # code, together with a key.
+    elif shape == "default_account_without_a_key":
         data = set_delegate(FrameSpec.DEFAULT_ACCOUNT)
     else:
         raise ValueError(shape)

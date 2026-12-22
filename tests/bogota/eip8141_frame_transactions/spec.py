@@ -106,16 +106,19 @@ class Spec:
     # Default code
     SET_DELEGATE_SELECTOR = b"\x00"
     """The byte leading the data of the set-delegate operation."""
-    SET_KEY_SELECTOR = b"\x01"
-    """The byte leading the data of the set-key operation."""
     VOUCH_SELECTOR = b"\x02"
     """The byte leading the data of the vouch operation."""
     DEFAULT_ACCOUNT = Address(0x8141)
     """The address an account delegates to, to run the default code."""
-    KEY_SLOT = (
-        0x4CF110AF0614B7ABFDF5BFD60516D2AF6541BC1D8BEA938B4179B8D8C495C500
-    )
-    """The first storage slot of a keyed account's key."""
+    KEYSTORE = Address(0x8142)
+    """
+    The contract whose storage holds the keys of accounts. The EIP does not
+    assign its address yet, so this one is a placeholder.
+    """
+    ERC1271_SELECTOR = bytes.fromhex("1626ba7e")
+    """The selector of `isValidSignature`, and its answer if valid."""
+    ERC1271_INVALID = b"\xff" * 4
+    """The answer of `isValidSignature` for a signature that is not valid."""
 
     # FRAMEPARAM selectors
     FRAMEPARAM_RESOLVED_TARGET = 0x00
