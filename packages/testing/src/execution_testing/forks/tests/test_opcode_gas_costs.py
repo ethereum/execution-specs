@@ -130,6 +130,14 @@ from ..helpers import Fork
             ),
             id="framedatacopy_expansion",
         ),
+        # KECCAKF1600 tests
+        pytest.param(
+            Bogota,
+            Op.KECCAKF1600(new_memory_size=224),
+            Bogota.gas_costs().OPCODE_KECCAKF1600_BASE
+            + Bogota.memory_expansion_gas_calculator()(new_bytes=224),
+            id="keccakf1600_expansion",
+        ),
         # CODECOPY tests
         pytest.param(
             Osaka,
