@@ -375,25 +375,22 @@ def test_bal_rejected_registration_verifier_access(
     predeploy = request_class.system_contract_address
     valid_data = request_class.from_index(1).calldata
 
+    value = 0
     if case == "nonzero_value":
         calldata = valid_data
         value = 1
         verifier_bal: BalAccountExpectation | None = None
     elif case == "empty_calldata":
         calldata = b""
-        value = 0
         verifier_bal = None
     elif case == "wrong_size":
         calldata = valid_data[:-1]
-        value = 0
         verifier_bal = None
     elif case == "invalid_proof":
         calldata = valid_data[:-1] + bytes([valid_data[-1] ^ 1])
-        value = 0
         verifier_bal = BalAccountExpectation.empty()
     elif case == "cross_role_proof":
         calldata = cross_role_calldata(request_class, index=1)
-        value = 0
         verifier_bal = BalAccountExpectation.empty()
     else:
         raise ValueError(f"unknown case {case}")

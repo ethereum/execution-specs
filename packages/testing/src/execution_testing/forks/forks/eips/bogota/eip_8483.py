@@ -19,11 +19,11 @@ from pydantic import Field, field_validator, model_validator
 from execution_testing.base_types import (
     Address,
     BLSPublicKey,
+    Bytes,
     CamelModel,
     FixedSizeBytes,
     HexNumber,
 )
-from execution_testing.base_types import Bytes as EtBytes
 
 from ....base_fork import BaseFork, SystemCallPhase
 from ....bytecode import load_contract_bytecode, load_contract_resource
@@ -309,14 +309,10 @@ class ValidatorPQRegistrationRequest(QueuedSystemContractRequest):
         validator and target BLS public keys are distinct and non-zero in
         every storage word.
         """
-        src0 = bytes(EtBytes(f"eip8483-csrc0-{index}".encode()).keccak256())
-        src1 = bytes(EtBytes(f"eip8483-csrc1-{index}".encode()).keccak256())[
-            :16
-        ]
-        tgt0 = bytes(EtBytes(f"eip8483-ctgt0-{index}".encode()).keccak256())
-        tgt1 = bytes(EtBytes(f"eip8483-ctgt1-{index}".encode()).keccak256())[
-            :16
-        ]
+        src0 = bytes(Bytes(f"eip8483-csrc0-{index}".encode()).keccak256())
+        src1 = bytes(Bytes(f"eip8483-csrc1-{index}".encode()).keccak256())[:16]
+        tgt0 = bytes(Bytes(f"eip8483-ctgt0-{index}".encode()).keccak256())
+        tgt1 = bytes(Bytes(f"eip8483-ctgt1-{index}".encode()).keccak256())[:16]
         return cls.consolidation(
             validator_pubkey=src0 + src1,
             target_pubkey=tgt0 + tgt1,

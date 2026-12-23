@@ -17,6 +17,8 @@ from execution_testing import (
     BlockchainTestFiller,
     BuilderPQRegistrationRequest,
     Bytecode,
+    CodeGasMeasure,
+    Conditional,
     EIPChecklist,
     Environment,
     Fork,
@@ -50,6 +52,7 @@ from .helpers import (
     registration_logs,
     relay,
     seeded_records,
+    verifier_calldata,
     with_both_registrations,
     wrong_chain_request,
 )
@@ -448,51 +451,19 @@ def test_wrong_size_rejected(
 
 
 @pytest.mark.parametrize(
-    "unsigned,sweep_threshold,expected_be,expected_le",
+    "unsigned,sweep_threshold",
     [
-        pytest.param(
-            bytes(40),
-            0x0000,
-            b"\x00\x00",
-            b"\x00\x00",
-            id="all_zeros",
-        ),
+        pytest.param(bytes(40), 0x0000, id="all_zeros"),
         pytest.param(
             b"\xff" * 40,
             0xFFFF,
-            b"\xff\xff",
-            b"\xff\xff",
             id="all_ones",
             marks=EIPChecklist.SystemContract.Test.Inputs.MaxValues(),
         ),
-        pytest.param(
-            b"\x80" + bytes(39),
-            0x8000,
-            b"\x80\x00",
-            b"\x00\x80",
-            id="first_bit",
-        ),
-        pytest.param(
-            bytes(39) + b"\x01",
-            0x0001,
-            b"\x00\x01",
-            b"\x01\x00",
-            id="last_bit",
-        ),
-        pytest.param(
-            bytes(range(40)),
-            0x1234,
-            b"\x12\x34",
-            b"\x34\x12",
-            id="asymmetric_sweep",
-        ),
-        pytest.param(
-            bytes(reversed(range(40))),
-            32,
-            b"\x00\x20",
-            b"\x20\x00",
-            id="32_eth_sweep",
-        ),
+        pytest.param(b"\x80" + bytes(39), 0x8000, id="first_bit"),
+        pytest.param(bytes(39) + b"\x01", 0x0001, id="last_bit"),
+        pytest.param(bytes(range(40)), 0x1234, id="asymmetric_sweep"),
+        pytest.param(bytes(reversed(range(40))), 32, id="32_eth_sweep"),
     ],
 )
 def test_unsigned_validator_pq_data(
@@ -500,8 +471,6 @@ def test_unsigned_validator_pq_data(
     pre: Alloc,
     unsigned: bytes,
     sweep_threshold: int,
-    expected_be: bytes,
-    expected_le: bytes,
 ) -> None:
     """
     The proof of possession signs neither `pq_data[40:80]` nor the 2-byte
@@ -520,7 +489,9 @@ def test_unsigned_validator_pq_data(
     sender = pre.fund_eoa()
     record = request.with_source_address(sender)
 
-    # Pin literal big-endian vs little-endian bytes across all four surfaces.
+    # Pin big-endian vs little-endian bytes across all four surfaces.
+    expected_be = sweep_threshold.to_bytes(2, "big")
+    expected_le = sweep_threshold.to_bytes(2, "little")
     assert request.calldata[128:130] == expected_be
     stored = record_storage(record, 0)
     assert stored[request_class.queue_offset] >> 240 == sweep_threshold
@@ -1173,20 +1144,30 @@ def test_non_payable_and_empty_calldata_rejected(
 
 @pytest.mark.pre_alloc_mutable
 @with_both_registrations
+@pytest.mark.parametrize(
+    "slot_value",
+    [
+        pytest.param(1, id="one"),
+        pytest.param(2**255, id="high_bit"),
+        pytest.param(Spec.INHIBITOR ^ (2**255), id="all_but_high_bit"),
+        pytest.param(Spec.INHIBITOR - 1, id="inhibitor_minus_1"),
+    ],
+)
 def test_non_inhibitor_slot_value(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     request_class: PQRequestClass,
+    slot_value: int,
 ) -> None:
     """
-    Only exact `INHIBITOR` (`2**256 - 1`) in slot 0 disables the queue:
-    `INHIBITOR - 1` still accepts zero-value registrations (while rejecting
+    Only exact `INHIBITOR` (`2**256 - 1`) in slot 0 disables the queue: other
+    non-zero values still accept zero-value registrations (while rejecting
     empty calldata), and the end-of-block system call resets slot 0 to zero.
     """
     predeploy = request_class.system_contract_address
     pre.update_account(
         predeploy,
-        storage={request_class.inhibitor_slot: Spec.INHIBITOR - 1},
+        storage={request_class.inhibitor_slot: slot_value},
     )
     request = request_class.from_index(0)
     address, made = deploy_relay(
@@ -1515,6 +1496,108 @@ def test_gas_boundary_consolidation_and_second_leaf(
         post={
             relay_addr: Account(balance=0, storage=storage),
             predeploy: Account(balance=0, storage=expected_storage),
+        },
+    )
+
+
+@with_both_registrations
+@pytest.mark.parametrize("percent", [40, 60, 80, 100])
+def test_verifier_subcall_starved_out_of_gas(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: PQRequestClass,
+    percent: int,
+) -> None:
+    """
+    Run the predeploy's call to `LEANXMSS_VERIFIER` out of gas at several
+    depths: the registration fails and queues nothing, and the same calldata
+    is accepted once it has enough gas.
+    """
+    predeploy = request_class.system_contract_address
+    request = request_class.from_index(1)
+    gas_slot = 0x100
+    storage = Storage()
+    # The first call measures a cold verifier call, the same one that the
+    # predeploy makes. The second gives the whole registration at most that
+    # much gas, so the verifier cannot finish.
+    code = Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE) + Conditional(
+        condition=Op.SLOAD(gas_slot),
+        if_true=Op.SSTORE(
+            storage.store_next(0),
+            Op.CALL(
+                Op.DIV(Op.MUL(Op.SLOAD(gas_slot), percent), 100),
+                predeploy,
+                0,
+                0,
+                Op.CALLDATASIZE,
+                0,
+                0,
+            ),
+        )
+        + Op.SSTORE(storage.store_next(0), Op.RETURNDATASIZE)
+        + Op.SSTORE(gas_slot, 0),
+        if_false=CodeGasMeasure(
+            code=Op.STATICCALL(
+                Op.GAS, Spec.LEANXMSS_VERIFIER, 0, Op.CALLDATASIZE, 0, 0
+            ),
+            extra_stack_items=1,
+            sstore_key=gas_slot,
+        ),
+    )
+    relay_addr = pre.deploy_contract(code, storage=storage.canary())
+    sender = pre.fund_eoa()
+    record = request.with_source_address(sender)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=sender,
+                        to=relay_addr,
+                        data=verifier_calldata(request),
+                    )
+                ],
+            ),
+            Block(
+                txs=[
+                    Transaction(
+                        sender=sender,
+                        to=relay_addr,
+                        data=request.calldata,
+                        expected_receipt=TransactionReceipt(logs=[]),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests()),
+                # The verifier is listed only if the starved call reached it.
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            balance_changes=[],
+                            storage_changes=[],
+                        ),
+                        Spec.LEANXMSS_VERIFIER: BalAccountExpectation.empty(),
+                    }
+                ),
+            ),
+            Block(
+                txs=[
+                    Transaction(
+                        sender=sender,
+                        to=predeploy,
+                        data=request.calldata,
+                        expected_receipt=TransactionReceipt(
+                            logs=registration_logs(predeploy, record)
+                        ),
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests(record)),
+            ),
+        ],
+        post={
+            relay_addr: Account(storage=storage),
+            predeploy: Account(balance=0, storage=record_storage(record, 0)),
         },
     )
 

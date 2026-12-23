@@ -40,15 +40,16 @@ def test_leanxmss_verifier_direct_call(
     """
     Call the pre-allocated standalone leanXMSS verifier directly from a state
     test: valid canonical 2,596-byte calls (for both validator and builder
-    proofs on chain 1 and chain 2) return 32-byte 1; cryptographic failures
-    (mutated signature, little-endian leaf index, swapped P/root public key
-    halves, wrong chain ID, wrong PoP domain, and target digit-sum below or
-    above 160 with a matching Merkle root) return 32-byte 0; any non-canonical
-    ABI framing (unpadded 2,588 B, trailing zero byte 2,597 B, truncated
-    calldata, non-zero ABI padding at both ends of pk/message/sig,
-    non-canonical dynamic offsets or wrong/zero lengths at both ends of each
-    word, wrong selector, or non-zero callvalue) reverts with empty return
-    data.
+    proofs on chain 1 and chain 2, plus a valid proof with a non-zero 8-byte
+    message tail) return 32-byte 1; cryptographic failures (mutated signature,
+    little-endian leaf index, swapped P/root public key halves, wrong chain
+    ID, wrong PoP domain, target digit-sum below or above 160 with a matching
+    Merkle root, and a root comparison bit-0 mismatch with digit-sum 160)
+    return 32-byte 0; any non-canonical ABI framing (unpadded 2,588 B,
+    trailing zero byte 2,597 B, truncated calldata, non-zero ABI padding at
+    both ends of pk/message/sig, non-canonical dynamic offsets or wrong/zero
+    lengths at both ends of each word, wrong selector, or non-zero callvalue)
+    reverts with empty return data.
     """
     val_request = ValidatorPQRegistrationRequest.from_index(1)
     bld_request = BuilderPQRegistrationRequest.from_index(1)
@@ -63,26 +64,30 @@ def test_leanxmss_verifier_direct_call(
     assert len(valid_padded) == 2596
     assert len(valid_builder) == 2596
 
-    sum_vectors = json.loads(
-        (
-            Path(__file__).parent / "leanxmss_verifier_sum_vectors.json"
-        ).read_text()
-    )
-    sum_pk = bytes.fromhex(sum_vectors["pk"].removeprefix("0x"))
-    sum_msg = bytes.fromhex(sum_vectors["message"].removeprefix("0x"))
-    sum_below = encode_verifier_calldata(
-        sum_pk,
-        sum_msg,
-        bytes.fromhex(sum_vectors["sumBelowSignature"].removeprefix("0x")),
-    )
-    sum_above = encode_verifier_calldata(
-        sum_pk,
-        sum_msg,
-        bytes.fromhex(sum_vectors["sumAboveSignature"].removeprefix("0x")),
+    vectors_path = Path(__file__).parent / "leanxmss_verifier_vectors.json"
+    vectors = {
+        name: bytes.fromhex(value.removeprefix("0x"))
+        for name, value in json.loads(vectors_path.read_text()).items()
+        if name != "source"
+    }
+    vec_pk, vec_msg = vectors["pk"], vectors["message"]
+    assert vec_msg[32:] != bytes(8), "vector message must have non-zero tail"
+    valid_nonzero_tail, sum_below, sum_above = (
+        encode_verifier_calldata(vec_pk, vec_msg, vectors[name])
+        for name in (
+            "validSignature",
+            "sumBelowSignature",
+            "sumAboveSignature",
+        )
     )
 
     def flip_byte(data: bytes, offset: int) -> bytes:
         return data[:offset] + bytes([data[offset] ^ 1]) + data[offset + 1 :]
+
+    # Signed for the key whose root has its last bit flipped.
+    root_cmp_bit0 = encode_verifier_calldata(
+        flip_byte(vec_pk, 39), vec_msg, vectors["rootCmpBit0Signature"]
+    )
 
     # Flip the last byte of the 2,264-byte signature (before the 8 zero
     # ABI padding bytes at the end of the 2,596-byte payload).
@@ -145,6 +150,7 @@ def test_leanxmss_verifier_direct_call(
         (valid_builder, 0, 0, 1, 32, 1),
         (valid_val_chain2, 0, 0, 1, 32, 1),
         (valid_bld_chain2, 0, 0, 1, 32, 1),
+        (valid_nonzero_tail, 0, 0, 1, 32, 1),
         (mutated_tail, 0, 0xFF, 1, 32, 0),
         (le_leaf, 0, 0xFF, 1, 32, 0),
         (swapped_pk, 0, 0xFF, 1, 32, 0),
@@ -152,6 +158,7 @@ def test_leanxmss_verifier_direct_call(
         (wrong_domain, 0, 0xFF, 1, 32, 0),
         (sum_below, 0, 0xFF, 1, 32, 0),
         (sum_above, 0, 0xFF, 1, 32, 0),
+        (root_cmp_bit0, 0, 0xFF, 1, 32, 0),
         (unpadded_2588, 0, 0xFF, 0, 0, 0xFF),
         (trailing_2597, 0, 0xFF, 0, 0, 0xFF),
         (truncated_2595, 0, 0xFF, 0, 0, 0xFF),
