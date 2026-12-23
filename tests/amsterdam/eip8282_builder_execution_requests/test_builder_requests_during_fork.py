@@ -5,15 +5,13 @@ Fork-transition tests for
 
 from os.path import realpath
 from pathlib import Path
-from typing import List, Tuple
+from typing import List
 
 import pytest
 from execution_testing import (
     Account,
     Alloc,
     BalAccountExpectation,
-    BalStorageChange,
-    BalStorageSlot,
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
@@ -28,6 +26,7 @@ from execution_testing import (
 )
 from execution_testing.checklists import EIPChecklist
 
+from .helpers import slot_changes
 from .spec import ref_spec_8282
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8282.git_path
@@ -38,17 +37,6 @@ def factory_deployment(factory_json_name: str) -> FactoryDeployment:
     """Load one predeploy's EIP-7997 factory deployment."""
     return FactoryDeployment.model_validate_json(
         (Path(realpath(__file__)).parent / factory_json_name).read_text()
-    )
-
-
-def slot_changes(slot: int, *changes: Tuple[int, int]) -> BalStorageSlot:
-    """Return `(block_access_index, post_value)` changes for one slot."""
-    return BalStorageSlot(
-        slot=slot,
-        slot_changes=[
-            BalStorageChange(block_access_index=index, post_value=value)
-            for index, value in changes
-        ],
     )
 
 
