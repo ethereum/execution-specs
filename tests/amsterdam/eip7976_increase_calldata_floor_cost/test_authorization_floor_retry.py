@@ -48,13 +48,13 @@ pytestmark = pytest.mark.valid_from("EIP7976")
     ],
 )
 @pytest.mark.parametrize(
-    "recipient_code,retry_status",
+    "recipient_code,retry_status,floor_binds",
     [
-        pytest.param(Op.STOP, 1, id="stop"),
-        pytest.param(Op.PUSH0, 0, id="execution_oog"),
+        pytest.param(Op.STOP, 1, False, id="stop"),
+        pytest.param(Op.JUMPDEST, 0, False, id="execution_oog"),
+        pytest.param(Op.STOP, 1, True, id="stop_floor"),
     ],
 )
-@EIPChecklist.GasCostChanges.Test.OutOfGas()
 @EIPChecklist.GasCostChanges.Test.GasUpdatesMeasurement()
 def test_authorization_floor_retry(
     blockchain_test: BlockchainTestFiller,
@@ -65,6 +65,7 @@ def test_authorization_floor_retry(
     exact_suffix: bytes,
     recipient_code: Bytecode,
     retry_status: int,
+    floor_binds: bool,
 ) -> None:
     """
     Retry both authorizations after the second runs out of gas.
@@ -78,6 +79,7 @@ def test_authorization_floor_retry(
     target = pre.deploy_contract(Op.SSTORE(0, Op.ADDRESS) + Op.LOG0(0, 0))
     funded = pre.fund_eoa(amount=1)
     fresh = pre.fund_eoa(amount=0)
+    authorities = (funded, fresh)
     auths = [
         AuthorizationTuple(
             signer=authority,
@@ -85,7 +87,7 @@ def test_authorization_floor_retry(
             nonce=0,
             creates_account=authority == fresh,
         )
-        for authority in (funded, fresh)
+        for authority in authorities
     ]
     if fresh_first:
         auths.reverse()
@@ -115,29 +117,42 @@ def test_authorization_floor_retry(
     )
     prefix = b"\x01" * size
     short, exact = prefix + short_suffix, prefix + exact_suffix
-    assert first_cost <= budget(short) < total_cost
-    # With no gas left for execution, STOP succeeds and PUSH0 fails.
+    # At equality STOP succeeds and JUMPDEST falls one gas short.
     assert budget(exact) == total_cost
-    assert retry_status == int(recipient_code.gas_cost(fork) == 0)
+    assert recipient_code.gas_cost(fork) == (0 if retry_status else 1)
 
-    def transactions(data: bytes, applied: bool) -> list[Transaction]:
-        """Call both authorities after each attempt in a fixed order."""
-        txs = [
-            Transaction(
-                sender=sender,
-                to=to,
-                data=data,
-                authorization_list=auths,
-                access_list=access_list,
-                gas_limit=floor(data),
-                expected_receipt=TransactionReceipt(
-                    status=retry_status if applied else 0,
-                    gas_used=floor(data),
-                    logs=[],
-                ),
-            )
-        ]
-        for authority in (funded, fresh):
+    retry_data = exact
+    extra_gas = 0
+    if floor_binds:
+        # Zero another byte to lower the standard cost at the same floor.
+        # Give both attempts one gas above it. Only the failure burns it.
+        retry_data = b"\x00" + exact[1:]
+        assert floor(retry_data) == floor(exact)
+        assert budget(retry_data) > total_cost
+        extra_gas = 1
+    assert first_cost <= budget(short) + extra_gas < total_cost
+
+    def authorization_tx(data: bytes, *, applied: bool) -> Transaction:
+        """Use the same signed authorizations for both attempts."""
+        gas_limit = floor(data) + extra_gas
+        return Transaction(
+            sender=sender,
+            to=to,
+            data=data,
+            authorization_list=auths,
+            access_list=access_list,
+            gas_limit=gas_limit,
+            expected_receipt=TransactionReceipt(
+                status=retry_status if applied else 0,
+                gas_used=floor(data) if applied else gas_limit,
+                logs=[],
+            ),
+        )
+
+    def probes(*, applied: bool) -> list[Transaction]:
+        """Call both authorities in a fixed order to check delegation."""
+        txs = []
+        for authority in authorities:
             log = TransactionLog(address=authority, topics=[], data=b"")
             txs.append(
                 Transaction(
@@ -151,8 +166,9 @@ def test_authorization_floor_retry(
         return txs
 
     empty = BalAccountExpectation.empty()
+    # Only the failed attempt may contribute authority reads to this BAL.
     failed = Block(
-        txs=transactions(short, applied=False),
+        txs=[authorization_tx(short, applied=False)],
         expected_post_state={
             sender: Account(nonce=1),
             funded: Account(nonce=0, balance=1, code=b"", storage={}),
@@ -167,10 +183,12 @@ def test_authorization_floor_retry(
             }
         ),
     )
+    before_retry = probes(applied=False)
+    retry_index = len(before_retry) + 1
     code = Spec7702.delegation_designation(target)
     changes = {to: empty, target: empty}
     post = {sender: Account(nonce=2), target: Account(storage={})}
-    for index, authority in enumerate((funded, fresh), start=2):
+    for index, authority in enumerate(authorities, start=retry_index + 1):
         post[authority] = Account(
             nonce=1,
             code=code,
@@ -178,8 +196,12 @@ def test_authorization_floor_retry(
             storage={0: authority},
         )
         changes[authority] = BalAccountExpectation(
-            nonce_changes=[BalNonceChange(block_access_index=1, post_nonce=1)],
-            code_changes=[BalCodeChange(block_access_index=1, new_code=code)],
+            nonce_changes=[
+                BalNonceChange(block_access_index=retry_index, post_nonce=1)
+            ],
+            code_changes=[
+                BalCodeChange(block_access_index=retry_index, new_code=code)
+            ],
             storage_changes=[
                 BalStorageSlot(
                     slot=0,
@@ -193,7 +215,11 @@ def test_authorization_floor_retry(
             ],
         )
     retry = Block(
-        txs=transactions(exact, applied=True),
+        txs=[
+            *before_retry,
+            authorization_tx(retry_data, applied=True),
+            *probes(applied=True),
+        ],
         expected_block_access_list=BlockAccessListExpectation(
             account_expectations=changes
         ),
