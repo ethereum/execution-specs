@@ -4,8 +4,8 @@
 
 Bogota pre-allocates the runtime bytecode of the two EIP-8483 registration
 predeploys and the standalone leanXMSS verifier they call via `STATICCALL`.
-All three come from `ethereum/sys-asm#64` (`ff99c158`), with the verifier
-vendored verbatim from `ethereum/lean-xmss` `main` at `3b90ffe0`, matching
+All three come from `ethereum/sys-asm#64` (`a20561b0`), with the verifier
+vendored verbatim from `ethereum/lean-xmss` `v0.2` (`85ea0cc2`), matching
 `ethereum/EIPs#12998` (`abd19634`, `hegota-devnet-2`). Once those PRs merge,
 re-pin the commits below, `ref_spec_8483` in
 `tests/bogota/eip8483_pq_material_registration/spec.py`, and
@@ -89,8 +89,8 @@ validator proofs (`validatorProofs`) and five valid builder proofs
 `0xffffffff`, `0x6ae60bcd`, and `0x9b226a10`, generated with distinct seeds per
 role so no leanXMSS key reuses a leaf across domains.
 
-Each entry is generated deterministically from `ethereum/lean-xmss` at
-`3b90ffe0` using `evm/xmss.py`:
+Each entry is generated deterministically from `ethereum/lean-xmss` `v0.2`
+(`85ea0cc2`) using `evm/xmss.py`:
 
 - `seed = keccak256(f"eip8483-chain1-{role}-seed-{i}")`
 - `bls_pubkey = keccak256(f"eip8483-chain1-{role}-bls0-{i}") || keccak256(f"eip8483-chain1-{role}-bls1-{i}")[:16]`

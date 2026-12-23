@@ -116,7 +116,7 @@ def test_leanxmss_verifier_direct_call(
     wrong_chain = verifier_calldata(val_request, chain_id=31337)
     wrong_domain = verifier_calldata(val_request, domain=BUILDER_POP_DOMAIN)
 
-    # Strict 2,596-byte canonical ABI revert cases (lean-xmss@3b90ffe):
+    # Strict 2,596-byte canonical ABI revert cases (lean-xmss@v0.2):
     # unpadded 2,588 B, trailing byte 2,597 B, one-byte-short 2,595 B,
     # truncated 2,587 B, non-zero ABI padding in pk/message/sig, non-canonical
     # dynamic offsets for all three arguments, wrong or zero argument lengths,
