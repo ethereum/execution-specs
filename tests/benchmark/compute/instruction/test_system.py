@@ -437,36 +437,14 @@ def test_nested_creates(
         )
 
 
-@pytest.mark.repricing(max_code_size_ratio=0)
+@pytest.mark.repricing
 @pytest.mark.parametrize(
-    "opcode",
+    "opcode, max_initcode",
     [
-        Op.CREATE,
-        Op.CREATE2,
-    ],
-)
-@pytest.mark.parametrize(
-    "max_code_size_ratio, non_zero_data, value",
-    [
-        # To avoid a blowup of combinations, the value dimension is only
-        # explored for the non-zero data case, so isn't affected by code size
-        # influence.
-        pytest.param(0, False, 0, id="0 bytes without value"),
-        pytest.param(0, False, 1, id="0 bytes with value"),
-        pytest.param(
-            0.25, True, 0, id="0.25x max code size with non-zero data"
-        ),
-        pytest.param(0.25, False, 0, id="0.25x max code size with zero data"),
-        pytest.param(
-            0.50, True, 0, id="0.50x max code size with non-zero data"
-        ),
-        pytest.param(0.50, False, 0, id="0.50x max code size with zero data"),
-        pytest.param(
-            0.75, True, 0, id="0.75x max code size with non-zero data"
-        ),
-        pytest.param(0.75, False, 0, id="0.75x max code size with zero data"),
-        pytest.param(1.00, True, 0, id="max code size with non-zero data"),
-        pytest.param(1.00, False, 0, id="max code size with zero data"),
+        pytest.param(Op.CREATE, False, id="CREATE"),
+        pytest.param(Op.CREATE2, False, id="CREATE2"),
+        # CREATE with max-size initcode is in test_jumpdest_analysis.
+        pytest.param(Op.CREATE2, True, id="CREATE2 max initcode"),
     ],
 )
 def test_create(
@@ -474,94 +452,54 @@ def test_create(
     pre: Alloc,
     fork: Fork,
     opcode: Op,
-    max_code_size_ratio: float,
-    non_zero_data: bool,
-    value: int,
+    max_initcode: bool,
     gas_benchmark_value: int,
 ) -> None:
-    """Benchmark CREATE and CREATE2 instructions."""
-    max_code_size = fork.max_code_size()
+    """
+    Benchmark CREATE and CREATE2 with value and without deployed code.
 
-    code_size = int(max_code_size * max_code_size_ratio)
-
-    copy = (
-        Op.CODECOPY(
-            dest_offset=0,
-            offset=0,
-            size=code_size,
-            # gas accounting
-            data_size=code_size,
-            new_memory_size=code_size,
-        )
-        if non_zero_data
-        else Bytecode()
-    )
-
-    initcode_body = copy + Op.RETURN(
-        0,
-        code_size,
-        # gas accounting
-        code_deposit_size=code_size,
-        new_memory_size=0 if non_zero_data else code_size,
-    )
-
-    initcode = initcode_body
-
-    if non_zero_data:  # Pad to code_size so CODECOPY has code_size bytes.
-        initcode += bytes(
-            [i % 256 for i in range(code_size - len(initcode_body))]
-        )
-
-    initcode_template_contract = pre.deploy_contract(code=initcode)
+    The created addresses are funded in advance, so that the state gas of
+    new accounts does not limit the number of creations.
+    """
+    initcode_size = fork.max_initcode_size() if max_initcode else 32
 
     # CALLDATA[0:32] = start index
     # CALLDATA[32:64] = end index
     setup = (
-        Op.EXTCODECOPY(
-            address=initcode_template_contract,
-            dest_offset=0,
-            offset=0,
-            size=len(initcode),
-            # gas accounting
-            data_size=len(initcode),
-            new_memory_size=len(initcode),
-        )
+        Op.MSTORE(initcode_size - 32, 0, new_memory_size=initcode_size)
         + Op.ADD(1, Op.CALLDATALOAD(32))  # [end+1 = limit]
         + Op.CALLDATALOAD(0)  # [start = index, limit]
     )
 
-    # CREATE2 takes the loop index (stack top) as its salt;
     salt_kwarg: dict[str, Any] = {}
     if opcode == Op.CREATE2:
-        salt_kwarg = {"salt": Op.DUP1}
+        salt_kwarg = {"salt": 0}
 
-    create_op = opcode(
-        value=value,
-        offset=0,
-        size=len(initcode),
-        init_code_size=len(initcode),
-        **salt_kwarg,
-    )
-
-    loop = While(
-        body=Op.POP(create_op),  # [index, limit]
-        condition=Op.PUSH1(1)  # [1, index, limit]
-        + Op.ADD  # [index+1, limit]
-        + Op.DUP1  # [index+1, index+1, limit]
-        + Op.DUP3  # [limit, index+1, index+1, limit]
-        + Op.GT,  # [limit > index+1, index+1, limit]
+    # The initcode is zeros (STOP), with the loop index in the last word to
+    # make each one different.
+    create = Op.MSTORE(initcode_size - 32, Op.DUP1) + Op.POP(
+        opcode(
+            value=1,
+            offset=0,
+            size=initcode_size,
+            **salt_kwarg,
+            # gas accounting
+            init_code_size=initcode_size,
+            account_new=False,
+        )
     )
 
     code = IteratingBytecode(
         setup=setup,
-        iterating=loop,
-        iterating_subcall=initcode_body,
+        iterating=While(
+            body=create,  # [index, limit]
+            condition=Op.PUSH1(1)  # [1, index, limit]
+            + Op.ADD  # [index+1, limit]
+            + Op.DUP1  # [index+1, index+1, limit]
+            + Op.DUP3  # [limit, index+1, index+1, limit]
+            + Op.GT,  # [limit > index+1, index+1, limit]
+        ),
         cleanup=Op.STOP,
-    )
-
-    contract_address = pre.deploy_contract(
-        code=code,
-        balance=10**9 if value > 0 else 0,
     )
 
     def calldata(iteration_count: int, start_iteration: int) -> bytes:
@@ -576,40 +514,148 @@ def test_create(
         )
     )
 
-    if num_contracts == 0:
-        pytest.skip(
-            "Benchmark gas value cannot cover a single contract creation."
+    contract_address = pre.deploy_contract(code=code, balance=num_contracts)
+
+    post = {}
+    for i in range(num_contracts):
+        created = compute_create_address(
+            address=contract_address,
+            nonce=1 + i,
+            salt=0,
+            initcode=i.to_bytes(initcode_size, "big"),
+            opcode=opcode,
         )
+        pre.fund_address(created, 1)
+        post[created] = Account(nonce=1, balance=2)
 
     with TestPhaseManager.execution():
-        sender = pre.fund_eoa()
-        exec_txs = list(
+        txs = list(
             code.transactions_by_gas_limit(
                 fork=fork,
                 gas_limit=gas_benchmark_value,
-                sender=sender,
+                sender=pre.fund_eoa(),
                 to=contract_address,
                 calldata=calldata,
             )
         )
-        total_gas_cost = sum(tx.gas_cost for tx in exec_txs)
-
-    post = {
-        compute_create_address(
-            address=contract_address,
-            nonce=1 + i,
-            salt=i,
-            initcode=initcode,
-            opcode=opcode,
-        ): Account(nonce=1)
-        for i in range(num_contracts)
-    }
 
     benchmark_test(
         post=post,
         target_opcode=opcode,
-        blocks=[Block(txs=exec_txs)],
-        expected_benchmark_gas_used=total_gas_cost,
+        blocks=[Block(txs=txs)],
+        expected_benchmark_gas_used=sum(tx.gas_cost for tx in txs),
+    )
+
+
+@pytest.mark.repricing
+def test_create_code_deposit(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    tx_gas_limit: int,
+) -> None:
+    """
+    Benchmark the code deposit of CREATE in a frame that reverts.
+
+    The revert returns the state gas, so that it does not limit the number of
+    deposits.
+    """
+    # The state gas of a max-size deposit alone is above 100M.
+    code_size = fork.max_code_size() // 2
+
+    # Deploy zeros with the remaining gas in the first word, to make every
+    # code in a transaction different.
+    initcode = Op.MSTORE(0, Op.GAS, new_memory_size=32) + Op.RETURN(
+        0,
+        code_size,
+        # gas accounting
+        code_deposit_size=code_size,
+        old_memory_size=32,
+        new_memory_size=code_size,
+    )
+    create = (
+        Op.MSTORE(
+            0,
+            Op.PUSH32[bytes(initcode).ljust(32, b"\0")],
+            new_memory_size=32,
+        )
+        + Op.CREATE(
+            value=0,
+            offset=0,
+            size=len(initcode),
+            # gas accounting
+            init_code_size=len(initcode),
+        )
+        + Op.REVERT(0, 0)
+    )
+    creator_address = pre.deploy_contract(code=create)
+
+    def loop(*, address_warm: bool) -> Bytecode:
+        return While(
+            body=Op.POP(
+                Op.CALL(
+                    address=creator_address,
+                    # gas accounting
+                    address_warm=address_warm,
+                )
+            ),  # [remaining]
+            condition=Op.PUSH1(1)  # [1, remaining]
+            + Op.SWAP1  # [remaining, 1]
+            + Op.SUB  # [remaining-1]
+            + Op.DUP1,  # [remaining-1, remaining-1]
+        )
+
+    # CALLDATA[0:32] = number of calls
+    code = IteratingBytecode(
+        setup=Op.CALLDATALOAD(0),
+        iterating=loop(address_warm=False),
+        warm_iterating=loop(address_warm=True),
+        iterating_subcall=(create + initcode).execution_cost(fork),
+        cleanup=Op.STOP,
+    )
+    contract_address = pre.deploy_contract(code=code)
+
+    def calldata(iteration_count: int, start_iteration: int) -> bytes:
+        del start_iteration
+        return Hash(iteration_count)
+
+    # Only the gas limit above the execution gas cap pays for the state gas.
+    gas_limit = tx_gas_limit + (create + initcode).state_cost(fork)
+
+    # The CALL and the CREATE inside it each keep back 1/64 of the gas.
+    reserve = 2 * code.iterating_subcall_reserve(fork=fork)
+    iteration_counts = list(
+        code.tx_iterations_by_gas_limit(
+            fork=fork,
+            gas_limit=gas_benchmark_value - reserve,
+            calldata=calldata,
+        )
+    )
+    if not iteration_counts:
+        pytest.skip("Benchmark gas value cannot cover a single code deposit.")
+
+    with TestPhaseManager.execution():
+        sender = pre.fund_eoa()
+        txs = [
+            Transaction(
+                to=contract_address,
+                gas_limit=gas_limit,
+                data=Hash(count),
+                sender=sender,
+            )
+            for count in iteration_counts
+        ]
+
+    benchmark_test(
+        target_opcode=Op.CREATE,
+        blocks=[Block(txs=txs)],
+        expected_benchmark_gas_used=sum(
+            code.tx_execution_gas_cost_by_iteration_count(
+                fork=fork, iteration_count=count, calldata=calldata
+            )
+            for count in iteration_counts
+        ),
     )
 
 
