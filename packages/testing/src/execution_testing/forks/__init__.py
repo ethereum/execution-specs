@@ -6,7 +6,7 @@ from .forks.eips.amsterdam.eip_8282 import (
     BuilderDepositRequest,
     BuilderExitRequest,
 )
-from .forks.eips.bogota.eip_8483 import (
+from .forks.eips.heze.eip_8483 import (
     LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS,
     BuilderPQRegistrationRequest,
     ValidatorPQRegistrationRequest,

@@ -1418,12 +1418,12 @@ def test_min_gas_for_call_forward(fork: Type[BaseFork], gas: int) -> None:
 
 def test_block_access_list_item_limit() -> None:
     """
-    Test that Bogota allows a fixed number of items on top of those the gas
+    Test that Heze allows a fixed number of items on top of those the gas
     limit pays for, so an empty block no longer sets the minimum gas limit.
     """
     assert Amsterdam.block_access_list_item_limit(60_000) == 30
-    assert Bogota.block_access_list_item_limit(60_000) == 12_030
+    assert Heze.block_access_list_item_limit(60_000) == 12_030
     assert Amsterdam.minimum_block_gas_limit() == (
         Amsterdam.empty_block_bal_item_count() * 2000
     )
-    assert Bogota.minimum_block_gas_limit() == Osaka.minimum_block_gas_limit()
+    assert Heze.minimum_block_gas_limit() == Osaka.minimum_block_gas_limit()

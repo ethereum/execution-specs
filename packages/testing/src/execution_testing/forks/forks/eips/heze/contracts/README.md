@@ -2,13 +2,13 @@
 
 ## Bytecode
 
-Bogota pre-allocates the runtime bytecode of the two EIP-8483 registration
+Heze pre-allocates the runtime bytecode of the two EIP-8483 registration
 predeploys and the standalone leanXMSS verifier they call via `STATICCALL`.
 All three come from `ethereum/sys-asm#64` (`a20561b0`), with the verifier
 vendored verbatim from `ethereum/lean-xmss` `v0.2` (`85ea0cc2`), matching
 `ethereum/EIPs#12998` (`abd19634`, `hegota-devnet-2`). Once those PRs merge,
 re-pin the commits below, `ref_spec_8483` in
-`tests/bogota/eip8483_pq_material_registration/spec.py`, and
+`tests/heze/eip8483_pq_material_registration/spec.py`, and
 `ethpandaops/ethereum-genesis-generator`:
 
 | File | Contract | Source |
@@ -56,7 +56,7 @@ no zero-prefix restriction, and no `sweep_threshold`.
 
 The init code of each contract at the same commits (`ctor.hex` for the two
 queues, `leanxmss_initcode.hex` for the verifier) lives in
-`*_factory_deploy.json` under `tests/bogota/eip8483_pq_material_registration/`,
+`*_factory_deploy.json` under `tests/heze/eip8483_pq_material_registration/`,
 deployed through the EIP-7997 factory
 `0x4e59b44847b379578588920cA78FbF26c0B4956C`:
 

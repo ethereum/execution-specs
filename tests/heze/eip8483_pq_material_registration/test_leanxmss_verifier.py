@@ -30,7 +30,7 @@ from .spec import Spec, ref_spec_8483
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
 
-pytestmark = pytest.mark.valid_from("Bogota")
+pytestmark = pytest.mark.valid_from("Heze")
 
 
 def test_leanxmss_verifier_direct_call(

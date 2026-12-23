@@ -9,7 +9,7 @@ from ..forks.eips.amsterdam.eip_8282 import (
     BuilderDepositRequest,
     BuilderExitRequest,
 )
-from ..forks.eips.bogota.eip_8483 import (
+from ..forks.eips.heze.eip_8483 import (
     CONSOLIDATION_PREFIX,
     LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS,
     LEANXMSS_VERIFIER_PREDEPLOY_BYTECODE,
@@ -18,7 +18,7 @@ from ..forks.eips.bogota.eip_8483 import (
 )
 from ..forks.eips.prague.eip_7002 import WithdrawalRequest
 from ..forks.eips.prague.eip_7251 import ConsolidationRequest
-from ..forks.forks import Bogota
+from ..forks.forks import Heze
 from ..helpers import ALL_FORKS, get_forks
 from ..requests import (
     FeeSystemContractRequest,
@@ -141,12 +141,12 @@ def test_feeless_queued_header_and_value(
 
 def test_eip8483_leanxmss_verifier_pre_allocation() -> None:
     """
-    Bogota pre-allocates the standalone leanXMSS verifier in both state and
+    Heze pre-allocates the standalone leanXMSS verifier in both state and
     blockchain genesis maps, keeps the two queues blockchain-only, and does
     not register the verifier as a system-call contract.
     """
-    state_alloc = Bogota.pre_allocation()
-    blockchain_alloc = Bogota.pre_allocation_blockchain()
+    state_alloc = Heze.pre_allocation()
+    blockchain_alloc = Heze.pre_allocation_blockchain()
     verifier_account = {
         "nonce": 1,
         "code": LEANXMSS_VERIFIER_PREDEPLOY_BYTECODE,
@@ -157,8 +157,8 @@ def test_eip8483_leanxmss_verifier_pre_allocation() -> None:
         == verifier_account
     )
     verifier = Address(LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS)
-    assert verifier not in Bogota.system_contracts()
-    assert verifier not in Bogota.system_contract_call_phases()
+    assert verifier not in Heze.system_contracts()
+    assert verifier not in Heze.system_contract_call_phases()
     for request_class in (
         ValidatorPQRegistrationRequest,
         BuilderPQRegistrationRequest,

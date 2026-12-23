@@ -43,7 +43,7 @@ REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
 
 pytestmark = [
-    pytest.mark.valid_from("Bogota"),
+    pytest.mark.valid_from("Heze"),
     pytest.mark.execute(
         pytest.mark.skip(reason="Assumes the predeploys' genesis state")
     ),

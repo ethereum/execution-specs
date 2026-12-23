@@ -55,7 +55,7 @@ REQUEST_CLASSES: list[PQRequestClass] = [
 ]
 
 
-@pytest.mark.valid_at_transition_to("Bogota")
+@pytest.mark.valid_at_transition_to("Heze")
 @pytest.mark.pre_alloc_mutable
 @EIPChecklist.SystemContract.Test.ForkTransition.CallBeforeFork()
 @EIPChecklist.SystemContract.Test.ValueTransfer.NoFee()
@@ -281,7 +281,7 @@ def test_registrations_during_fork(
     blockchain_test(pre=pre, blocks=blocks, post=post)
 
 
-@pytest.mark.valid_at_transition_to("Bogota")
+@pytest.mark.valid_at_transition_to("Heze")
 @pytest.mark.pre_alloc_mutable
 @pytest.mark.parametrize(
     "request_class",
@@ -458,7 +458,7 @@ def test_pre_fork_value_guard_and_inhibitor_short_circuit(
     )
 
 
-@pytest.mark.valid_at_transition_to("Bogota")
+@pytest.mark.valid_at_transition_to("Heze")
 @pytest.mark.exception_test
 @EIPChecklist.BlockLevelConstraint.Test.ForkTransition.AcceptedAfterFork()
 @EIPChecklist.BlockLevelConstraint.Test.ForkTransition.RejectedAfterFork()
