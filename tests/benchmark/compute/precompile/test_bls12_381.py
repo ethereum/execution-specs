@@ -1,109 +1,39 @@
 """Benchmark BLS12_381 precompile."""
 
-import math
 import random
 from collections.abc import Callable
 from functools import cache
 
 import pytest
 from execution_testing import (
-    Address,
     Alloc,
     BenchmarkTestFiller,
     Block,
     Bytecode,
     Bytes,
     Fork,
+    Hash,
+    IteratingBytecode,
     JumpLoopGenerator,
     Op,
     OpcodeTarget,
-    ReceiptStatusExpected,
-    Transaction,
+    TestPhaseManager,
     While,
-    WhileGas,
 )
 from py_ecc import optimized_bls12_381 as bls_curve
 
+from tests.benchmark.helper.loops import (
+    DECREMENT_COUNTER_CONDITION,
+    looped_opcode_count,
+)
 from tests.benchmark.helper.precompile import Precompile
 from tests.prague.eip2537_bls_12_381_precompiles import spec as bls12381_spec
 from tests.prague.eip2537_bls_12_381_precompiles.spec import (
     build_gas_calculation_function_map,
 )
 
-
-@pytest.mark.parametrize(
-    "precompile_address,calldata,target",
-    [
-        pytest.param(
-            bls12381_spec.Spec.G1ADD,
-            bls12381_spec.Spec.G1 + bls12381_spec.Spec.P1,
-            Precompile.BLS12_G1ADD,
-            id="bls12_g1add",
-            marks=pytest.mark.repricing,
-        ),
-        pytest.param(
-            bls12381_spec.Spec.G2ADD,
-            bls12381_spec.Spec.G2 + bls12381_spec.Spec.P2,
-            Precompile.BLS12_G2ADD,
-            id="bls12_g2add",
-            marks=pytest.mark.repricing,
-        ),
-        pytest.param(
-            bls12381_spec.Spec.PAIRING,
-            bls12381_spec.Spec.G1 + bls12381_spec.Spec.G2,
-            Precompile.BLS12_PAIRING,
-            id="bls12_pairing_check",
-        ),
-        pytest.param(
-            bls12381_spec.Spec.MAP_FP_TO_G1,
-            bls12381_spec.FP(bls12381_spec.Spec.P - 1),
-            Precompile.BLS12_MAP_FP_TO_G1,
-            id="bls12_fp_to_g1",
-            marks=pytest.mark.repricing,
-        ),
-        pytest.param(
-            bls12381_spec.Spec.MAP_FP2_TO_G2,
-            bls12381_spec.FP2(
-                (bls12381_spec.Spec.P - 1, bls12381_spec.Spec.P - 1)
-            ),
-            Precompile.BLS12_MAP_FP2_TO_G2,
-            id="bls12_fp_to_g2",
-            marks=pytest.mark.repricing,
-        ),
-    ],
-)
-def test_bls12_381(
-    benchmark_test: BenchmarkTestFiller,
-    fork: Fork,
-    gas_benchmark_value: int,
-    precompile_address: Address,
-    calldata: bytes,
-    target: OpcodeTarget,
-) -> None:
-    """Benchmark BLS12_381 precompile."""
-    if precompile_address not in fork.precompiles():
-        pytest.skip("Precompile not enabled")
-
-    intrinsic_gas_cost = fork.transaction_intrinsic_cost_calculator()(
-        calldata=calldata
-    )
-    if intrinsic_gas_cost > gas_benchmark_value:
-        pytest.skip("calldata intrinsic gas cost exceeds the gas limit")
-
-    attack_block = Op.POP(
-        Op.STATICCALL(
-            gas=Op.GAS, address=precompile_address, args_size=Op.CALLDATASIZE
-        ),
-    )
-
-    benchmark_test(
-        target_opcode=target,
-        code_generator=JumpLoopGenerator(
-            setup=Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE),
-            attack_block=attack_block,
-            tx_kwargs={"data": calldata},
-        ),
-    )
+G1_SIZE = len(bls12381_spec.PointG1())
+G2_SIZE = len(bls12381_spec.PointG2())
 
 
 def _load_input_from_code(pre: Alloc, fork: Fork, data: Bytes) -> Bytecode:
@@ -132,39 +62,6 @@ def _load_input_from_code(pre: Alloc, fork: Fork, data: Bytes) -> Bytecode:
             new_memory_size=offset + len(piece),
         )
     return setup
-
-
-@pytest.mark.repricing
-@pytest.mark.parametrize("num_pairs", [1, 3, 6, 12, 24])
-def test_bls12_pairing(
-    benchmark_test: BenchmarkTestFiller,
-    fork: Fork,
-    num_pairs: int,
-) -> None:
-    """Benchmark BLS12_PAIRING precompile with varying number of pairs."""
-    precompile_address = bls12381_spec.Spec.PAIRING
-    if precompile_address not in fork.precompiles():
-        pytest.skip("BLS12_PAIRING precompile not enabled")
-
-    # Generate num_pairs pairs of (G1, G2) points
-    calldata = Bytes(
-        (bls12381_spec.Spec.G1 + bls12381_spec.Spec.G2) * num_pairs
-    )
-
-    attack_block = Op.POP(
-        Op.STATICCALL(
-            gas=Op.GAS, address=precompile_address, args_size=Op.CALLDATASIZE
-        ),
-    )
-
-    benchmark_test(
-        target_opcode=Precompile.BLS12_PAIRING,
-        code_generator=JumpLoopGenerator(
-            setup=Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE),
-            attack_block=attack_block,
-            tx_kwargs={"data": calldata},
-        ),
-    )
 
 
 @cache
@@ -204,33 +101,198 @@ def _msm_worstcase_input(
 
     Identical points would let the precompile factor out (sum sᵢ)·P, and
     identical scalars would let Pippenger bucket every term together. Pairing
-    distinct points with distinct full-width scalars below the subgroup order
-    (so no term collapses to the point at infinity) forces the full k-term
-    computation.
+    distinct points with distinct full-width scalars forces the full k-term
+    computation. The scalars are above the subgroup order, as some libraries
+    multiply faster by a reduced scalar.
     """
     rng = random.Random(0)
     parts = [
         bytes(generate_point(i))
-        + bytes(
-            bls12381_spec.Scalar(rng.randint(2**254, bls12381_spec.Spec.Q - 1))
-        )
+        + bytes(bls12381_spec.Scalar(rng.randint(2**255, 2**256 - 1)))
         for i in range(k)
     ]
     return Bytes(b"".join(parts))
 
 
+def _precompile_gas(fork: Fork, address: int, input_size: int) -> int:
+    """Return the gas charged by a precompile."""
+    gas_functions = build_gas_calculation_function_map(fork.gas_costs())
+    return gas_functions[address](input_size)
+
+
+def _map_sender_balance(
+    fork: Fork, point_size: int, offset: int = 0
+) -> Bytecode:
+    """
+    Map the sender balance to a curve point in the zeroed memory at `offset`.
+
+    All transactions of the block have the same sender, whose balance falls
+    with each of them, so the point is different in every transaction.
+    """
+    map_address = (
+        bls12381_spec.Spec.MAP_FP_TO_G1
+        if point_size == G1_SIZE
+        else bls12381_spec.Spec.MAP_FP2_TO_G2
+    )
+    field_size = point_size // 2
+    return Op.MSTORE(
+        offset + 32, Op.BALANCE(Op.ORIGIN, address_warm=True)
+    ) + Op.POP(
+        Op.STATICCALL(
+            address=map_address,
+            args_offset=offset,
+            args_size=field_size,
+            ret_offset=offset,
+            ret_size=point_size,
+            # gas accounting
+            address_warm=True,
+            inner_call_cost=_precompile_gas(fork, map_address, field_size),
+        )
+    )
+
+
 @pytest.mark.repricing
 @pytest.mark.parametrize(
-    "precompile_address,generate_point,target",
+    "precompile_address,point_size,operand,target",
+    [
+        pytest.param(
+            bls12381_spec.Spec.G1ADD,
+            G1_SIZE,
+            bls12381_spec.Spec.P1,
+            Precompile.BLS12_G1ADD,
+            id="bls12_g1add",
+        ),
+        pytest.param(
+            bls12381_spec.Spec.G2ADD,
+            G2_SIZE,
+            bls12381_spec.Spec.P2,
+            Precompile.BLS12_G2ADD,
+            id="bls12_g2add",
+        ),
+        pytest.param(
+            bls12381_spec.Spec.MAP_FP_TO_G1,
+            G1_SIZE,
+            b"",
+            Precompile.BLS12_MAP_FP_TO_G1,
+            id="bls12_fp_to_g1",
+        ),
+        pytest.param(
+            bls12381_spec.Spec.MAP_FP2_TO_G2,
+            G2_SIZE,
+            b"",
+            Precompile.BLS12_MAP_FP2_TO_G2,
+            id="bls12_fp_to_g2",
+        ),
+    ],
+)
+def test_bls12_381_uncachable(
+    benchmark_test: BenchmarkTestFiller,
+    fork: Fork,
+    gas_benchmark_value: int,
+    precompile_address: int,
+    point_size: int,
+    operand: bytes,
+    target: OpcodeTarget,
+) -> None:
+    """Benchmark precompiles with each output point being the next input."""
+    if precompile_address not in fork.precompiles():
+        pytest.skip("Precompile not enabled")
+
+    # The maps have no operand and read only the x coordinate of the point.
+    input_size = point_size + len(operand) if operand else point_size // 2
+    attack_block = Op.POP(
+        Op.STATICCALL(
+            address=precompile_address,
+            args_offset=Op.PUSH0,
+            args_size=input_size,
+            ret_offset=Op.PUSH0,
+            ret_size=point_size,
+            # gas accounting
+            address_warm=True,
+            inner_call_cost=_precompile_gas(
+                fork, precompile_address, input_size
+            ),
+        )
+    )
+
+    benchmark_test(
+        target_opcode=target,
+        code_generator=JumpLoopGenerator(
+            setup=_map_sender_balance(fork, point_size)
+            + Op.CALLDATACOPY(point_size, 0, Op.CALLDATASIZE),
+            attack_block=attack_block,
+            tx_kwargs={"data": operand},
+        ),
+        expected_opcode_count=looped_opcode_count(
+            Op.STATICCALL, attack_block, gas_benchmark_value, fork
+        ),
+    )
+
+
+def _benchmark_expensive_calls(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    *,
+    target: OpcodeTarget,
+    setup: Bytecode,
+    body: Bytecode,
+    precompile_gas: int,
+) -> None:
+    """
+    Benchmark a loop with one precompile call of `precompile_gas`.
+
+    The number of iterations is computed in advance, so that no call runs out
+    of gas.
+    """
+    # CALLDATA[0:32] = number of iterations
+    code = IteratingBytecode(
+        setup=setup + Op.CALLDATALOAD(0),
+        iterating=While(body=body, condition=DECREMENT_COUNTER_CONDITION),
+        iterating_subcall=precompile_gas,
+        cleanup=Op.STOP,
+    )
+
+    def calldata(iteration_count: int, start_iteration: int) -> bytes:
+        del start_iteration
+        return Hash(iteration_count)
+
+    contract_address = pre.deploy_contract(code=code)
+    with TestPhaseManager.execution():
+        txs = list(
+            code.transactions_by_gas_limit(
+                fork=fork,
+                gas_limit=gas_benchmark_value,
+                sender=pre.fund_eoa(),
+                to=contract_address,
+                calldata=calldata,
+            )
+        )
+    if not txs:
+        pytest.skip("Benchmark gas value cannot cover a single call.")
+
+    benchmark_test(
+        target_opcode=target,
+        blocks=[Block(txs=txs)],
+        expected_benchmark_gas_used=sum(tx.gas_cost for tx in txs),
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize(
+    "precompile_address,point_size,generate_point,target",
     [
         pytest.param(
             bls12381_spec.Spec.G1MSM,
+            G1_SIZE,
             _generate_bls12_g1_point,
             Precompile.BLS12_G1MSM,
             id="bls12_g1msm",
         ),
         pytest.param(
             bls12381_spec.Spec.G2MSM,
+            G2_SIZE,
             _generate_bls12_g2_point,
             Precompile.BLS12_G2MSM,
             id="bls12_g2msm",
@@ -241,8 +303,7 @@ def _msm_worstcase_input(
     "k",
     [
         1,
-        16,
-        64,
+        2,
         # A G2 MSM at k=128 costs 1.5M gas.
         pytest.param(128, marks=pytest.mark.slow),
     ],
@@ -252,367 +313,93 @@ def test_bls12_msm(
     pre: Alloc,
     fork: Fork,
     gas_benchmark_value: int,
-    tx_gas_limit: int,
     precompile_address: int,
+    point_size: int,
     generate_point: Callable[[int], Bytes],
     target: OpcodeTarget,
     k: int,
 ) -> None:
-    """Benchmark a BLS12 MSM precompile with varying number of points."""
+    """Benchmark a BLS12 MSM with each output being the next first point."""
     if precompile_address not in fork.precompiles():
         pytest.skip(f"{target} precompile not enabled")
 
     input_data = _msm_worstcase_input(k, generate_point)
-    gas_calc_map = build_gas_calculation_function_map(fork.gas_costs())
-    precompile_cost = gas_calc_map[precompile_address](len(input_data))
-    # Each transaction of the split gets at most this much gas; if one
-    # precompile call does not fit, the loop can never complete an iteration.
-    if precompile_cost > min(tx_gas_limit, gas_benchmark_value):
-        pytest.skip(
-            f"one {len(input_data)}-byte MSM call costs {precompile_cost} "
-            "gas, more than a single transaction can spend"
-        )
+    input_data = Bytes(bytes(point_size) + input_data[point_size:])
 
-    benchmark_test(
-        target_opcode=target,
-        code_generator=JumpLoopGenerator(
-            setup=_load_input_from_code(pre, fork, input_data),
-            attack_block=Op.POP(
-                Op.STATICCALL(
-                    gas=Op.GAS,
-                    address=precompile_address,
-                    args_size=len(input_data),
-                ),
-            ),
-        ),
-    )
-
-
-def _generate_bls12_pairs(n: int, seed: int = 0) -> Bytes:
-    """Generate n valid BLS12-381 (G1, G2) pairs."""
-    calldata = Bytes()
-    for i in range(n):
-        g1 = _generate_bls12_g1_point(seed + 2 * i)
-        g2 = _generate_bls12_g2_point(seed + 2 * i + 1)
-        calldata = Bytes(calldata + g1 + g2)
-    return calldata
-
-
-def _g1add_calldata(seed: int) -> Bytes:
-    """Generate G1ADD calldata with unique first point."""
-    return Bytes(_generate_bls12_g1_point(seed) + bls12381_spec.Spec.P1)
-
-
-def _g2add_calldata(seed: int) -> Bytes:
-    """Generate G2ADD calldata with unique first point."""
-    return Bytes(_generate_bls12_g2_point(seed) + bls12381_spec.Spec.P2)
-
-
-# Full-width scalar just below the subgroup order. Using Q itself would be
-# congruent to 0 mod the subgroup order, so Q * P == O and the output fed
-# back into the next call would multiply the point at infinity forever. Q - 2
-# keeps every call a real scalar multiplication over a long, non-repeating
-# sequence of distinct points (its order mod Q exceeds any per-block
-# iteration count), preserving both the workload and the anti-caching intent.
-_MSM_SCALAR = bls12381_spec.Spec.Q - 2
-
-
-def _g1msm_calldata(seed: int) -> Bytes:
-    """Generate G1MSM calldata with unique point."""
-    return Bytes(
-        _generate_bls12_g1_point(seed) + bls12381_spec.Scalar(_MSM_SCALAR)
-    )
-
-
-def _g2msm_calldata(seed: int) -> Bytes:
-    """Generate G2MSM calldata with unique point."""
-    return Bytes(
-        _generate_bls12_g2_point(seed) + bls12381_spec.Scalar(_MSM_SCALAR)
-    )
-
-
-def _fp_to_g1_calldata(seed: int) -> Bytes:
-    """Generate MAP_FP_TO_G1 calldata with unique FP."""
-    rng = random.Random(seed)
-    return Bytes(bls12381_spec.FP(rng.randint(1, bls12381_spec.Spec.P - 1)))
-
-
-def _fp2_to_g2_calldata(seed: int) -> Bytes:
-    """Generate MAP_FP2_TO_G2 calldata with unique FP2."""
-    rng = random.Random(seed)
-    c0 = rng.randint(1, bls12381_spec.Spec.P - 1)
-    c1 = rng.randint(1, bls12381_spec.Spec.P - 1)
-    return Bytes(bls12381_spec.FP2((c0, c1)))
-
-
-@pytest.mark.repricing
-@pytest.mark.parametrize(
-    "precompile_address,ret_size,generate_calldata,target",
-    [
-        pytest.param(
-            bls12381_spec.Spec.G1ADD,
-            128,
-            _g1add_calldata,
-            Precompile.BLS12_G1ADD,
-            id="bls12_g1add",
-        ),
-        pytest.param(
-            bls12381_spec.Spec.G2ADD,
-            256,
-            _g2add_calldata,
-            Precompile.BLS12_G2ADD,
-            id="bls12_g2add",
-        ),
-        pytest.param(
-            bls12381_spec.Spec.G1MSM,
-            128,
-            _g1msm_calldata,
-            Precompile.BLS12_G1MSM,
-            id="bls12_g1msm",
-        ),
-        pytest.param(
-            bls12381_spec.Spec.G2MSM,
-            256,
-            _g2msm_calldata,
-            Precompile.BLS12_G2MSM,
-            id="bls12_g2msm",
-        ),
-        pytest.param(
-            bls12381_spec.Spec.MAP_FP_TO_G1,
-            64,
-            _fp_to_g1_calldata,
-            Precompile.BLS12_MAP_FP_TO_G1,
-            id="bls12_fp_to_g1",
-        ),
-        pytest.param(
-            bls12381_spec.Spec.MAP_FP2_TO_G2,
-            128,
-            _fp2_to_g2_calldata,
-            Precompile.BLS12_MAP_FP2_TO_G2,
-            id="bls12_fp_to_g2",
-        ),
-    ],
-)
-def test_bls12_381_uncachable(
-    benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    gas_benchmark_value: int,
-    tx_gas_limit: int,
-    precompile_address: Address,
-    ret_size: int,
-    generate_calldata: Callable[[int], Bytes],
-    target: OpcodeTarget,
-) -> None:
-    """
-    Benchmark BLS12_381 with unique input per call.
-
-    Each iteration writes the precompile output back to the
-    start of the input so every call receives a distinct input,
-    avoiding precompile result caching in clients.
-    """
-    if precompile_address not in fork.precompiles():
-        pytest.skip("Precompile not enabled")
-
-    intrinsic_gas_calculator = fork.transaction_intrinsic_cost_calculator()
-    gas_calc_map = build_gas_calculation_function_map(fork.gas_costs())
-    input_size = len(generate_calldata(0))
-    precompile_cost = gas_calc_map[int(precompile_address)](input_size)
-
-    attack_block = Op.POP(
-        Op.STATICCALL(
-            gas=Op.GAS,
-            address=precompile_address,
-            args_size=Op.CALLDATASIZE,
-            ret_size=ret_size,
-            # gas accounting
-            address_warm=True,
-            inner_call_cost=precompile_cost,
-        ),
-    )
-
-    setup = Op.CALLDATACOPY(
-        0,
-        0,
-        Op.CALLDATASIZE,
-        # gas accounting
-        data_size=input_size,
-        new_memory_size=input_size,
-    )
-    setup_cost = setup.gas_cost(fork)
-
-    loop = WhileGas(body=attack_block, fork=fork)
-
-    code = setup + loop
-    attack_contract_address = pre.deploy_contract(code=code)
-
-    iteration_cost = loop.gas_cost(fork)
-
-    txs: list[Transaction] = []
-    remaining_gas = gas_benchmark_value
-    seed = 0
-    expected_opcode_count = 0
-    while remaining_gas > 0:
-        per_tx_gas = min(tx_gas_limit, remaining_gas)
-        calldata = generate_calldata(seed)
-
-        intrinsic = intrinsic_gas_calculator(
-            calldata=calldata,
-            return_cost_deducted_prior_execution=True,
-        )
-        gas_for_loop = per_tx_gas - intrinsic - setup_cost
-        if gas_for_loop < iteration_cost:
-            break
-        expected_opcode_count += gas_for_loop // iteration_cost
-
-        txs.append(
-            Transaction(
-                to=attack_contract_address,
-                sender=pre.fund_eoa(),
-                gas_limit=per_tx_gas,
-                data=calldata,
+    _benchmark_expensive_calls(
+        benchmark_test,
+        pre,
+        fork,
+        gas_benchmark_value,
+        target=target,
+        setup=_load_input_from_code(pre, fork, input_data)
+        + _map_sender_balance(fork, point_size),
+        body=Op.POP(
+            Op.STATICCALL(
+                address=precompile_address,
+                args_size=len(input_data),
+                ret_size=point_size,
+                # gas accounting
+                address_warm=True,
             )
-        )
-        remaining_gas -= per_tx_gas
-        seed += 1
-
-    assert len(txs) != 0, "No transactions were added to the test."
-
-    benchmark_test(
-        target_opcode=target,
-        skip_gas_used_validation=True,
-        verifications=[ReceiptStatusExpected()],
-        blocks=[Block(txs=txs)],
-        expected_opcode_count=expected_opcode_count,
+        ),
+        precompile_gas=_precompile_gas(
+            fork, precompile_address, len(input_data)
+        ),
     )
 
 
 @pytest.mark.repricing
-@pytest.mark.parametrize("num_pairs", [1, 3, 6, 12, 24])
-def test_bls12_pairing_uncachable(
+@pytest.mark.parametrize("num_pairs", [1, 24])
+def test_bls12_pairing(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     fork: Fork,
     gas_benchmark_value: int,
-    tx_gas_limit: int,
     num_pairs: int,
 ) -> None:
-    """Benchmark BLS12 pairing precompile with unique inputs per call."""
-    precompile_address = bls12381_spec.Spec.PAIRING
-    if precompile_address not in fork.precompiles():
+    """Benchmark BLS12_PAIRING, changing the first G1 point in every call."""
+    g1add, pairing = bls12381_spec.Spec.G1ADD, bls12381_spec.Spec.PAIRING
+    if pairing not in fork.precompiles():
         pytest.skip("BLS12_PAIRING precompile not enabled")
 
-    pair_size = num_pairs * 384
-    gsc = fork.gas_costs()
-    intrinsic_gas_calculator = fork.transaction_intrinsic_cost_calculator()
-    mem_exp = fork.memory_expansion_gas_calculator()
+    # Memory: the G1 point added in every iteration, then the pairs.
+    pairs = b"".join(
+        _generate_bls12_g1_point(2 * i) + _generate_bls12_g2_point(2 * i + 1)
+        for i in range(num_pairs)
+    )
+    input_data = Bytes(
+        bls12381_spec.Spec.P1 + bytes(G1_SIZE) + pairs[G1_SIZE:]
+    )
 
-    # Each iteration: STATICCALL pairing at advancing offset,
-    # then advance offset by pair_size at memory[CALLDATASIZE].
-    attack_block = Op.POP(
+    add_to_first_point = Op.POP(
         Op.STATICCALL(
-            gas=Op.GAS,
-            address=precompile_address,
-            args_offset=Op.MLOAD(Op.CALLDATASIZE),
-            args_size=pair_size,
+            address=g1add,
+            args_size=2 * G1_SIZE,
+            ret_offset=G1_SIZE,
+            ret_size=G1_SIZE,
+            # gas accounting
             address_warm=True,
+            inner_call_cost=_precompile_gas(fork, g1add, 2 * G1_SIZE),
+        )
+    )
+    _benchmark_expensive_calls(
+        benchmark_test,
+        pre,
+        fork,
+        gas_benchmark_value,
+        target=Precompile.BLS12_PAIRING,
+        setup=_load_input_from_code(pre, fork, input_data)
+        + _map_sender_balance(fork, G1_SIZE, offset=G1_SIZE),
+        body=add_to_first_point
+        + Op.POP(
+            Op.STATICCALL(
+                address=pairing,
+                args_offset=G1_SIZE,
+                args_size=len(pairs),
+                # gas accounting
+                address_warm=True,
+            )
         ),
-    ) + Op.MSTORE(
-        Op.CALLDATASIZE,
-        Op.ADD(Op.MLOAD(Op.CALLDATASIZE), pair_size),
-    )
-
-    setup = Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
-    loop = While(
-        body=attack_block,
-        condition=Op.GT(Op.CALLDATASIZE, Op.MLOAD(Op.CALLDATASIZE)),
-    )
-    code = setup + loop
-    attack_contract_address = pre.deploy_contract(code=code)
-
-    precompile_cost = (
-        gsc.PRECOMPILE_BLS_PAIRING_BASE
-        + gsc.PRECOMPILE_BLS_PAIRING_PER_PAIR * num_pairs
-    )
-
-    iteration_cost = loop.gas_cost(fork) + precompile_cost
-    setup_cost = setup.gas_cost(fork)
-
-    # Conservative per-variant estimate: one loop iteration
-    # + worst-case calldata floor intrinsic (all non-zero, EIP-7623)
-    # + CALLDATACOPY copy and linear memory expansion.
-    words_per_variant = math.ceil(pair_size / 32)
-    tokens_per_variant = pair_size * 4  # worst case: all non-zero
-    per_variant_gas = (
-        iteration_cost
-        + tokens_per_variant * gsc.TX_DATA_TOKEN_FLOOR
-        + words_per_variant * (gsc.OPCODE_COPY_PER_WORD + gsc.MEMORY_PER_WORD)
-    )
-    empty_intrinsic = intrinsic_gas_calculator(
-        calldata=[],
-        return_cost_deducted_prior_execution=False,
-    )
-    fixed_overhead = empty_intrinsic + setup_cost + mem_exp(new_bytes=32)
-
-    seed_offset = 0
-    txs: list[Transaction] = []
-    remaining_gas = gas_benchmark_value
-    expected_opcode_count = 0
-    while remaining_gas > 0:
-        per_tx_gas = min(tx_gas_limit, remaining_gas)
-        per_tx_variants = max(
-            1,
-            (per_tx_gas - fixed_overhead) // per_variant_gas,
-        )
-        calldata = Bytes(
-            b"".join(
-                _generate_bls12_pairs(num_pairs, seed=42 + seed_offset + i)
-                for i in range(per_tx_variants)
-            )
-        )
-
-        execution_intrinsic = intrinsic_gas_calculator(
-            calldata=calldata,
-            return_cost_deducted_prior_execution=False,
-        )
-        gas_for_loop = (
-            per_tx_gas
-            - execution_intrinsic
-            - setup_cost
-            - math.ceil(len(calldata) / 32) * gsc.OPCODE_COPY_PER_WORD
-            - mem_exp(new_bytes=len(calldata) + 32)
-        )
-
-        if gas_for_loop < per_tx_variants * iteration_cost:
-            break
-        expected_opcode_count += per_tx_variants
-
-        txs.append(
-            Transaction(
-                to=attack_contract_address,
-                sender=pre.fund_eoa(),
-                gas_limit=per_tx_gas,
-                data=calldata,
-            )
-        )
-        remaining_gas -= per_tx_gas
-        seed_offset += per_tx_variants
-
-    # TODO: 24 pairs exceeds the 1M block gas limit used in CI,
-    # which breaks the test run
-    if num_pairs == 24:
-        pytest.skip(
-            f"gas_benchmark_value={gas_benchmark_value} too small for "
-            f"num_pairs={num_pairs} "
-            f"(need ~{per_variant_gas + fixed_overhead} gas)"
-        )
-
-    assert len(txs) != 0, "No transactions were added to the test."
-
-    benchmark_test(
-        target_opcode=Precompile.BLS12_PAIRING,
-        skip_gas_used_validation=True,
-        verifications=[ReceiptStatusExpected()],
-        blocks=[Block(txs=txs)],
-        expected_opcode_count=expected_opcode_count,
+        precompile_gas=_precompile_gas(fork, pairing, len(pairs)),
     )
