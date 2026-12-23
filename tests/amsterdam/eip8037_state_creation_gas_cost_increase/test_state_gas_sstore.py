@@ -1123,6 +1123,81 @@ def test_sstore_restoration_reservoir_replenished_inline(
     )
 
 
+@pytest.mark.parametrize(
+    "gas_shortfall",
+    [
+        pytest.param(0, id="exact_gas"),
+        pytest.param(1, id="one_gas_short"),
+    ],
+)
+@pytest.mark.valid_from("EIP8037")
+def test_sstore_restoration_refill_funds_same_basic_block(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_shortfall: int,
+) -> None:
+    """
+    Verify a 0 to x to 0 refill funds the rest of its basic block.
+    """
+    set_and_clear = Op.SSTORE(0, 1) + Op.SSTORE(
+        0,
+        0,
+        key_warm=True,
+        original_value=0,
+        current_value=1,
+        new_value=0,
+    )
+    refill = set_and_clear.state_refund(fork)
+    assert refill == set_and_clear.state_cost(fork), (
+        "the clear must refund the set's whole state gas"
+    )
+
+    # Fixed-cost opcodes without a JUMPDEST keep the code in one basic
+    # block. A client that charges the block upfront must still count
+    # the refill credited inside it.
+    step = Op.POP(Op.BALANCE(Op.ADDRESS, address_warm=True))
+    spend_refill = step * (refill // step.execution_cost(fork) + 1)
+
+    mark_completed = Op.SSTORE(
+        1, 2, original_value=1, current_value=1, new_value=2
+    )
+
+    # SSTORE(0, 1)           | spill state gas from `gas_left`
+    # SSTORE(0, 0)           | refill `gas_left`
+    # POP(BALANCE(ADDRESS))  | spend the refill
+    # ...                    |
+    # POP(BALANCE(ADDRESS))  |
+    # SSTORE(1, 2)           | mark completion
+    code = set_and_clear + spend_refill + mark_completed
+    contract = pre.deploy_contract(code=code, storage={1: 1})
+
+    exact_gas = (
+        fork.transaction_intrinsic_cost_calculator()()
+        + code.execution_cost(fork)
+    )
+    gas_limit = exact_gas - gas_shortfall
+
+    if gas_shortfall:
+        gas_used, final_value = gas_limit, 1
+    else:
+        gas_used, final_value = sender_gas_used(fork, exact_gas, code), 2
+
+    tx = Transaction(
+        to=contract,
+        gas_limit=gas_limit,
+        sender=pre.fund_eoa(),
+        expected_receipt=TransactionReceipt(cumulative_gas_used=gas_used),
+    )
+
+    state_test(
+        pre=pre,
+        post={contract: Account(storage={1: final_value})},
+        tx=tx,
+        blockchain_test_header_verify=Header(gas_used=gas_limit),
+    )
+
+
 @pytest.mark.with_all_call_opcodes(
     selector=lambda call_opcode: call_opcode != Op.STATICCALL
 )
