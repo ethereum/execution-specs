@@ -66,7 +66,7 @@ FRAME_GAS = 400_000
 
 
 def contract_claim(
-    verifier: Address | None,
+    verifier: Address,
     key: Hash = KEY,
     msg: Hash | None = DIGEST,
     proof: bytes = b"",
@@ -1179,44 +1179,3 @@ def test_hasclaim_after_reverted_execution(
         tx=tx,
         post={recorder: Account(storage={0: 1})},
     )
-
-
-def test_hasclaim_verifier_of_null_target_proof(
-    state_test: StateTestFiller,
-    pre: Alloc,
-) -> None:
-    """
-    Test for the claim of a proof frame with an empty target: its
-    verifier is the frame's resolved target, the sender, and not the
-    zero word of the empty target.
-    """
-    # With calldata, as the proof frame calls it, the sender accepts the
-    # claim; without, as its `VERIFY` frame calls it, it approves.
-    sender = pre.deploy_contract(
-        code=Conditional(
-            condition=Op.CALLDATASIZE, if_true=Op.STOP, if_false=APPROVE_ALL
-        ),
-        balance=FUNDS,
-    )
-    storage = Storage()
-    code = (
-        Op.SSTORE(
-            storage.store_next(1, "resolved_target"), explicit_claim(sender)
-        )
-        + Op.SSTORE(
-            storage.store_next(0, "empty_target"),
-            has_claim(0, KEY, DIGEST),
-        )
-        + Op.STOP
-    )
-    recorder = pre.deploy_contract(code=code, storage=storage.canary())
-    tx = Transaction(
-        sender=sender,
-        nonce=1,
-        frames=[
-            contract_claim(None),
-            Frame.verify(),
-            Frame.sender(target=recorder),
-        ],
-    )
-    state_test(pre=pre, tx=tx, post={recorder: Account(storage=storage)})

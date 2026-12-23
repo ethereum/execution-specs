@@ -133,9 +133,9 @@ def loop_frame_gas(
             sweep(
                 Op.FRAMEPARAM,
                 READABLE_FRAMES,
-                Spec.FRAMEPARAM_RESOLVED_TARGET,
+                Spec.FRAMEPARAM_TARGET,
             ),
-            id="frameparam_resolved_target",
+            id="frameparam_target",
         ),
         pytest.param(
             Op.FRAMEPARAM,

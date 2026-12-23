@@ -24,7 +24,6 @@ from ...transactions.frame_transaction import (
     FrameFlag,
     FrameMode,
     proves_claim,
-    resolve_frame_target,
 )
 from ...vm.memory import buffer_read, memory_read_bytes, memory_write
 from .. import Evm, FrameContext, attempt_approval
@@ -56,7 +55,7 @@ class FrameParameter(UintEnum):
     Values of the `FRAMEPARAM` parameter operand.
     """
 
-    RESOLVED_TARGET = Uint(0x00)
+    TARGET = Uint(0x00)
     EXECUTION_GAS_LIMIT = Uint(0x01)
     MODE = Uint(0x02)
     FLAGS = Uint(0x03)
@@ -89,7 +88,7 @@ def approve(evm: Evm) -> None:
     The memory region designated by the offset and length operands
     becomes the call frame's return data, following `RETURN`
     semantics — only the memory expansion is charged. A refused
-    approval — an `ADDRESS` other than the frame's resolved target, a
+    approval — an `ADDRESS` other than the frame's target, a
     scope outside the frame's allowed flags, or a failed precondition
     — reverts the current call frame, not the whole frame: a caller
     that handles the revert carries on. The approval's writes
@@ -111,7 +110,6 @@ def approve(evm: Evm) -> None:
     frame_context = frame_transaction_context(evm)
     tx = frame_context.tx
     frame = tx.frames[int(frame_context.current_frame_index)]
-    resolved_target = resolve_frame_target(tx, frame)
 
     evm.memory += b"\x00" * extend_memory.expand_by
 
@@ -119,8 +117,8 @@ def approve(evm: Evm) -> None:
     if evm.is_static and frame.mode != FrameMode.VERIFY:
         raise WriteInStaticContext
 
-    # Only the frame's resolved target may approve.
-    if evm.current_target != resolved_target:
+    # Only the frame's target may approve.
+    if evm.current_target != frame.target:
         raise Revert
     # A scope with bits beyond the approval mask is never allowed.
     if scope & ~U256(APPROVE_SCOPE_MASK) != U256(0):
@@ -290,8 +288,8 @@ def frameparam(evm: Evm) -> None:
         raise InvalidParameter("frame index out of bounds")
     frame = tx.frames[int(frame_index)]
 
-    if param == FrameParameter.RESOLVED_TARGET:
-        value = U256.from_be_bytes(resolve_frame_target(tx, frame))
+    if param == FrameParameter.TARGET:
+        value = U256.from_be_bytes(frame.target)
     elif param == FrameParameter.EXECUTION_GAS_LIMIT:
         value = U256(frame.gas_limits.execution)
     elif param == FrameParameter.MODE:

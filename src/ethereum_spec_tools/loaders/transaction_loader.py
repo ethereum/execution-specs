@@ -44,7 +44,14 @@ class TransactionLoad:
 
     def json_to_chain_id(self) -> U64:
         """Get chain ID for the transaction."""
-        return hex_to_u64(self.raw.get("chainId", "0x01"))
+        try:
+            return hex_to_u64(self.raw.get("chainId", "0x01"))
+        except OverflowError as e:
+            if "frames" not in self.raw:
+                raise
+            raise UnsupportedTxError(
+                None, "frame field too wide: chain id"
+            ) from e
 
     def json_to_nonce_keys(self) -> Tuple[U256, ...]:
         """Get the reserved nonce keys of a frame transaction."""
@@ -162,9 +169,9 @@ class TransactionLoad:
         for frame_data in self.raw.get("frames", []):
             target_raw = frame_data.get("target")
             if target_raw is None or target_raw in ("", "0x"):
-                to: Any = Bytes0(b"")
-            else:
-                to = self.fork.hex_to_address(target_raw)
+                # A target is always twenty bytes long, so a frame
+                # without one never decodes.
+                raise UnsupportedTxError(None, "invalid frame field: target")
             try:
                 frame = self.fork.Frame(
                     mode=self.fork.FrameMode(
@@ -173,7 +180,7 @@ class TransactionLoad:
                     flags=self.fork.FrameFlag(
                         parse_hex_or_int(frame_data.get("flags", 0), Uint)
                     ),
-                    to=to,
+                    target=self.fork.hex_to_address(target_raw),
                     gas_limits=self.fork.GasLimits(
                         execution=parse_hex_or_int(
                             frame_data.get("gasLimit", 0), U64

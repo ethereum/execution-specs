@@ -41,7 +41,10 @@ from execution_testing import (
     TransactionException,
     TransactionTestFiller,
 )
-from execution_testing.test_types import TransactionDefaults
+from execution_testing.test_types import (
+    ChainConfigDefaults,
+    TransactionDefaults,
+)
 
 from .helpers import fee_budget, floor_binding_padding
 from .spec import Spec, ref_spec_8141
@@ -58,6 +61,24 @@ def blob_hash(version: int, index: int = 0) -> Hash:
 
 
 TX_FIELD_CASES = [
+    pytest.param(
+        dict(chain_id=ChainConfigDefaults.chain_id + 1),
+        TransactionException.INVALID_CHAINID,
+        id="chain_id_mismatch",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        # Another chain's id, which matches this chain's in its low 64
+        # bits. A client that reads the field as 64 bits wide cannot
+        # decode it.
+        dict(chain_id=ChainConfigDefaults.chain_id + 2**64),
+        [
+            TransactionException.INVALID_CHAINID,
+            TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED,
+        ],
+        id="chain_id_above_64_bits",
+        marks=pytest.mark.exception_test,
+    ),
     pytest.param(
         # The nonce must leave room for the post-execution
         # increment, so 2**64 - 1 is already invalid. The state test
@@ -312,8 +333,8 @@ FRAME_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # An empty target resolves to the sender, so the value is
-        # transferred to itself.
+        # A frame targets the sender unless the test names another target,
+        # so the value is transferred to itself.
         [Frame.verify(), Frame.sender(value=1)],
         None,
         id="sender_frame_with_value",
@@ -327,11 +348,29 @@ FRAME_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
-        # Only targeting the sender explicitly differs from the
-        # minimal transaction's empty target.
-        lambda _pre, sender: [Frame.verify(target=sender)],
+        # An empty target does not stand for the sender.
+        [Frame.verify(target=None)],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="verify_frame_with_empty_target",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        [Frame.verify(), Frame.sender(target=None)],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="sender_frame_with_empty_target",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        [Frame.verify(), Frame.default(target=None)],
+        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+        id="default_frame_with_empty_target",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
+        # The zero address is a target like any other.
+        [Frame.verify(), Frame.default(target=Address(0))],
         None,
-        id="approve_execution_frame_with_explicit_sender_target",
+        id="default_frame_with_zero_address_target",
     ),
     pytest.param(
         [
@@ -568,29 +607,6 @@ FRAME_CASES = [
         ],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
         id="reserved_frame_flag_bit_3_on_atomic_batch_frame",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        # The elided flag, which only a signature hash preimage carries.
-        [Frame.verify(), Frame.default(flags=Spec.ELIDED_FLAG)],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="elided_flag_on_default_frame",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        [Frame.verify(), Frame.sender(flags=Spec.ELIDED_FLAG)],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="elided_flag_on_sender_frame",
-        marks=pytest.mark.exception_test,
-    ),
-    pytest.param(
-        [
-            Frame.verify(
-                flags=Spec.APPROVE_EXECUTION_AND_PAYMENT | Spec.ELIDED_FLAG
-            )
-        ],
-        TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
-        id="elided_flag_on_verify_frame",
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
@@ -1305,6 +1321,17 @@ def rlp_encode(item: Any) -> bytes:
 
 FRAME_ENCODING_CASES = [
     pytest.param(None, None, id="reencoded"),
+    *(
+        pytest.param(
+            lambda frame, length=length: (
+                frame[:2] + [bytes(length)] + frame[3:]
+            ),
+            TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
+            id=f"target_{length}_bytes",
+            marks=pytest.mark.exception_test,
+        )
+        for length in (0, 19, 21, 32)
+    ),
     pytest.param(
         lambda frame: frame[:5] + [[frame[5]]],
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT,
@@ -1344,8 +1371,8 @@ FRAME_ENCODING_CASES = [
 ]
 """
 Changes to the encoding of a frame, each against the frame's six items
-with `limits` a two-item list and `data` a byte string, and the valid
-transaction re-encoded unchanged.
+with a 20-byte `target`, `limits` a two-item list and `data` a byte
+string, and the valid transaction re-encoded unchanged.
 """
 
 
@@ -1359,7 +1386,8 @@ def test_frame_encoding(
 ) -> None:
     """
     Reject a transaction holding a frame encoded other than as its six
-    items, with `limits` a two-item list and `data` a byte string.
+    items, with a 20-byte `target`, `limits` a two-item list and `data` a
+    byte string.
     """
     tx = Transaction(
         sender=pre.fund_eoa(),

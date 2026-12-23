@@ -1052,12 +1052,6 @@ def process_transaction(
         index + Uint(1)
     )
 
-    trie_set(
-        block_output.transactions_trie,
-        rlp.encode(index),
-        encode_transaction(tx),
-    )
-
     tx_chain_id = chain_id(tx)
     if tx_chain_id is not None and tx_chain_id != block_env.chain_id:
         raise WrongChainIdError(
@@ -1067,6 +1061,12 @@ def process_transaction(
 
     if isinstance(tx, FrameTransaction):
         return process_frame_transaction(block_env, block_output, tx, index)
+
+    trie_set(
+        block_output.transactions_trie,
+        rlp.encode(index),
+        encode_transaction(tx),
+    )
 
     tx_env = check_transaction(block_env, block_output, tx, index)
 

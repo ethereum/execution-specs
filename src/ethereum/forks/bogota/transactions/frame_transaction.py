@@ -16,15 +16,15 @@ from dataclasses import dataclass
 from enum import STRICT
 from typing import TYPE_CHECKING, Final, Tuple, final
 
-from ethereum_rlp import rlp
-from ethereum_types.bytes import Bytes, Bytes0, Bytes32
+from ethereum_types.bytes import Bytes, Bytes4, Bytes32
 from ethereum_types.enum import UintEnum, UintFlag
 from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U32, U64, U256, Uint, ulen
 
-from ethereum.crypto.hash import Hash32, Hash40, shake256
+from ethereum.crypto.hash import Hash32, Hash40
 from ethereum.exceptions import NonceOverflowError
 from ethereum.state import Address
+from ethereum.utils import ssz
 from ethereum.utils.byte import left_pad_zero_bytes
 
 from ..exceptions import (
@@ -92,6 +92,18 @@ Maximum length, in bytes, of the `key` and of the `msg` of a claim (see
 [`claim_length`][cl]).
 
 [cl]: ref:ethereum.forks.bogota.transactions.frame_transaction.claim_length
+"""  # noqa: E501
+
+FRAME_FIXED_LENGTH: Final[Uint] = Uint(1 + 1 + 20 + 8 + 8 + 32)
+"""
+Number of bytes the calldata floor counts for the fields of a [`Frame`]
+other than its data: the widths of its mode, flags, target, execution and
+state gas budgets, and value.
+
+A width is the most a field can hold, so the count does not depend on how a
+transaction is encoded.
+
+[`Frame`]: ref:ethereum.forks.bogota.transactions.frame_transaction.Frame
 """  # noqa: E501
 
 CLAIM_LENGTHS_SIZE: Final[int] = 2
@@ -208,18 +220,12 @@ APPROVE_SCOPE_MASK: Final[FrameFlag] = (
 The flag bits holding a frame's allowed approval scope.
 """
 
-ELIDED_FLAG: Final[Uint] = Uint(0x40)
+DOMAIN_FRAME_TX: Final[Bytes4] = Bytes4(bytes.fromhex("06000008"))
 """
-The flag bit marking a [`PROOF`][p] frame whose proof is elided, in the
-preimage of the [signature hash][sh].
+Domain type of the [signature hash][sh], which keeps a signature over a
+frame transaction apart from one over any other SSZ object.
 
-No mode admits it, so it is not a [`FrameFlag`][ff] and a transaction
-whose frame sets it does not decode. A preimage that elides a proof is
-therefore never the encoding of a valid transaction.
-
-[p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
 [sh]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_signature_hash_40
-[ff]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameFlag
 """  # noqa: E501
 
 
@@ -302,9 +308,9 @@ class Frame:
     Enable optional frame or mode features.
     """
 
-    to: Bytes0 | Address
+    target: Address
     """
-    Destination or target account for the frame.
+    The account the frame executes at.
     """
 
     gas_limits: GasLimits
@@ -415,16 +421,6 @@ class FrameTransaction:
     """
 
 
-def resolve_frame_target(tx: FrameTransaction, frame: Frame) -> Address:
-    """
-    Resolve the account a frame executes at: an empty `to` resolves to
-    the transaction's sender in every mode.
-    """
-    if isinstance(frame.to, Bytes0):
-        return tx.sender
-    return frame.to
-
-
 def claim_length(data: Bytes) -> int:
     """
     Return the length of the claim leading a [`PROOF`][p] frame's `data`,
@@ -510,13 +506,13 @@ def proves_claim(
 
     No frame proves a `claim` that is not exactly one claim, with no
     bytes after it (see [`claim_length`][cl]). `verifier` is compared as a
-    whole word with a proof frame's resolved target, left-padded. `claim`
-    and the proof frame's claim are both resolved by
-    [`resolve_claim`][rc] and compared byte for byte, both length bytes
-    included. A claim over a signature hash is thus matched by a zero
-    message of that hash's length and by the hash itself. The result
-    depends on the set of claims the proof frames prove, not on their
-    order, on how many prove the same claim, or on their proofs.
+    whole word with a proof frame's target, left-padded. `claim` and the
+    proof frame's claim are both resolved by [`resolve_claim`][rc] and
+    compared byte for byte, both length bytes included. A claim over a
+    signature hash is thus matched by a zero message of that hash's length
+    and by the hash itself. The result depends on the set of claims the
+    proof frames prove, not on their order, on how many prove the same
+    claim, or on their proofs.
 
     A transaction is valid only if every claim holds, and the proof frames
     run before any other frame, so code testing for a claim can treat it
@@ -536,14 +532,108 @@ def proves_claim(
     for frame in tx.frames:
         if frame.mode != FrameMode.PROOF:
             continue
-        frame_verifier = left_pad_zero_bytes(
-            resolve_frame_target(tx, frame), 32
-        )
-        if verifier != frame_verifier:
+        if verifier != left_pad_zero_bytes(frame.target, 32):
             continue
         if resolved_claim == resolve_claim(frame.data, signature_hash_40):
             return True
     return False
+
+
+def frame_root(frame: Frame) -> Hash40:
+    """
+    Compute the SSZ root of a frame.
+
+    The `data` of a [`PROOF`][p] frame enters the tree without its proof: it
+    is the frame's claim, as encoded and before any message is resolved,
+    followed by the proof's length in four big-endian bytes. The proof has
+    its own place in the transaction (see [`frame_transaction_root`][ftr]).
+
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [ftr]: ref:ethereum.forks.bogota.transactions.frame_transaction.frame_transaction_root
+    """  # noqa: E501
+    data = frame.data
+    if frame.mode == FrameMode.PROOF:
+        end = claim_length(frame.data)
+        proof_length = U32(ulen(frame.data) - Uint(end))
+        data = frame.data[:end] + proof_length.to_be_bytes4()
+
+    limits_root = ssz.progressive_container_root(
+        [
+            ssz.uint_root(frame.gas_limits.execution, 8),
+            ssz.uint_root(frame.gas_limits.state, 8),
+        ]
+    )
+    basic_frame_root = ssz.progressive_container_root(
+        [
+            ssz.uint_root(frame.mode, 1),
+            ssz.uint_root(frame.flags, 1),
+            ssz.to_chunk(frame.target),
+            limits_root,
+            ssz.uint_root(frame.value, 32),
+            ssz.progressive_byte_list_root(data),
+        ]
+    )
+    return ssz.compatible_union_root(1, basic_frame_root)
+
+
+def frame_transaction_payload_root(tx: FrameTransaction) -> Hash40:
+    """
+    Compute the SSZ root of a frame transaction's payload: every field of
+    the transaction, but no proof, only each proof's length (see
+    [`frame_root`][fr]).
+
+    [fr]: ref:ethereum.forks.bogota.transactions.frame_transaction.frame_root
+    """  # noqa: E501
+    fees_root = ssz.progressive_container_root(
+        [
+            ssz.uint_root(tx.fees.max_fee, 16),
+            ssz.uint_root(tx.fees.max_priority_fee_per_gas, 16),
+        ]
+    )
+    basic_payload_root = ssz.progressive_container_root(
+        [
+            ssz.uint_root(tx.chain_id, 32),
+            ssz.progressive_list_root(
+                [ssz.uint_root(key, 32) for key in tx.nonce_keys]
+            ),
+            ssz.uint_root(tx.nonce, 8),
+            ssz.to_chunk(tx.sender),
+            ssz.progressive_list_root(
+                [frame_root(frame) for frame in tx.frames]
+            ),
+            fees_root,
+            ssz.progressive_list_root(
+                [ssz.to_chunk(h) for h in tx.blob_versioned_hashes]
+            ),
+        ]
+    )
+    return ssz.compatible_union_root(1, basic_payload_root)
+
+
+def frame_transaction_root(tx: FrameTransaction) -> Hash40:
+    """
+    Compute the SSZ root of a frame transaction, over its
+    [payload][ftpr] and the list of its proofs, one for each [`PROOF`][p]
+    frame.
+
+    The transactions trie holds this root, so a block commits to the bytes
+    of every proof, although the transaction's hash does not.
+
+    [ftpr]: ref:ethereum.forks.bogota.transactions.frame_transaction.frame_transaction_payload_root
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    """  # noqa: E501
+    proofs_root = ssz.progressive_list_root(
+        [
+            ssz.progressive_byte_list_root(
+                frame.data[claim_length(frame.data) :]
+            )
+            for frame in tx.frames
+            if frame.mode == FrameMode.PROOF
+        ]
+    )
+    return ssz.container_root(
+        [frame_transaction_payload_root(tx), proofs_root]
+    )
 
 
 def compute_frame_signature_hash_40(tx: FrameTransaction) -> Hash40:
@@ -551,54 +641,19 @@ def compute_frame_signature_hash_40(tx: FrameTransaction) -> Hash40:
     Compute the 40-byte signature hash of a frame transaction, whose first
     32 bytes are its canonical signature hash.
 
-    The proof of every [`PROOF`][p] frame is elided: the frame's `data`
-    becomes its claim, as encoded and before any message is resolved,
-    followed by its proof's length in four big-endian bytes, and the
-    frame's flags gain [`ELIDED_FLAG`][ef]. The flag keeps the elided
-    form apart from a frame whose proof is those four bytes. A proof over
-    the signature hash cannot commit to its own bytes, but committing to
-    their length fixes what the payer is charged for them. The proof
-    bytes themselves are left unsigned, so code relies on the claims a
-    transaction proves, never on which proof it carries.
+    It is the [`signing_hash`] of the transaction's [payload][ftpr], which
+    holds each proof's length but not its bytes. A proof over the signature
+    hash cannot commit to its own bytes, but committing to their length
+    fixes what the payer is charged for them. The proof bytes themselves
+    are left unsigned, so code relies on the claims a transaction proves,
+    never on which proof it carries.
 
-    The preimage is hashed with [`shake256`], read to forty bytes.
-    Padding or rehashing a 32-byte digest would keep every collision in
-    it.
-
-    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-    [ef]: ref:ethereum.forks.bogota.transactions.frame_transaction.ELIDED_FLAG
-    [`shake256`]: ref:ethereum.crypto.hash.shake256
+    [`signing_hash`]: ref:ethereum.utils.ssz.signing_hash
+    [ftpr]: ref:ethereum.forks.bogota.transactions.frame_transaction.frame_transaction_payload_root
     """  # noqa: E501
-    frames = []
-    for frame in tx.frames:
-        flags = Uint(frame.flags)
-        data = frame.data
-        if frame.mode == FrameMode.PROOF:
-            end = claim_length(frame.data)
-            proof_length = U32(ulen(frame.data) - Uint(end))
-            flags = flags | ELIDED_FLAG
-            data = frame.data[:end] + proof_length.to_be_bytes4()
-        frames.append(
-            (
-                frame.mode,
-                flags,
-                frame.to,
-                frame.gas_limits,
-                frame.value,
-                data,
-            )
-        )
-
-    elided_tx = (
-        tx.chain_id,
-        tx.nonce_keys,
-        tx.nonce,
-        tx.sender,
-        tuple(frames),
-        tx.fees,
-        tx.blob_versioned_hashes,
+    return ssz.signing_hash(
+        frame_transaction_payload_root(tx), DOMAIN_FRAME_TX
     )
-    return Hash40(shake256(b"\x06" + rlp.encode(elided_tx), Hash40.LENGTH))
 
 
 def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
@@ -619,10 +674,11 @@ def compute_frame_transaction_hash(tx: FrameTransaction) -> Hash32:
     Transactions that differ only in proofs of the same length share this
     hash, so a proof can be replaced, or stripped by aggregation, without
     changing it. This hash identifies the transaction outside of
-    consensus. The transactions trie stores the transaction's typed
-    encoding, proofs included.
+    consensus. The transactions trie holds the transaction's
+    [root][ftr], which commits to its proofs.
 
     [sh]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_signature_hash
+    [ftr]: ref:ethereum.forks.bogota.transactions.frame_transaction.frame_transaction_root
     """  # noqa: E501
     return compute_frame_signature_hash(tx)
 
@@ -751,7 +807,7 @@ def validate_frame_transaction(
             validate_proof_frame(tx, index)
 
         if FrameFlag.APPROVE_EXECUTION in frame.flags:
-            if isinstance(frame.to, Address) and frame.to != tx.sender:
+            if frame.target != tx.sender:
                 raise InvalidFrameError(
                     "approve execution frame must target sender"
                 )
@@ -783,7 +839,7 @@ def validate_frame_transaction(
                 "atomic batch frames cannot carry approval scope"
             )
 
-        if frame.mode == FrameMode.VERIFY and frame.to == EXPIRY_VERIFIER:
+        if frame.mode == FrameMode.VERIFY and frame.target == EXPIRY_VERIFIER:
             if has_expiry_verifier_frame:
                 raise InvalidFrameError("multiple expiry verifier frames")
             has_expiry_verifier_frame = True
@@ -842,8 +898,8 @@ def calculate_frame_transaction_intrinsic_cost(
 
     The intrinsic cost is the base cost, the per-frame cost, the calldata
     cost of each frame's `data`, and the value transfer cost of each
-    value-bearing frame with an explicit target other than the sender,
-    covering the recipient balance write and transfer log. The proof in a
+    value-bearing frame with a target other than the sender, covering the
+    recipient balance write and transfer log. The proof in a
     [`PROOF`][p] frame's `data` is priced as if all non-zero, since the
     canonical signature hash commits only to its length.
     Unlike other transaction types, there is no recipient component:
@@ -851,20 +907,18 @@ def calculate_frame_transaction_intrinsic_cost(
     execution gas budget, and verifying a proof is paid from its proof
     frame's.
 
-    The calldata floor prices every byte of every frame, as encoded in
-    the transaction payload, at [`TX_FRAME_FLOOR_PER_BYTE`][fpb] on top
-    of the base cost, except the proof of a proof frame whose target is
-    the secp256k1 or the leanSPHINCS protocol verifier, priced at
-    [`TX_FRAME_PROOF_FLOOR_PER_BYTE`][pfpb]. Each accepts only a valid
-    proof of one length, so its proof cannot carry arbitrary data. A
-    protocol verifier added later is not priced this way unless the
-    proposal adding it says so. The target is the frame's own, so a
-    proof frame without one pays the full rate. The per-frame and value
-    transfer costs price work, not
-    bytes, and stay out of it. A proof frame's `data` starts with its
-    claim, which the signature hash commits to, so its encoded length
-    depends only on the claim and on the committed length of its proof.
+    The calldata floor prices every byte of each frame's `data`, and
+    [`FRAME_FIXED_LENGTH`][ffl] bytes for its other fields, at
+    [`TX_FRAME_FLOOR_PER_BYTE`][fpb] on top of the base cost. The proof
+    of a proof frame whose target is the secp256k1 or the leanSPHINCS
+    protocol verifier is priced at
+    [`TX_FRAME_PROOF_FLOOR_PER_BYTE`][pfpb] instead. Each accepts only a
+    valid proof of one length, so its proof cannot carry arbitrary data.
+    A protocol verifier added later is not priced this way unless the
+    proposal adding it says so. The per-frame and value transfer costs
+    price work, not bytes, and stay out of the floor.
 
+    [ffl]: ref:ethereum.forks.bogota.transactions.frame_transaction.FRAME_FIXED_LENGTH
     [fpb]: ref:ethereum.forks.bogota.vm.gas.GasCosts.TX_FRAME_FLOOR_PER_BYTE
     [pfpb]: ref:ethereum.forks.bogota.vm.gas.GasCosts.TX_FRAME_PROOF_FLOOR_PER_BYTE
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
@@ -891,16 +945,12 @@ def calculate_frame_transaction_intrinsic_cost(
             proof_length = ulen(frame.data[end:])
             tokens += count_tokens_in_data(frame.data[:end])
             tokens += proof_length * Uint(4)
-            if frame.to in proof_floor_verifiers:
+            if frame.target in proof_floor_verifiers:
                 protocol_proof_bytes += proof_length
         else:
             tokens += count_tokens_in_data(frame.data)
-        content_bytes += ulen(rlp.encode(frame))
-        if (
-            frame.value > U256(0)
-            and isinstance(frame.to, Address)
-            and frame.to != tx.sender
-        ):
+        content_bytes += FRAME_FIXED_LENGTH + ulen(frame.data)
+        if frame.value > U256(0) and frame.target != tx.sender:
             value_transfer_gas += GasCosts.TX_VALUE_COST
 
     execution_gas = (

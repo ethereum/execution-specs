@@ -26,7 +26,13 @@ from ethereum.state import Address
 from ethereum.utils.byte import left_pad_zero_bytes
 
 from ..block_access_lists import BlockAccessList, BlockAccessListBuilder
-from ..blocks import FrameReceipt, Log, Receipt, Withdrawal
+from ..blocks import (
+    FrameReceipt,
+    FrameTransactionReceipt,
+    Log,
+    Receipt,
+    Withdrawal,
+)
 from ..fork_types import Authorization, ExecutionGas, StateGas, VersionedHash
 from ..state_tracker import (
     BlockState,
@@ -42,7 +48,6 @@ from ..transactions.frame_transaction import (
     FrameFlag,
     FrameMode,
     FrameTransaction,
-    resolve_frame_target,
 )
 from .exceptions import SenderNonceOverflowError
 from .gas import (
@@ -106,6 +111,9 @@ class BlockOutput:
         Trie root of all the receipts in the block.
     receipt_keys :
         Keys of all the receipts in the block.
+    frame_receipts :
+        Receipts of the block's frame transactions, by receipt key. The
+        receipts trie holds only their roots.
     block_logs : `Bloom`
         Logs bloom of all the logs included in all the transactions of the
         block.
@@ -129,6 +137,9 @@ class BlockOutput:
         default_factory=lambda: Trie(secured=False, default=None)
     )
     receipt_keys: Tuple[Bytes, ...] = field(default_factory=tuple)
+    frame_receipts: Dict[Bytes, FrameTransactionReceipt] = field(
+        default_factory=dict
+    )
     block_logs: Tuple[Log, ...] = field(default_factory=tuple)
     withdrawals_trie: Trie[Bytes, Optional[Bytes | Withdrawal]] = field(
         default_factory=lambda: Trie(secured=False, default=None)
@@ -379,18 +390,18 @@ def attempt_approval(
 ) -> bool:
     """
     Attempt an `APPROVE` of `scope` on behalf of the executing frame's
-    resolved target, applying its effects on success.
+    target, applying its effects on success.
 
     The scope must be non-empty and within the frame's allowed
     approval flags. Approving execution requires that execution is not
-    already approved and that the frame's resolved target is the
-    transaction's sender. Approving payment requires that no payer is
-    set, that execution is approved (by this same scope or earlier),
-    and that the resolved target can cover the transaction's maximum
-    cost; it increments the sender's nonce and collects the maximum
-    cost from the resolved target, which becomes the payer. The payer
-    needs no warming here: it is the frame's resolved target, whose
-    access the frame charged and warmed at frame entry.
+    already approved and that the frame's target is the transaction's
+    sender. Approving payment requires that no payer is set, that
+    execution is approved (by this same scope or earlier), and that the
+    target can cover the transaction's maximum cost; it increments the
+    sender's nonce and collects the maximum cost from the target, which
+    becomes the payer. The payer needs no warming here: it is the
+    frame's target, whose access the frame charged and warmed at frame
+    entry.
 
     A payment approval that passes every check but finds the sender's
     nonce already at its maximum, which earlier frames can reach by
@@ -412,7 +423,6 @@ def attempt_approval(
     assert frame_context is not None
     tx = frame_context.tx
     frame = tx.frames[int(frame_context.current_frame_index)]
-    resolved_target = resolve_frame_target(tx, frame)
 
     allowed_scope = frame.flags & APPROVE_SCOPE_MASK
     # An empty scope, or one beyond the frame's allowed flags.
@@ -427,7 +437,7 @@ def attempt_approval(
         if frame_context.sender_approved:
             return False
         # Only the sender may approve execution on its own behalf.
-        if resolved_target != tx.sender:
+        if frame.target != tx.sender:
             return False
 
     if approves_payment:
@@ -437,7 +447,7 @@ def attempt_approval(
         # Payment approval requires execution approval first.
         if not (frame_context.sender_approved or approves_execution):
             return False
-        payer_balance = get_account(tx_env.state, resolved_target).balance
+        payer_balance = get_account(tx_env.state, frame.target).balance
         # The payer cannot cover the transaction's maximum cost.
         if Uint(payer_balance) < frame_context.max_cost:
             return False
@@ -456,10 +466,10 @@ def attempt_approval(
         increment_nonce(tx_env.state, tx.sender)
         set_account_balance(
             tx_env.state,
-            resolved_target,
+            frame.target,
             U256(Uint(payer_balance) - frame_context.max_cost),
         )
-        frame_context.payer = resolved_target
+        frame_context.payer = frame.target
 
     return True
 

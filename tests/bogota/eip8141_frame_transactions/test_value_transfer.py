@@ -47,8 +47,7 @@ TRANSFER_VALUE = 10**15
     "target_kind",
     [
         pytest.param("other", id="target_other_account"),
-        pytest.param("self_explicit", id="target_sender_explicitly"),
-        pytest.param("self_empty", id="target_sender_via_empty_target"),
+        pytest.param("self", id="target_sender"),
     ],
 )
 def test_value_transfer(
@@ -61,10 +60,9 @@ def test_value_transfer(
     Transfer value from a `SENDER` frame, pinning the transaction's
     cost and the frame receipt's logs.
 
-    A frame whose explicit target differs from the sender is charged
-    the value transfer cost, and its receipt holds the EIP-7708 transfer
-    log. A frame paying the sender itself, explicitly or through an
-    empty target resolving to it, is exempt and emits no log.
+    A frame whose target differs from the sender is charged the value
+    transfer cost, and its receipt holds the EIP-7708 transfer log. A
+    frame paying the sender itself is exempt and emits no log.
     """
     sender = pre.fund_eoa()
     recipient = pre.fund_eoa(amount=1)
@@ -75,14 +73,12 @@ def test_value_transfer(
             value=TRANSFER_VALUE,
             logs=[transfer_log(sender, recipient, TRANSFER_VALUE)],
         )
-    elif target_kind == "self_explicit":
+    else:
         # The sender seeds the warm set, so its own entry access is
         # warm.
         value_frame = Frame.sender(
             target=sender, value=TRANSFER_VALUE, warm=True, logs=[]
         )
-    else:
-        value_frame = Frame.sender(value=TRANSFER_VALUE, logs=[])
 
     frames = [Frame.proof(sender), Frame.verify(logs=[]), value_frame]
     # The value transfer cost is on the standard side only, so the pinned
@@ -228,18 +224,10 @@ def test_value_transfer_exceeding_balance(
         pytest.param(1, id="one_wei_short"),
     ],
 )
-@pytest.mark.parametrize(
-    "explicit_target",
-    [
-        pytest.param(False, id="empty_target"),
-        pytest.param(True, id="sender_as_target"),
-    ],
-)
 def test_self_transfer_balance_check(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    explicit_target: bool,
     shortfall: int,
 ) -> None:
     """
@@ -261,7 +249,7 @@ def test_self_transfer_balance_check(
             Frame.verify(flags=Spec.APPROVE_EXECUTION),
             Frame.verify(flags=Spec.APPROVE_PAYMENT, target=payer),
             Frame.sender(
-                target=sender if explicit_target else None,
+                target=sender,
                 value=sender_balance + shortfall,
                 outcome=FrameOutcome.REVERT
                 if shortfall

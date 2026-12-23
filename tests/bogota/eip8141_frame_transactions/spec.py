@@ -62,9 +62,6 @@ class Spec:
     # Flag bit 3, the lowest reserved bit: no frame of any mode may set
     # it. It is no `FrameFlag` member, since it has no meaning.
     RESERVED_FLAG = 0x08
-    # Flag bit 6 marks a proof frame elided in a signature hash preimage.
-    # Valid with no mode, so no frame of a transaction may set it.
-    ELIDED_FLAG = FrameFlag.ELIDED
 
     # Protocol verifiers, at the EIP's provisional devnet addresses,
     # and their fixed costs.
@@ -104,7 +101,7 @@ class Spec:
     TXPARAM_STATE_GAS_LEFT = 0x0B
 
     # FRAMEPARAM selectors
-    FRAMEPARAM_RESOLVED_TARGET = 0x00
+    FRAMEPARAM_TARGET = 0x00
     FRAMEPARAM_EXECUTION_GAS_LIMIT = 0x01
     FRAMEPARAM_MODE = 0x02
     FRAMEPARAM_FLAGS = 0x03

@@ -34,6 +34,7 @@ from .helpers import (
     as_sent,
     blob_versioned_hashes,
     fee_budget,
+    floor_padding_code,
 )
 from .spec import Spec, ref_spec_8141
 
@@ -267,9 +268,12 @@ def test_tip_settlement(
     """
     unused_gas = 100
     sender = pre.fund_eoa(amount=FUNDS)
-    # Execution well above the calldata floor, so the unused gas is not
-    # absorbed by the floor.
-    target_code = Op.JUMPDEST * 5_000 + Op.STOP
+    # Execution above the calldata floor, so the unused gas is not
+    # absorbed by the floor, which prices any target alike.
+    target_code = floor_padding_code(
+        fork,
+        as_sent(sender, [Frame.verify(), Frame.default(target=sender)]),
+    )
     target = pre.deploy_contract(code=target_code)
     target_gas = fork.frame_entry_gas_calculator()(
         target_warm=False
