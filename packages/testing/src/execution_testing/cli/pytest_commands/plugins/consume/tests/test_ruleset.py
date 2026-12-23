@@ -8,7 +8,7 @@ from _pytest.mark.structures import ParameterSet
 from execution_testing.forks import (
     BPO_SCENARIOS,
     Amsterdam,
-    AmsterdamToBogotaAtTime15k,
+    AmsterdamToHezeAtTime15k,
     Bogota,
     BPO2ToAmsterdamAtTime15k,
     BPO2ToBPO3AtTime15k,
@@ -16,6 +16,8 @@ from execution_testing.forks import (
     Byzantium,
     Fork,
     Frontier,
+    Heze,
+    HezeToBogotaAtTime15k,
     Homestead,
     SpuriousDragon,
     TangerineWhistle,
@@ -32,8 +34,10 @@ from ..simulators.helpers.ruleset import ruleset, ruleset_format
     [
         (Amsterdam, 0, None),
         (BPO2ToAmsterdamAtTime15k, 15_000, None),
+        (Heze, 0, None),
+        (AmsterdamToHezeAtTime15k, 0, None),
         (Bogota, 0, 0),
-        (AmsterdamToBogotaAtTime15k, 0, 15_000),
+        (HezeToBogotaAtTime15k, 0, 15_000),
     ],
 )
 def test_amsterdam_blob_compatibility(

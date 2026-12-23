@@ -52,6 +52,7 @@ def test_decode_legacy_from_bytes() -> None:
         "bpo4",
         "bpo5",
         "amsterdam",
+        "heze",
         "bogota",
     ],
 )

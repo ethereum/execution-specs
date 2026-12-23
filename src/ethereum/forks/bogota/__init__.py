@@ -1,5 +1,5 @@
 """
-The Bogota fork ([EIP-8081]) is the development fork after Amsterdam. EIPs
+The Bogota fork ([EIP-8081]) is the development fork after Heze. EIPs
 targeting it are prototyped on their own branches and land here once
 accepted.
 
@@ -15,4 +15,4 @@ accepted.
 
 from ethereum.fork_criteria import ForkCriteria, Unscheduled
 
-FORK_CRITERIA: ForkCriteria = Unscheduled(order_index=4)
+FORK_CRITERIA: ForkCriteria = Unscheduled(order_index=5)

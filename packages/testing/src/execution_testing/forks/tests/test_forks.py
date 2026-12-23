@@ -31,6 +31,7 @@ from ..forks.forks import (
     Bogota,
     Cancun,
     Frontier,
+    Heze,
     Homestead,
     Istanbul,
     London,
@@ -43,13 +44,14 @@ from ..forks.forks import (
     first_free_bpo_slot,
 )
 from ..forks.transition import (
-    AmsterdamToBogotaAtTime15k,
+    AmsterdamToHezeAtTime15k,
     BerlinToLondonAt5,
     BPO1ToBPO2AtTime15k,
     BPO2ToAmsterdamAtTime15k,
     BPO2ToBPO3AtTime15k,
     BPO3ToBPO4AtTime15k,
     CancunToPragueAtTime15k,
+    HezeToBogotaAtTime15k,
     OsakaToBPO1AtTime15k,
     ParisToShanghaiAtTime15k,
     PragueToOsakaAtTime15k,
@@ -77,7 +79,7 @@ from ..transition_base_fork import TransitionBaseClass, transition_fork
 FIRST_DEPLOYED = Frontier
 LAST_DEPLOYED = Osaka
 LAST_DEVELOPMENT = Bogota
-DEVELOPMENT_FORKS = [Amsterdam, Bogota]
+DEVELOPMENT_FORKS = [Amsterdam, Heze, Bogota]
 
 
 def test_transition_forks() -> None:
@@ -85,10 +87,8 @@ def test_transition_forks() -> None:
     assert transition_fork_from_to(Berlin, London) == BerlinToLondonAt5
     assert transition_fork_from_to(Berlin, Paris) is None
     assert transition_fork_to(Shanghai) == {ParisToShanghaiAtTime15k}
-    assert (
-        transition_fork_from_to(Amsterdam, Bogota)
-        == AmsterdamToBogotaAtTime15k
-    )
+    assert transition_fork_from_to(Amsterdam, Heze) == AmsterdamToHezeAtTime15k
+    assert transition_fork_from_to(Heze, Bogota) == HezeToBogotaAtTime15k
     assert transition_fork_from_to(BPO2, Amsterdam) == BPO2ToAmsterdamAtTime15k
     assert transition_fork_to(BPO3) == {BPO2ToBPO3AtTime15k}
     assert transition_fork_to(BPO4) == {BPO3ToBPO4AtTime15k}

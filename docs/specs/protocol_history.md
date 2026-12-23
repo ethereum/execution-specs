@@ -38,6 +38,7 @@ The tables below list every Ethereum hardfork, its mainnet activation, the EIPs 
 | Version and Code Name | Fork Block / Timestamp | Incl EIPs | Meta EIP | Specification | Blog |
 |-----------------------|------------------------|-----------|----------|---------------|------|
 | Amsterdam | TBD | [EIP-2780] <br/> [EIP-7708] <br/> [EIP-7778] <br/> [EIP-7843] <br/> [EIP-7928] <br/> [EIP-7954] <br/> [EIP-7976] <br/> [EIP-7981] <br/> [EIP-7997] <br/> [EIP-8024] <br/> [EIP-8037] <br/> [EIP-8038] <br/> [EIP-8246] <br/> [EIP-8282] | [EIP-7773] | [Spec](https://github.com/ethereum/execution-specs/tree/HEAD/src/ethereum/forks/amsterdam) |  |
+| Heze | TBD |  |  | [Spec](https://github.com/ethereum/execution-specs/tree/HEAD/src/ethereum/forks/heze) |  |
 | Bogota | TBD |  | [EIP-8081] | [Spec](https://github.com/ethereum/execution-specs/tree/HEAD/src/ethereum/forks/bogota) |  |
 
 [EIP-2]: https://eips.ethereum.org/EIPS/eip-2

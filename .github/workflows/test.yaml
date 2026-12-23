@@ -99,6 +99,9 @@ jobs:
           - label: amsterdam
             from_fork: Amsterdam
             until_fork: Amsterdam
+          - label: heze
+            from_fork: Heze
+            until_fork: Heze
           - label: bogota
             from_fork: Bogota
             until_fork: Bogota

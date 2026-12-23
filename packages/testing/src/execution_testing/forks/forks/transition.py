@@ -15,6 +15,7 @@ from .forks import (
     Berlin,
     Bogota,
     Cancun,
+    Heze,
     London,
     Osaka,
     Paris,
@@ -84,9 +85,16 @@ class BPO2ToAmsterdamAtTime15k(TransitionBaseClass):
     pass
 
 
-@transition_fork(to_fork=Bogota, from_fork=Amsterdam, at_timestamp=15_000)
-class AmsterdamToBogotaAtTime15k(TransitionBaseClass):
-    """Amsterdam to Bogota transition at Timestamp 15k."""
+@transition_fork(to_fork=Heze, from_fork=Amsterdam, at_timestamp=15_000)
+class AmsterdamToHezeAtTime15k(TransitionBaseClass):
+    """Amsterdam to Heze transition at Timestamp 15k."""
+
+    pass
+
+
+@transition_fork(to_fork=Bogota, from_fork=Heze, at_timestamp=15_000)
+class HezeToBogotaAtTime15k(TransitionBaseClass):
+    """Heze to Bogota transition at Timestamp 15k."""
 
     pass
 

@@ -55,6 +55,7 @@ from ..requests import SystemContractRequest
 from . import eips
 from .eips.amsterdam import AmsterdamEIPs
 from .eips.bogota import BogotaEIPs
+from .eips.heze import HezeEIPs
 from .helpers import ceiling_division
 
 
@@ -1719,9 +1720,19 @@ class Amsterdam(
         return True
 
 
+class Heze(
+    HezeEIPs,
+    Amsterdam,
+    deployed=False,
+):
+    """Heze fork."""
+
+    pass
+
+
 class Bogota(
     BogotaEIPs,
-    Amsterdam,
+    Heze,
     deployed=False,
 ):
     """Bogota fork."""
