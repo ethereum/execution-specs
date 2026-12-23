@@ -5,8 +5,6 @@ from execution_testing import (
     Account,
     Alloc,
     BalAccountExpectation,
-    BalStorageChange,
-    BalStorageSlot,
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
@@ -18,6 +16,7 @@ from execution_testing import (
 )
 from execution_testing.checklists import EIPChecklist
 
+from .helpers import slot_changes
 from .spec import ref_spec_8282
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8282.git_path
@@ -39,7 +38,7 @@ def builder_queues(deposits: int, exits: int) -> BuilderQueues:
 def system_contract_interactions_per_block(
     builder_queues: BuilderQueues,
 ) -> list[list[SystemContractInteractionContract]]:
-    """Reverse the relay order for the two fresh requests in block two."""
+    """Reverse the relays in block two and retry each underpaid request."""
     return [
         [
             SystemContractInteractionContract(
@@ -48,21 +47,19 @@ def system_contract_interactions_per_block(
             for kind, count in builder_queues.items()
         ],
         [
-            SystemContractInteractionContract(requests=[kind.from_index(0)])
-            for kind in reversed(builder_queues)
+            SystemContractInteractionContract(
+                requests=[
+                    # One wei below the fee set by block one's excess.
+                    kind.from_index(0).copy(
+                        fee=kind.get_fee(kind.get_excess(0, count)) - 1,
+                        valid=False,
+                    ),
+                    kind.from_index(0),
+                ]
+            )
+            for kind, count in reversed(builder_queues.items())
         ],
     ]
-
-
-def queue_slot(slot: int, *changes: tuple[int, int]) -> BalStorageSlot:
-    """Describe a queue slot's changes at each block access index."""
-    return BalStorageSlot(
-        slot=slot,
-        slot_changes=[
-            BalStorageChange(block_access_index=index, post_value=value)
-            for index, value in changes
-        ],
-    )
 
 
 @pytest.mark.valid_from("Amsterdam")
@@ -77,6 +74,8 @@ def queue_slot(slot: int, *changes: tuple[int, int]) -> BalStorageSlot:
     ],
 )
 @EIPChecklist.SystemContract.Test.Inputs.Valid()
+@EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Under()
+@EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Exact()
 def test_builder_queue_carryover(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
@@ -88,6 +87,7 @@ def test_builder_queue_carryover(
     Drain each builder queue in FIFO order up to its own limit.
 
     Spare capacity in one queue cannot clear the other's backlog.
+    Only the retry at the fee set by block one may join each queue.
     """
     # The blocks fixture verifies request hashes and appends an empty
     # block. Neither queue should need a third dequeue.
@@ -106,9 +106,9 @@ def test_builder_queue_carryover(
         address = kind.system_contract_address
         bal.account_expectations[address] = BalAccountExpectation(
             storage_changes=[
-                queue_slot(kind.excess_slot, (system_call, excess)),
-                queue_slot(kind.count_slot, (index, 1), (system_call, 0)),
-                queue_slot(
+                slot_changes(kind.excess_slot, (system_call, excess)),
+                slot_changes(kind.count_slot, (index, 1), (system_call, 0)),
+                slot_changes(
                     kind.queue_tail_slot, (index, tail), (system_call, 0)
                 ),
             ],
