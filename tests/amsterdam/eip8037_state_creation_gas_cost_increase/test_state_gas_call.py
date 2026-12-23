@@ -2349,10 +2349,11 @@ def test_call_value_precompile_halt_refunds_new_account_state_gas(
 
 
 @pytest.mark.parametrize(
-    "reservoir_covers",
+    "reservoir_halves",
     [
-        pytest.param(True, id="charge_from_reservoir"),
-        pytest.param(False, id="charge_spills_from_gas_left"),
+        pytest.param(2, id="charge_from_reservoir"),
+        pytest.param(1, id="charge_partly_spills_from_gas_left"),
+        pytest.param(0, id="charge_spills_from_gas_left"),
     ],
 )
 @pytest.mark.valid_from("EIP8037")
@@ -2360,7 +2361,7 @@ def test_call_value_new_account_charge_reduces_child_gas(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
-    reservoir_covers: bool,
+    reservoir_halves: int,
 ) -> None:
     """Take a value CALL's 63/64 child share after its NEW_ACCOUNT charge."""
     gas_limit_cap = fork.transaction_gas_limit_cap()
@@ -2388,20 +2389,23 @@ def test_call_value_new_account_charge_reduces_child_gas(
 
     new_account_state_gas = value_call.state_cost(fork)
     assert new_account_state_gas > 0
-    # The reservoir sits above the cap, so `gas_left` starts at the cap.
-    # Without a reservoir the charge spills from `gas_left` first, and
-    # the CALL refills it there when the child halts.
+    # The reservoir sits above the cap, so `gas_left` starts at the cap
+    # minus the intrinsic cost.
+    # The part of the charge the reservoir cannot cover spills from
+    # `gas_left`, and only that part thins the child's share. The CALL
+    # refills the whole charge where it came from when the child halts.
     gas_at_charge = (
         gas_limit_cap
         - fork.transaction_intrinsic_cost_calculator()()
         - (Op.GAS + value_call).execution_cost(fork)
     )
-    spilled = 0 if reservoir_covers else new_account_state_gas
+    reservoir = new_account_state_gas * reservoir_halves // 2
+    spilled = new_account_state_gas - reservoir
     child_gas = fork.max_call_gas_forwarded(gas_at_charge - spilled)
 
     tx = Transaction(
         to=contract,
-        state_gas_reservoir=new_account_state_gas if reservoir_covers else 0,
+        state_gas_reservoir=reservoir,
         sender=pre.fund_eoa(),
     )
 
