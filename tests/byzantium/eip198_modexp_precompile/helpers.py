@@ -173,6 +173,9 @@ class ModExpOutput(TestParameterGroup):
         return bytes(self.returned_data)
 
 
+GQUADDIVISOR = 20
+
+
 def multiplication_complexity(length: int) -> int:
     """
     Return the EIP-198 multiplication complexity of operands whose longer one,

@@ -23,6 +23,7 @@ from execution_testing.base_types.base_types import (
 )
 
 from .helpers import (
+    GQUADDIVISOR,
     ModExpInput,
     ModExpOutput,
     multiplication_complexity,
@@ -571,7 +572,7 @@ def test_modexp(
 @pytest.mark.valid_from("Byzantium")
 @pytest.mark.valid_until("Istanbul")
 @pytest.mark.parametrize("longest", ["base", "modulus"])
-@pytest.mark.parametrize("length", [1024, 1025, 1056, 2048])
+@pytest.mark.parametrize("length", [1022, 1024, 1025, 1026, 1056, 2048])
 @pytest.mark.parametrize(
     "missing_gas",
     [
@@ -587,8 +588,8 @@ def test_modexp_long_operand_gas(
     missing_gas: int,
 ) -> None:
     """
-    Test the EIP-198 gas cost at and above the last length threshold of the
-    multiplication complexity.
+    Test the EIP-198 gas cost around and above the last length threshold of
+    the multiplication complexity.
     """
     if longest == "base":
         base_length, modulus_length = length, 32
@@ -598,16 +599,16 @@ def test_modexp_long_operand_gas(
         raise ValueError(f"Unknown operand: {longest}")
     base = b"\xff" * base_length
     modulus = b"\xff" * (modulus_length - 1) + b"\xfd"
-    exponent = 3
+    exponent = 2**32 - 1
     result = pow(
         int.from_bytes(base, "big"), exponent, int.from_bytes(modulus, "big")
     ).to_bytes(len(modulus), "big")
     mod_exp_input = ModExpInput(
-        base=base, exponent=exponent.to_bytes(1, "big"), modulus=modulus
+        base=base, exponent=exponent.to_bytes(4, "big"), modulus=modulus
     )
 
     iterations = exponent.bit_length() - 1
-    gas_cost = multiplication_complexity(length) * iterations // 20
+    gas_cost = multiplication_complexity(length) * iterations // GQUADDIVISOR
     call_success = missing_gas == 0
     returned_data = result if call_success else b""
 

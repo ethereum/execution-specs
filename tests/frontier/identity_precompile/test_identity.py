@@ -124,7 +124,7 @@ def test_call_identity_precompile(
 ) -> None:
     """
     Test the success of an identity precompile call by its input size, value
-    and gas, and the output in memory.
+    and gas.
     """
     storage = Storage()
 
@@ -147,6 +147,33 @@ def test_call_identity_precompile(
     post = {account: Account(storage=storage)}
 
     state_test(pre=pre, post=post, tx=tx)
+
+
+@pytest.mark.valid_from("Frontier")
+@pytest.mark.parametrize("call_type", [Op.CALL, Op.CALLCODE])
+def test_identity_precompile_output(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    call_type: Op,
+) -> None:
+    """Test that the identity precompile copies its input to the output."""
+    value = int.from_bytes(range(1, 33), "big")
+
+    storage = Storage()
+    account = pre.deploy_contract(
+        Op.MSTORE(0x0, value)
+        + Op.SSTORE(
+            storage.store_next(True),
+            call_type(**CallArgs(ret_offset=0x20).model_dump()),
+        )
+        + Op.SSTORE(storage.store_next(value), Op.MLOAD(0x20))
+        + Op.STOP,
+        storage=storage.canary(),
+    )
+
+    tx = Transaction(to=account, sender=pre.fund_eoa())
+
+    state_test(pre=pre, post={account: Account(storage=storage)}, tx=tx)
 
 
 @pytest.mark.ported_from(
