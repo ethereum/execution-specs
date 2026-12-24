@@ -52,6 +52,7 @@ class ShortReporter(TerminalReporter):  # type: ignore[misc]
     """pytest's reporter, without what only matters when debugging consume."""
 
     showheader = False
+    wrote_section = False
     files: Dict[str, str]
     client_by_id: Dict[str, str]
 
@@ -124,10 +125,15 @@ class ShortReporter(TerminalReporter):  # type: ignore[misc]
         if match:
             self.files["report" if match[1] else "log"] = match[2]
         else:
+            self.wrote_section = True
             super().write_sep(sep, title, fullwidth, **markup)
 
     def summary_failures(self) -> None:
-        """Leave out failures, as the failure report explains them."""
+        """Show only what the failure report can't, like a dead worker."""
+        for report in self.stats.get("failed", []):
+            if not hasattr(report, "consume_result"):
+                self.wrote_section = True
+                self.write_line(report.longreprtext)
 
 
 @pytest.hookimpl(tryfirst=True)

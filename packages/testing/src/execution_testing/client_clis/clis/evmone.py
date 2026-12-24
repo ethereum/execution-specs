@@ -194,12 +194,6 @@ class EvmoneFixtureConsumerCommon:
 
             return output_data
 
-    def _failure_msg(self, file_results: Dict[str, Any]) -> str:
-        # Assumes only one test has run and there has been a failure,
-        # as asserted before.
-        failures = file_results["testsuites"][0]["testsuite"][0]["failures"]
-        return ", ".join([f["failure"] for f in failures])
-
     def consume_test(
         self,
         fixture_path: Path,
@@ -239,7 +233,10 @@ class EvmoneFixtureConsumerCommon:
             f"Test result for {fixture_name} missing"
         )
         if "failures" in test_results[0]:
-            raise FixtureFailedError(self._failure_msg(file_results))
+            failures = test_results[0]["failures"]
+            raise FixtureFailedError(
+                ", ".join(failure["failure"] for failure in failures)
+            )
 
 
 class EvmOneStateFixtureConsumer(

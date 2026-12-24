@@ -128,3 +128,16 @@ def test_keep_pytest_reporter(
     run = session(pytestconfig, StringIO(), [GethFixtureConsumer()], **options)
     pytest_sessionstart(run)
     assert type(run.reporter) is TerminalReporter
+
+
+def test_dead_worker_is_shown(pytestconfig: pytest.Config) -> None:
+    """Show failures that the failure report knows nothing about."""
+    screen = StringIO()
+    run = session(pytestconfig, screen, [GethFixtureConsumer()])
+    pytest_sessionstart(run)
+    run.reporter.stats["failed"] = [
+        SimpleNamespace(longreprtext="worker 'gw0' crashed"),
+        SimpleNamespace(longreprtext="explained", consume_result={}),
+    ]
+    run.reporter.summary_failures()
+    assert screen.getvalue() == "worker 'gw0' crashed\n"

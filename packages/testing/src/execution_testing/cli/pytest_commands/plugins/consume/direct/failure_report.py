@@ -8,6 +8,7 @@ side by side. `-v` skips this report and shows pytest's full output instead.
 import json
 import re
 import textwrap
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Sequence, Tuple, cast
@@ -32,8 +33,7 @@ from execution_testing.tools.utility.versioning import (
 )
 
 MAX_TESTS_SHOWN = 10
-MAX_DETAIL_LINES = 8
-HASH = re.compile(r"(?:0x)?([0-9a-fA-F]{64})\b")
+HASH = re.compile(r"\b(?:0x)?([0-9a-fA-F]{64})\b")
 
 Result = Dict[str, Any]
 """What one client made of one test."""
@@ -116,7 +116,7 @@ def compare(
                 "spec": f"rejects {name(index)}: {_exceptions(exception)}",
                 "agree": "rejects it",
                 "client": "accepts it",
-                "detail": "" if exception in reason else reason,
+                "detail": reason,
             }
 
     if client_end and end:
@@ -128,8 +128,7 @@ def compare(
             "spec": f"ends on {what} {end}",
             "agree": "agrees",
             "client": f"ends on {what} {client_end}",
-            # A single line only repeats the two hashes.
-            "detail": reason if "\n" in reason.strip() else "",
+            "detail": reason,
         }
 
     if expected:
@@ -158,7 +157,9 @@ def _explain(item: pytest.Function, error: BaseException) -> Dict[str, Any]:
     info = fixture.get("_info", {})
     return {
         **compare(fixture, error),
-        "description": info.get("description") or "",
+        "description": (info.get("description") or "").removeprefix(
+            "Test class documentation:"
+        ),
         "url": info.get("url") or "",
         "reference": info.get("reference-spec") or "",
     }
@@ -206,18 +207,11 @@ def parameters(test_id: str) -> List[str]:
     ]
 
 
-def _tidy(detail: str, keep_end: bool = False) -> List[str]:
-    """Shorten hashes and drop stack frames; keep the client's own words."""
-    lines = [
-        re.sub(r"\b((?:0x)?[0-9a-fA-F]{6})[0-9a-fA-F]{34,}\b", r"\1…", line)
-        for line in detail.splitlines()
-        if line.strip() and not re.match(r"\s+at \S+\(?.*\)", line)
-    ]
-    if len(lines) <= MAX_DETAIL_LINES:
-        return lines
-    if keep_end:
-        return ["…"] + lines[-MAX_DETAIL_LINES:]
-    return lines[:MAX_DETAIL_LINES] + ["…"]
+def _message(detail: str) -> List[str]:
+    """Return all that the client said, except for a stack trace at the end."""
+    message = re.sub(r"(\n\s+at \S.*)+\s*$", "", detail)
+    trace = ["… stack trace left out, add -v to see it"]
+    return message.splitlines() + (trace if message != detail else [])
 
 
 def _cause(result: Result) -> str:
@@ -319,7 +313,7 @@ def write_group(
         + out.style(name, bold=True)
         + out.style(cases, **dim)
     )
-    summary = " ".join(failure["description"].split("\n\n")[0].split())
+    summary = " ".join(failure["description"].strip().split("\n\n")[0].split())
     if summary:
         for i, line in enumerate(out.wrap(summary, 4)):
             mark = " " if i else out.style("i", bold=True)
@@ -352,6 +346,9 @@ def write_group(
             verdict = out.style("couldn't run", fg="yellow")
         elif "spec" in result:
             verdict = out.style(result["client"], fg="red", bold=True)
+            clear = result["client"] != "disagrees"
+            if clear and result["spec"] != failure["spec"]:
+                verdict += " · spec " + out.style(result["spec"], fg="green")
         else:
             verdict = out.style(failure["agree"], fg="green")
         branch = "└─" if last else "├─"
@@ -359,7 +356,7 @@ def write_group(
             out.style(f"{branch} {labels[consumer]:<{width}}", **dim) + verdict
         )
         indent = " " * (width + 2)
-        for detail in _tidy(result.get("detail", "")):
+        for detail in _message(result.get("detail", "")):
             for line in out.wrap(detail, width + 3):
                 out.line(
                     out.style(f"{' ' if last else '│'}{indent}{line}", **dim)
@@ -373,7 +370,7 @@ def write_crash(out: Writer, label: str, crashes: List[Result]) -> None:
         out.style("! ", fg="yellow", bold=True)
         + out.style(f"{label} couldn't run {crashes[0]['test']}", bold=True)
     )
-    for line in _tidy(crashes[0]["crash"], keep_end=True):
+    for line in crashes[0]["crash"].splitlines():
         out.line(out.style(f"  {line}", dim=True))
     if len(crashes) > 1:
         out.line(f"  … and {len(crashes) - 1} more. Add -v to see them all.")
@@ -404,10 +401,10 @@ def write_clients(
         {"fg": "red", "bold": True},
         {"fg": "yellow"},
     ]
-    for i, (_, failed, crashed) in enumerate(rows):
+    for i, (passed, failed, crashed) in enumerate(rows):
         if failed:
             mark = out.style("✗ ", fg="red", bold=True)
-        elif crashed:
+        elif crashed or not passed:
             mark = out.style("! ", fg="yellow", bold=True)
         else:
             mark = out.style("✓ ", fg="green")
@@ -426,6 +423,14 @@ def write_clients(
         )
 
 
+def _verdict(result: Result) -> Tuple[str | None, ...]:
+    """Return what to compare to tell if clients say the same."""
+    client = result.get("client")
+    # "disagrees" alone doesn't say about what.
+    detail = result["detail"] if client == "disagrees" else ""
+    return result.get("spec"), client, detail
+
+
 def next_steps(
     groups: List[List[Dict[int, Result]]],
     results: List[Result],
@@ -436,9 +441,15 @@ def next_steps(
     """Suggest what to do next, as text and what to add to the command."""
     bad = {r["consumer"] for r in results if {"spec", "crash"} & r.keys()}
     if not bad:
-        who = f"{labels[0]} agrees" if len(labels) == 1 else "Everyone agrees"
-        count = len({result["test"] for result in results})
+        ran = Counter(result["consumer"] for result in results)
+        names = [labels[consumer] for consumer in sorted(ran)]
+        who = " and ".join(names) + (" agrees" if len(ran) == 1 else " agree")
+        if len(ran) == len(labels) > 1:
+            who = "Everyone agrees"
+        count = max(ran.values())
         tests = f"all {count} tests" if count > 1 else "this test"
+        if len(set(ran.values())) > 1:  # Not every client runs every format.
+            tests = "every test they ran"
         return [(f"{who} with the spec on {tests}.", "")]
     steps = []
     shared = [
@@ -446,7 +457,7 @@ def next_steps(
         for group in groups
         if len(labels) > 1
         and len(group[0]) == len(labels)
-        and len({r.get("client") for r in group[0].values()}) == 1
+        and len({_verdict(result) for result in group[0].values()}) == 1
     ]
     if shared:
         those = "the test is" if len(shared) == 1 else "the tests are"
@@ -502,6 +513,10 @@ def pytest_terminal_summary(
     if not isinstance(terminalreporter, ShortReporter):
         return
     out = Writer(terminalreporter)
+    if terminalreporter.wrote_section or config.getoption(
+        "numprocesses", None
+    ):
+        out.line()
     if ran:
         write_report(out, terminalreporter, ran, exitstatus, config)
     for kind, path in terminalreporter.files.items():
@@ -549,7 +564,7 @@ def write_report(
                 write_crash(out, label, crashes)
     write_clients(out, results, labels, [_version(c) for c in consumers])
     out.line()
-    if exitstatus and not stats.get("failed"):
+    if exitstatus and not any({"spec", "crash"} & r.keys() for r in results):
         return  # Something else went wrong, so don't say that all is well.
     keyword = config.getoption("keyword")
     for text, option in next_steps(groups, results, labels, test_ids, keyword):

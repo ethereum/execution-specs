@@ -17,7 +17,9 @@ from ..direct.failure_report import (
     next_steps,
     parameters,
     write_clients,
+    write_crash,
     write_group,
+    write_report,
 )
 
 WANT, HAVE = "1" * 64, "c8ab" * 16
@@ -70,7 +72,7 @@ def rejected(index: int) -> List[Dict[str, Any]]:
             [],
             "rejects the block: GAS_USED_OVERFLOW or NONCE_IS_MAX",
             "accepts it",
-            "",
+            f"expected {OVERFLOW}|TransactionException.NONCE_IS_MAX",
             id="accepts_invalid_block",
         ),
         pytest.param(
@@ -88,8 +90,17 @@ def rejected(index: int) -> List[Dict[str, Any]]:
             [],
             "ends on block 111111…",
             "ends on block c8abc8…",
-            "",
+            f"want: {WANT}, have: {HAVE}",
             id="other_last_block",
+        ),
+        pytest.param(
+            blocks(None),
+            f"want: {WANT}, have: {HAVE} in test[index_{2**256 - 1}]",
+            [],
+            "ends on block 111111…",
+            "ends on block c8abc8…",
+            f"want: {WANT}, have: {HAVE} in test[index_{2**256 - 1}]",
+            id="long_number_is_no_hash",
         ),
         pytest.param(
             state(),
@@ -97,7 +108,7 @@ def rejected(index: int) -> List[Dict[str, Any]]:
             None,
             f"ends on state {WANT}",
             f"ends on state {WANT[:-1]}0",
-            "",
+            f"got {WANT[:-1]}0, want {WANT}",
             id="hashes_that_start_alike_are_shown_in_full",
         ),
         pytest.param(
@@ -231,7 +242,7 @@ def test_output(screen: StringIO, out: Writer) -> None:
         " · ↗ EIP-1 https://example.org/eip-1.md\n"
         "├─ geth    accepts it\n"
         "└─ erigon  rejects it\n"
-        "           gas limit reached in 0xc8abc8…\n"
+        f"           gas limit reached in 0x{HAVE}\n"
         "\n"
         "✓ geth    2 passed            1.17\n"
         "✗ erigon  1 passed  1 failed  3.10\n"
@@ -262,3 +273,98 @@ def test_next_steps(geth: str | None, erigon: str | None, hint: str) -> None:
     assert any(text.startswith(hint) for text in texts)
     same = [text for text in texts if "say the same" in text]
     assert bool(same) == bool(geth and erigon)
+
+
+@pytest.mark.parametrize(
+    "geth,erigon,same",
+    [
+        pytest.param({}, {"detail": "other words"}, True, id="same_block"),
+        pytest.param({}, {"spec": "accepts block 2"}, False, id="other_block"),
+        pytest.param(
+            {"client": "disagrees", "detail": "bad nonce"},
+            {"client": "disagrees", "detail": "disk full"},
+            False,
+            id="unclear_reasons",
+        ),
+    ],
+)
+def test_same_verdict(
+    geth: Dict[str, Any], erigon: Dict[str, Any], same: bool
+) -> None:
+    """Clients say the same only if they disagree with the same thing."""
+    results = [result(0, 0, "bad") | geth, result(1, 0, "bad") | erigon]
+    groups = group_failures(results)
+    steps = next_steps(groups, results, ["geth", "erigon"], [], "")
+    assert any("say the same" in text for text, _ in steps) == same
+
+
+def test_clients_fail_on_different_blocks(
+    screen: StringIO, out: Writer
+) -> None:
+    """Say what the spec expects of each client if that differs."""
+    other = {"spec": "rejects block 2", "client": "accepts it", "detail": ""}
+    group = group_failures([result(0, 0, "bad"), result(1, 0, "") | other])[0]
+    write_group(out, group, ["geth", "erigon"], "abc", show_format=False)
+    lines = screen.getvalue().splitlines()
+    assert "├─ geth    rejects it" in lines
+    assert "└─ erigon  accepts it · spec rejects block 2" in lines
+
+
+def test_dead_worker_is_no_success(screen: StringIO, out: Writer) -> None:
+    """Don't say that all is well if a test failed without a result."""
+    passed = SimpleNamespace(consume_result=result(0, 0, None))
+    client = SimpleNamespace(client_name="geth", version=lambda: "1.17")
+    config = SimpleNamespace(
+        fixture_consumers=[client],
+        test_cases=[],
+        getoption=lambda _: "",
+    )
+    for failed, agrees in (([], True), ([SimpleNamespace()], False)):
+        reporter = SimpleNamespace(stats={"failed": failed})
+        write_report(
+            out,
+            cast(TerminalReporter, reporter),
+            [passed],
+            len(failed),
+            cast(pytest.Config, config),
+        )
+        assert ("geth agrees with the spec" in screen.getvalue()) == agrees
+        screen.seek(0)
+        screen.truncate()
+
+
+def test_client_messages_are_complete(screen: StringIO, out: Writer) -> None:
+    """Never shorten what a client says, as any part may be the reason."""
+    lines = [f"hash 0x{HAVE}", "  at first", *map(str, range(50))]
+    message = "\n".join(lines)
+    group = group_failures([result(0, 0, message)])[0]
+    write_group(out, group, ["geth"], "abc", show_format=False)
+    write_crash(out, "geth", [result(0, 0, None) | {"crash": message}])
+    written = [line.strip() for line in screen.getvalue().splitlines()]
+    for line in lines:
+        assert written.count(line.strip()) == 2
+
+
+def test_stack_trace_is_left_out(screen: StringIO, out: Writer) -> None:
+    """Leave out a stack trace after the message, and say so."""
+    message = "bad hash\n   at A.B(C c) in d.cs:line 1\n   at E.F()\n"
+    group = group_failures([result(0, 0, message)])[0]
+    write_group(out, group, ["geth"], "abc", show_format=False)
+    lines = [line.strip() for line in screen.getvalue().splitlines()]
+    assert lines[-3:] == [
+        "bad hash",
+        "… stack trace left out, add -v to see it",
+        "",
+    ]
+
+
+def test_clients_that_run_fewer_tests(screen: StringIO, out: Writer) -> None:
+    """Don't say that a client agrees on tests that it didn't run."""
+    results = [result(0, 0, None), result(0, 1, None), result(1, 0, None)]
+    labels = ["geth", "evmone", "idle"]
+    ((text, _),) = next_steps([], results, labels, [], "")
+    assert (
+        text == "geth and evmone agree with the spec on every test they ran."
+    )
+    write_clients(out, results, labels, ["", "", ""])
+    assert "! idle    0 passed" in screen.getvalue()
