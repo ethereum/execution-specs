@@ -37,7 +37,7 @@ from .clis.nethermind import Nethtest, NethtestFixtureConsumer
 from .clis.nimbus import NimbusTransitionTool
 from .ethereum_cli import CLINotFoundInPathError, UnknownCLIError
 from .filler_backend import FillerBackend
-from .fixture_consumer_tool import FixtureConsumerTool
+from .fixture_consumer_tool import FixtureConsumerTool, FixtureFailedError
 from .trace_comparators import (
     FieldExclusionTraceComparator,
     GasExhaustionTraceComparator,
@@ -72,6 +72,7 @@ __all__ = (
     "FieldExclusionTraceComparator",
     "FillerBackend",
     "FixtureConsumerTool",
+    "FixtureFailedError",
     "GasExhaustionTraceComparator",
     "GethFixtureConsumer",
     "GethTransitionTool",

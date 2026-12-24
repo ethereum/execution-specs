@@ -382,7 +382,8 @@ class GethFixtureConsumer(
                 command, result, fixture_path, debug_output_path
             )
 
-        if result.returncode != 0:
+        # Exit code 1 means a test failed; the reason is in the results.
+        if result.returncode not in (0, 1) or not result.stdout.strip():
             raise Exception(
                 f"Unexpected exit code:\n{' '.join(command)}\n\n"
                 f"Error:\n{result.stderr}"
@@ -394,13 +395,18 @@ class GethFixtureConsumer(
                 f"Unexpected result from evm blocktest: {result_json}"
             )
 
-        if any(not test_result["pass"] for test_result in result_json):
-            exception_text = "Blockchain test failed: \n" + "\n".join(
-                f"{test_result['name']}: " + test_result["error"]
-                for test_result in result_json
-                if not test_result["pass"]
+        self.raise_on_failure(
+            result_json,
+            fixture_name,
+            command=command,
+            logs=result.stderr,
+        )
+
+        if result.returncode != 0:
+            raise Exception(
+                f"Unexpected exit code:\n{' '.join(command)}\n\n"
+                f"Error:\n{result.stderr}"
             )
-            raise Exception(exception_text)
 
     @cache  # noqa
     def consume_state_test_file(
@@ -478,17 +484,8 @@ class GethFixtureConsumer(
             assert len(test_result) == 1, (
                 f"Test result for {fixture_name} missing"
             )
-            assert test_result[0]["pass"], (
-                f"State test failed: {test_result[0]['error']}"
-            )
-        else:
-            if any(not test_result["pass"] for test_result in file_results):
-                exception_text = "State test failed: \n" + "\n".join(
-                    f"{test_result['name']}: " + test_result["error"]
-                    for test_result in file_results
-                    if not test_result["pass"]
-                )
-                raise Exception(exception_text)
+            file_results = test_result
+        self.raise_on_failure(file_results, fixture_name)
 
     def consume_fixture(
         self,

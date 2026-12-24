@@ -18,6 +18,7 @@ from execution_testing.client_clis.file_utils import (
 )
 from execution_testing.client_clis.fixture_consumer_tool import (
     FixtureConsumerTool,
+    FixtureFailedError,
 )
 from execution_testing.exceptions import (
     ExceptionBase,
@@ -193,12 +194,6 @@ class EvmoneFixtureConsumerCommon:
 
             return output_data
 
-    def _failure_msg(self, file_results: Dict[str, Any]) -> str:
-        # Assumes only one test has run and there has been a failure,
-        # as asserted before.
-        failures = file_results["testsuites"][0]["testsuite"][0]["failures"]
-        return ", ".join([f["failure"] for f in failures])
-
     def consume_test(
         self,
         fixture_path: Path,
@@ -237,9 +232,11 @@ class EvmoneFixtureConsumerCommon:
         assert len(test_results) == 1, (
             f"Test result for {fixture_name} missing"
         )
-        assert "failures" not in test_results[0], (
-            f"Test failed: {test_results[0]['failures'][0]['failure']}"
-        )
+        if "failures" in test_results[0]:
+            failures = test_results[0]["failures"]
+            raise FixtureFailedError(
+                ", ".join(failure["failure"] for failure in failures)
+            )
 
 
 class EvmOneStateFixtureConsumer(
@@ -249,6 +246,7 @@ class EvmOneStateFixtureConsumer(
 ):
     """Evmone's implementation of the fixture consumer for state tests."""
 
+    client_name = "evmone-statetest"
     default_binary = Path("evmone-statetest")
     detect_binary_pattern = re.compile(r"^evmone-statetest\b")
 
@@ -289,6 +287,7 @@ class EvmOneBlockchainFixtureConsumer(
 ):
     """Evmone's implementation of the fixture consumer for blockchain tests."""
 
+    client_name = "evmone-blockchaintest"
     default_binary = Path("evmone-blockchaintest")
     detect_binary_pattern = re.compile(r"^evmone-blockchaintest\b")
 
