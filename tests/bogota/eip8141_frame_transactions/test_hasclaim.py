@@ -806,7 +806,14 @@ def test_hasclaim_without_proof_frames(
     tx = Transaction(
         sender=sender,
         nonce=1,
-        frames=[Frame.verify(), Frame.sender(target=recorder)],
+        frames=[
+            Frame.default(
+                target=Spec.SECP256K1_VERIFIER,
+                data=encode_claim(Hash(sender, left_padding=True), bytes(32)),
+            ),
+            Frame.verify(),
+            Frame.sender(target=recorder),
+        ],
     )
     state_test(pre=pre, tx=tx, post={recorder: Account(storage=storage)})
 

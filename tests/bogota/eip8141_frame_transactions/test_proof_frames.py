@@ -2312,6 +2312,7 @@ def test_default_code_without_proofs(
                 data=encode_claim(Hash(sender, left_padding=True), bytes(32)),
             ),
         )
+        frames.append(frames[0].copy(mode=Spec.MODE_SENDER))
     tx = Transaction(
         sender=sender,
         prove_sender=False,
