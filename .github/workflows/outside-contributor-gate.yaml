@@ -12,8 +12,10 @@ name: Outside contributor gate
 # expression. A maintainer overrides the gate by reopening the pull request.
 #
 # A pull request event runs the workflow of the pull request's base branch,
-# so the event only gates pull requests into the default branch. A schedule,
-# which always runs on the default branch, sweeps every other branch.
+# so the event only gates pull requests into the default branch. GitHub also
+# blocks `pull_request_target` on public repositories unless an Actions
+# policy allows it, and the run then fails at startup. A schedule, which
+# always runs on the default branch, sweeps every branch to cover both.
 
 on:
   pull_request_target:
@@ -59,7 +61,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: uv run -q .github/scripts/outside_contributor_gate.py
-      - name: Sweep pull requests into other branches
+      - name: Sweep recent pull requests
         if: github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
