@@ -37,7 +37,7 @@ from .common import CallArgs, generate_identity_call_bytecode
     pr=["https://github.com/ethereum/execution-spec-tests/pull/1344"],
     coverage_missed_reason="MPT related coverage lost, not relevant to test",
 )
-@pytest.mark.valid_from("Byzantium")
+@pytest.mark.valid_from("Frontier")
 @pytest.mark.parametrize("call_type", [Op.CALL, Op.CALLCODE])
 @pytest.mark.parametrize(
     [
@@ -123,8 +123,8 @@ def test_call_identity_precompile(
     contract_balance: int,
 ) -> None:
     """
-    Test identity precompile RETURNDATA is sized correctly based on the input
-    size.
+    Test the success of an identity precompile call by its input size, value
+    and gas.
     """
     storage = Storage()
 
@@ -149,6 +149,33 @@ def test_call_identity_precompile(
     state_test(pre=pre, post=post, tx=tx)
 
 
+@pytest.mark.valid_from("Frontier")
+@pytest.mark.parametrize("call_type", [Op.CALL, Op.CALLCODE])
+def test_identity_precompile_output(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    call_type: Op,
+) -> None:
+    """Test that the identity precompile copies its input to the output."""
+    value = int.from_bytes(range(1, 33), "big")
+
+    storage = Storage()
+    account = pre.deploy_contract(
+        Op.MSTORE(0x0, value)
+        + Op.SSTORE(
+            storage.store_next(True),
+            call_type(**CallArgs(ret_offset=0x20).model_dump()),
+        )
+        + Op.SSTORE(storage.store_next(value), Op.MLOAD(0x20))
+        + Op.STOP,
+        storage=storage.canary(),
+    )
+
+    tx = Transaction(to=account, sender=pre.fund_eoa())
+
+    state_test(pre=pre, post={account: Account(storage=storage)}, tx=tx)
+
+
 @pytest.mark.ported_from(
     [
         "https://github.com/ethereum/tests/blob/v17.1/src/GeneralStateTestsFiller/stPreCompiledContracts2/CALLCODEIdentity_5Filler.json",
@@ -157,7 +184,7 @@ def test_call_identity_precompile(
     pr=["https://github.com/ethereum/execution-spec-tests/pull/1344"],
     coverage_missed_reason="MPT related coverage lost, not relevant to test",
 )
-@pytest.mark.valid_from("Byzantium")
+@pytest.mark.valid_from("Frontier")
 @pytest.mark.parametrize("call_type", [Op.CALL, Op.CALLCODE])
 @pytest.mark.parametrize(
     [
