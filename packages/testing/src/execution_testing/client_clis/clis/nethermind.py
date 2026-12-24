@@ -109,6 +109,8 @@ class NethtestFixtureConsumer(
 ):
     """Nethermind implementation of the fixture consumer."""
 
+    client_name = "nethermind"
+
     def _build_command_with_options(
         self,
         fixture_format: FixtureFormat,
@@ -223,18 +225,10 @@ class NethtestFixtureConsumer(
             assert len(test_result) == 1, (
                 f"Test result for {fixture_name} missing"
             )
-            assert test_result[0]["pass"], (
-                f"State test '{fixture_name}' failed, "
-                f"available stderr:\n {stderr}"
-            )
-        else:
-            if any(not test_result["pass"] for test_result in file_results):
-                exception_text = "State test failed: \n" + "\n".join(
-                    f"{test_result['name']}: " + test_result["error"]
-                    for test_result in file_results
-                    if not test_result["pass"]
-                )
-                raise Exception(exception_text)
+            file_results = test_result
+        self.raise_on_failure(
+            file_results, fixture_name, command=command, logs=stderr
+        )
 
     def consume_blockchain_test(
         self,
@@ -275,12 +269,9 @@ class NethtestFixtureConsumer(
                 f"nethtest ran no test matching '{fixture_name}':\n"
                 f"{result.stdout}\n{result.stderr}"
             )
-        failures = [r for r in results if not r["pass"]]
-        if failures:
-            raise Exception(
-                "Blockchain test failed:\n"
-                + "\n".join(f"{r['name']}: {r.get('error')}" for r in failures)
-            )
+        self.raise_on_failure(
+            results, fixture_name, command=command, logs=result.stderr
+        )
 
     def consume_fixture(
         self,

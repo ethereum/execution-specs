@@ -29,7 +29,7 @@ from execution_testing.forks import Fork
 
 from ..cli_types import TransitionToolOutput
 from ..ethereum_cli import EthereumCLI
-from ..fixture_consumer_tool import FixtureConsumerTool
+from ..fixture_consumer_tool import FixtureConsumerTool, FixtureFailedError
 from ..transition_tool import (
     Profiler,
     TransitionTool,
@@ -598,7 +598,8 @@ class BesuFixtureConsumer(
                 command, result, fixture_path, debug_output_path
             )
 
-        if result.returncode != 0:
+        # Exit code 1 means a test failed; the reason is in the results.
+        if result.returncode not in (0, 1) or not result.stdout.strip():
             raise Exception(
                 f"Unexpected exit code:\n{' '.join(command)}\n\n"
                 f"Error:\n{result.stderr}"
@@ -609,7 +610,15 @@ class BesuFixtureConsumer(
         if "Failed:" in stdout:
             failed_match = re.search(r"Failed:\s+(\d+)", stdout)
             if failed_match and int(failed_match.group(1)) > 0:
-                raise Exception(f"Blockchain test failed:\n{stdout}")
+                raise FixtureFailedError(
+                    stdout.strip(), command=command, logs=result.stderr
+                )
+
+        if result.returncode != 0:
+            raise Exception(
+                f"Unexpected exit code:\n{' '.join(command)}\n\n"
+                f"Output:\n{stdout}\n\nError:\n{result.stderr}"
+            )
 
     @cache  # noqa
     def consume_state_test_file(
@@ -696,18 +705,8 @@ class BesuFixtureConsumer(
             assert len(test_result) == 1, (
                 f"Test result for {fixture_name} missing"
             )
-            assert test_result[0]["pass"], (
-                f"State test failed: "
-                f"{test_result[0].get('error', 'unknown error')}"
-            )
-        else:
-            if any(not r["pass"] for r in file_results):
-                exception_text = "State test failed: \n" + "\n".join(
-                    f"{r['name']}: " + r.get("error", "unknown error")
-                    for r in file_results
-                    if not r["pass"]
-                )
-                raise Exception(exception_text)
+            file_results = test_result
+        self.raise_on_failure(file_results, fixture_name)
 
     def consume_fixture(
         self,
