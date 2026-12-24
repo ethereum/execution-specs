@@ -181,10 +181,14 @@ class ErigonExceptionMapper(ExceptionMapper):
             r"rlp: input string too long for \*uint256.Int, "
             r"decoding into \(types\.frameTransactionRLP\)"
             r"\.Fees\.(?:FeeCap|MaxFee)$"
+            # Erigon rejects a fee that fits 256 bits but exceeds 128 bits
+            # after decoding, naming the field.
+            r"|frame transaction max fee exceeds 128 bits"
         ),
         TransactionException.PRIORITY_OVERFLOW: (
             r"rlp: input string too long for \*uint256.Int, "
             r"decoding into \(types\.frameTransactionRLP\)\.Fees\.TipCap$"
+            r"|frame transaction priority fee exceeds 128 bits"
         ),
         BlockException.RLP_STRUCTURES_ENCODING: (
             r"rlp: expected input string or byte for \*uint256.Int, "
