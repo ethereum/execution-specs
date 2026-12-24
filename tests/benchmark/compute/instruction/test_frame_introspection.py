@@ -124,11 +124,6 @@ def loop_frame_gas(
             id="txparam_current_frame_index",
         ),
         pytest.param(
-            Op.TXPARAM,
-            Op.TXPARAM(Spec.TXPARAM_STATE_GAS_LEFT),
-            id="txparam_state_gas_left",
-        ),
-        pytest.param(
             Op.FRAMEPARAM,
             sweep(
                 Op.FRAMEPARAM,

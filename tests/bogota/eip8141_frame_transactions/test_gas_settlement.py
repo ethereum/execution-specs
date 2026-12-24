@@ -2,19 +2,17 @@
 Transaction-level gas settlement tests for
 [EIP-8141: Frame Transaction](https://eips.ethereum.org/EIPS/eip-8141).
 
-A frame transaction's payer-facing `gas_used` is the post-refund execution
-usage held to the EIP-7976 calldata floor plus final attributed state gas.
-Block accounting keeps the same state dimension but counts execution before
-storage refunds, as required by EIP-7778.
+A frame transaction's payer-facing `gas_used` is the post-refund usage in
+both gas dimensions, held to the EIP-7976 calldata floor. Block accounting
+splits the two dimensions, counts execution before storage refunds, as
+required by EIP-7778, and holds the execution dimension alone to the floor.
 
-A storage refill that a frame rollback returns to its owner — by an
-atomic batch unroll or by the refilling frame's own revert — lands back
-in the spent gas, not only in the restored per-frame receipt. The
-state-dimension halves of those rollback scenarios are pinned in
-`test_state_gas.py`.
+A storage refill that is rolled back — by an atomic batch unroll or by the
+refilling frame's own revert — is charged to the payer again. The rollback
+scenarios are also covered from inside the frames in `test_state_gas.py`.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import ethereum_rlp as rlp
 import pytest
@@ -28,6 +26,7 @@ from execution_testing import (
     Fork,
     Frame,
     FrameOutcome,
+    FrameSettlement,
     Header,
     Op,
     StateTestFiller,
@@ -58,7 +57,7 @@ transaction-start value.
 """
 
 SLOT_OWNER_USED = 0x06
-"""Probe slot recording the creating frame's restored state gas attribution."""
+"""Probe slot recording the state gas the creating frame's receipt reports."""
 
 SLOT_STATUS = 0x08
 """
@@ -69,10 +68,19 @@ written.
 
 
 @pytest.mark.parametrize(
-    "with_state_write",
+    "with_state_write,binds",
     [
-        pytest.param(True, id="state_write"),
-        pytest.param(False, id="no_state_write"),
+        pytest.param(
+            True, FrameSettlement.payer_floor_binds, id="state_write"
+        ),
+        pytest.param(
+            True,
+            FrameSettlement.block_floor_binds,
+            id="state_write_block_floor",
+        ),
+        pytest.param(
+            False, FrameSettlement.payer_floor_binds, id="no_state_write"
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -90,19 +98,19 @@ def test_calldata_floor_with_state_gas(
     pre: Alloc,
     fork: Fork,
     with_state_write: bool,
+    binds: Callable[[FrameSettlement], bool],
     floor_bound: bool,
     sender_kind: str,
 ) -> None:
     """
     Bind the calldata floor on a transaction that also grows state.
 
-    The floor is compared against the execution dimension alone, so a
-    floor-bound transaction pays the floor plus its state gas in full:
-    state growth never rides free under the data floor. The frame data
-    is the fewest bytes that bind the floor, or one byte less in
-    `below_floor`, where the execution dimension binds again. An EOA
-    sender's proof frame counts toward the floor, while a contract
-    sender carries none.
+    The payer's floor is compared against the transaction's total, so the
+    state gas counts toward it, while the block's floor is compared against
+    the execution dimension alone. The frame data is the fewest bytes that
+    bind the floor, or one byte less in `below_floor`. An EOA sender's
+    proof frame counts toward the floor, while a contract sender carries
+    none.
     """
     sender: Address
     if sender_kind == "eoa":
@@ -117,9 +125,10 @@ def test_calldata_floor_with_state_gas(
     write = Op.SSTORE(
         SLOT_CREATED, 1, key_warm=False, original_value=0, new_value=1
     )
-    # Pad execution so the proof frame's bytes alone never bind the
-    # floor. The sender seeds the warm set, so its balance reads are warm.
-    padding = Op.POP(Op.BALANCE(address=sender, address_warm=True)) * 100
+    # Pad execution so the proof frame's bytes alone never bind the floor,
+    # and so the execution dimension sets the header's gas. The sender seeds
+    # the warm set, so its balance reads are warm.
+    padding = Op.POP(Op.BALANCE(address=sender, address_warm=True)) * 1000
     worker_code = (
         padding + (write if with_state_write else Bytecode()) + Op.STOP
     )
@@ -148,7 +157,10 @@ def test_calldata_floor_with_state_gas(
             ],
         ).resolve_frames(fork)
 
-    tx = floor_boundary_tx(fork, floor_bound, build)
+    tx = floor_boundary_tx(fork, floor_bound, build, binds)
+    settlement = tx.frame_settlement(fork)
+    # The premise: the header reports the execution dimension.
+    assert settlement.block_header_gas_used() > settlement.state_gas
 
     state_test(
         pre=pre,
@@ -159,6 +171,9 @@ def test_calldata_floor_with_state_gas(
                 storage={SLOT_CREATED: 1 if with_state_write else 0}
             ),
         },
+        blockchain_test_header_verify=Header(
+            gas_used=settlement.block_header_gas_used()
+        ),
     )
 
 
@@ -485,7 +500,7 @@ def test_calldata_floor_prices_frame_list_edges(
     elif container == "transaction":
         assert len(tx.rlp()) == 1 + encoded_length
     settlement = tx.frame_settlement(fork)
-    assert settlement.floor_binds()
+    assert settlement.payer_floor_binds()
     if container == "frames":
         # The frame list's payload is exactly what the floor prices: the
         # sender's proof frame, whose proof costs the proof floor rate,
@@ -560,7 +575,7 @@ def test_calldata_floor_prices_short_list_edges(
     tx = build(padding)
     assert measured(tx) == payload_length
     settlement = tx.frame_settlement(fork)
-    assert settlement.floor_binds()
+    assert settlement.payer_floor_binds()
     if container == "frames":
         # The frame list's payload is exactly what the floor prices.
         floor = fork.frame_transaction_data_floor_cost_calculator()
@@ -784,11 +799,10 @@ def test_storage_refund_settlement(
         ).resolve_frames(fork, refund=refund)
 
     def floor_binds(data_length: int) -> bool:
-        return (
-            build(data_length)
-            .frame_settlement(fork, refund=refund)
-            .floor_binds(after_refund=boundary == "post_refund")
-        )
+        settlement = build(data_length).frame_settlement(fork, refund=refund)
+        if boundary == "post_refund":
+            return settlement.payer_floor_binds()
+        return settlement.block_floor_binds()
 
     data_length = floor_binding_padding(floor_binds)
     if floor_side == "below":
@@ -830,16 +844,14 @@ def test_batch_unroll_refill_restores_spent_gas(
     fork: Fork,
 ) -> None:
     """
-    Settle a transaction whose atomic batch unroll restores a cross-frame
+    Settle a transaction whose atomic batch unroll undoes a cross-frame
     refill.
 
     An earlier frame creates a slot; a batch frame returns it to its
-    transaction-start value, refilling the creating frame's receipt; the
-    batch's terminating frame reverts, unrolling the batch. The unroll
-    restores the creating frame's full attribution and re-appends the
-    batch frames' receipts with their state gas zeroed. A later frame reads
-    the restored attribution back live, and the transaction's spent gas is
-    settled from the restored receipts.
+    transaction-start value, which refills the batch frame; the batch's
+    terminating frame reverts, unrolling the batch. The slot is back, so
+    the payer is charged its state gas in full. A later frame reads the
+    creating frame's receipt, which never changed.
     """
     sender = pre.fund_eoa()
     fresh_write_state_cost = Op.SSTORE(SLOT_CREATED, 1).state_cost(fork)
@@ -893,17 +905,14 @@ def test_batch_unroll_refill_restores_spent_gas(
         frames=[
             # Frame 1: approve execution and payment, after the proof frame.
             Frame.verify(),
-            # Frame 2: create the slot (0 -> 1), keeping its full
-            # attribution once the unroll undoes the refill applied to
-            # this receipt.
+            # Frame 2: create the slot (0 -> 1).
             Frame.default(
                 target=worker,
                 code=create_body,
                 data=(1).to_bytes(32, "big"),
             ),
             # Frame 3: open the batch and return the slot to its start
-            # value (1 -> 0), refilling frame 2's receipt. The unroll
-            # re-appends this receipt with its state gas zeroed.
+            # value (1 -> 0), refilling this frame until the unroll.
             # Frame 2's success left the worker warm.
             Frame.default(
                 flags=Spec.ATOMIC_BATCH_FLAG,
@@ -918,8 +927,7 @@ def test_batch_unroll_refill_restores_spent_gas(
                 code=reverter_code,
                 outcome=FrameOutcome.REVERT,
             ),
-            # Frame 5: read frame 2's restored attribution and frame 4's
-            # status after the unroll.
+            # Frame 5: read frame 2's state gas and frame 4's status.
             Frame.default(target=probe, code=probe_code),
         ],
     ).resolve_frames(fork)
@@ -948,16 +956,14 @@ def test_frame_revert_refill_restores_spent_gas(
     fork: Fork,
 ) -> None:
     """
-    Settle a transaction whose reverting frame restores a cross-frame
+    Settle a transaction whose reverting frame undoes a cross-frame
     refill.
 
     An earlier frame creates a slot; a later frame returns it to its
-    transaction-start value, refilling the creating frame's receipt, and
-    then reverts. The revert's rollback extends over the receipt edit,
-    restoring the creating frame's attribution, and the reverting frame's
-    own receipt reports zero state gas. A later frame reads the restored
-    attribution back live, and the transaction's spent gas is settled from
-    the restored receipts.
+    transaction-start value, which refills the later frame, and then
+    reverts. The slot is back, so the payer is charged its state gas in
+    full. A last frame reads the creating frame's receipt, which never
+    changed.
     """
     sender = pre.fund_eoa()
     fresh_write_state_cost = Op.SSTORE(SLOT_CREATED, 1).state_cost(fork)
@@ -1017,8 +1023,7 @@ def test_frame_revert_refill_restores_spent_gas(
             # Frame 1: approve execution and payment, after the proof frame.
             Frame.verify(),
             # Frame 2: create the slot (0 -> 1), storing, evaluating the
-            # branch and falling through to the trailing stop. The
-            # revert restores the refill applied to this receipt.
+            # branch and falling through to the trailing stop.
             Frame.default(
                 target=worker,
                 code=create_store,
@@ -1026,9 +1031,9 @@ def test_frame_revert_refill_restores_spent_gas(
                 + branch_control,
                 data=(1).to_bytes(32, "big"),
             ),
-            # Frame 3: return the slot to its start value (1 -> 0),
-            # refilling frame 2's receipt, then take the branch into the
-            # revert. Frame 2's success left the worker warm.
+            # Frame 3: return the slot to its start value (1 -> 0), then
+            # take the branch into the revert. Frame 2's success left the
+            # worker warm.
             Frame.default(
                 target=worker,
                 code=refill_store,
@@ -1038,8 +1043,7 @@ def test_frame_revert_refill_restores_spent_gas(
                 warm=True,
                 outcome=FrameOutcome.REVERT,
             ),
-            # Frame 4: read frame 2's restored attribution and frame 3's
-            # status after the revert.
+            # Frame 4: read frame 2's state gas and frame 3's status.
             Frame.default(target=probe, code=probe_code),
         ],
     ).resolve_frames(fork)

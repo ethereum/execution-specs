@@ -1044,7 +1044,7 @@ def total_gas_cap_frames(
     Return frames whose state budget lifts the transaction's total gas
     limit exactly onto the EIP-8037 cap, or `cap_excess` past it, with
     the execution dimension set by the standard side or by a binding
-    calldata floor.
+    calldata floor, which adds nothing to the total.
     """
     total_cap = fork.transaction_total_gas_limit_cap()
     assert total_cap is not None
@@ -1066,7 +1066,8 @@ def total_gas_cap_frames(
         frames=sized, return_cost_deducted_prior_execution=True
     ) + sum(int(frame.gas_limit) for frame in sized)
     assert (floor(frames=sized) > standard) == (anchor == "calldata_floor")
-    # The state budget adds to the total gas limit as it is.
+    # The state budget adds to the total gas limit as it is, and lifts it
+    # far above the floor.
     state_gas_limit = (
         total_cap - (intrinsic(frames=sized) - placeholder) + cap_excess
     )
@@ -1111,9 +1112,9 @@ def test_total_gas_limit_cap_from_state_gas(
 ) -> None:
     """
     Size a state gas budget so the transaction's total gas limit, its
-    execution dimension plus its state budgets, lands exactly on the
-    EIP-8037 cap, or one above it, while the execution dimension stays
-    within the EIP-7825 cap.
+    intrinsic cost plus the frames' budgets in both dimensions, lands
+    exactly on the EIP-8037 cap, or one above it, while the execution
+    dimension stays within the EIP-7825 cap.
     """
     total_cap = fork.transaction_total_gas_limit_cap()
     assert total_cap is not None

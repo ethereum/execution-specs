@@ -395,12 +395,12 @@ def test_state_gas_refill_churn(
     """
     Fill a block with frames clearing slots an earlier frame created.
 
-    The refill is credited back to the creating frame, reaching into a
-    receipt the transaction has already written.
+    The refill is credited to the clearing frame, so it lowers the gas the
+    payer is charged below the sum of the frames' receipts.
     """
     sender = pre.deploy_contract(code=APPROVE_ALL, balance=10**24)
 
-    # A refill is keyed by slot, so one contract creates and clears.
+    # A refill needs the slot it clears, so one contract creates and clears.
     def churn_code(**charge: Any) -> Bytecode:
         return (
             sum(
@@ -441,8 +441,6 @@ def test_state_gas_refill_churn(
                     data=(1).to_bytes(32, "big"),
                     gas_limit_delta=0,
                     state_gas_limit_delta=0,
-                    # Refilled by the clearing frame.
-                    state_gas_used=0,
                 ),
                 Frame.default(
                     target=churner,
@@ -452,7 +450,6 @@ def test_state_gas_refill_churn(
                     # EIP-2200 needs more than the call stipend left to SSTORE.
                     gas_limit_delta=fork.gas_costs().CALL_STIPEND + 1,
                     state_gas_limit=0,
-                    state_gas_used=0,
                 ),
             ],
         ),

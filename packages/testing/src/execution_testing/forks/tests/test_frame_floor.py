@@ -115,19 +115,28 @@ def test_floor_leaves_out_value_transfer_cost() -> None:
     )
 
 
-def test_max_gas_adds_state_budgets_to_a_binding_floor() -> None:
-    """Derive `max_gas` from the floor plus the frames' state budgets."""
+@pytest.mark.parametrize("floor_binds", [True, False])
+def test_max_gas_compares_floor_with_both_budgets(floor_binds: bool) -> None:
+    """
+    Derive `max_gas` from the larger of the floor and the intrinsic cost
+    plus the frames' budgets in both dimensions.
+    """
     fork = Bogota
-    frames = [
-        Frame.default(gas_limit=0, state_gas_limit=500_000, data=bytes(1000))
-    ]
-    floor = fork.frame_transaction_data_floor_cost_calculator()(frames=frames)
+    data = bytes(1000)
+    floor = fork.frame_transaction_data_floor_cost_calculator()(
+        frames=[Frame.default(gas_limit=0, state_gas_limit=0, data=data)]
+    )
     intrinsic = fork.frame_transaction_intrinsic_cost_calculator()
-    standard = intrinsic(
+    state_gas_limit = 1 if floor_binds else floor
+    frames = [
+        Frame.default(gas_limit=0, state_gas_limit=state_gas_limit, data=data)
+    ]
+    standard = state_gas_limit + intrinsic(
         frames=frames, return_cost_deducted_prior_execution=True
     )
-    assert floor > standard
-    assert intrinsic(frames=frames) == floor + 500_000
+    floor = fork.frame_transaction_data_floor_cost_calculator()(frames=frames)
+    assert (floor > standard) == floor_binds
+    assert intrinsic(frames=frames) == max(floor, standard)
 
 
 def test_frame_count_stands_for_empty_default_frames() -> None:

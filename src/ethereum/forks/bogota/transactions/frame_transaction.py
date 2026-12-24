@@ -650,7 +650,7 @@ class FrameTransactionValidation:
     max_gas: Uint
     """
     Inclusion anchor: the larger of `standard_gas_limit` and the
-    calldata floor plus the frames' total state gas budget.
+    calldata floor.
     """
 
     signature_hash_40: Hash40
@@ -700,10 +700,10 @@ def validate_frame_transaction(
     derived instead. The per-transaction gas cap of [EIP-7825] bounds
     the transaction's execution dimension — the larger of its intrinsic
     cost plus the frames' execution gas budgets and its calldata floor —
-    while state gas budgets are exempt from the cap. That execution
-    dimension plus the state gas budgets is the transaction's total gas
-    limit, `max_gas`, which [`TX_MAX_TOTAL_GAS_LIMIT`] ([EIP-8037])
-    bounds.
+    while state gas budgets are exempt from the cap. The transaction's
+    total gas limit, `max_gas`, is the larger of its intrinsic cost plus
+    the frames' budgets in both dimensions and its calldata floor, and
+    [`TX_MAX_TOTAL_GAS_LIMIT`] ([EIP-8037]) bounds it.
 
     [EIP-7825]: https://eips.ethereum.org/EIPS/eip-7825
     [EIP-8037]: https://eips.ethereum.org/EIPS/eip-8037
@@ -817,9 +817,10 @@ def validate_frame_transaction(
             "Derived execution gas limit exceeds TX_MAX_GAS_LIMIT"
         )
 
-    # The total gas limit adds the state gas budgets, and must fit the
-    # transaction cap of EIP-8037.
-    max_gas = max_execution_gas + total_frame_state_gas
+    # The calldata floor binds the transaction total, as for every other
+    # transaction type. The total must fit the transaction cap of
+    # EIP-8037.
+    max_gas = max(standard_gas_limit, Uint(intrinsic.calldata_floor))
     if max_gas > GasCosts.TX_MAX_TOTAL_GAS_LIMIT:
         raise TransactionGasLimitExceededError(
             "Derived gas limit exceeds TX_MAX_TOTAL_GAS_LIMIT"

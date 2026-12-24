@@ -62,10 +62,8 @@ SLOT = 0x01
 WRITTEN_VALUE = 0x42
 """Value the target contracts write to `SLOT`."""
 
-# A fresh SSTORE is charged state gas under EIP-8037 and a frame
-# transaction holds no state gas reservoir, so a writing frame needs
-# more than the default frame gas.
 WRITE_FRAME_GAS = 200_000
+"""Execution gas budget of the frames that write storage."""
 
 
 @pytest.mark.parametrize(

@@ -214,7 +214,7 @@ class FrameFailure(StrEnum):
     BALANCE_SHORT = auto()
     """The sender cannot pay the frame's value."""
     REVIVAL_STATE_GAS_SHORT = auto()
-    """Its state gas cannot pay to create the target it sends value to."""
+    """Its gas cannot pay to create the target it sends value to."""
 
     @property
     def delegated(self) -> bool:
@@ -289,6 +289,8 @@ class FrameFailure(StrEnum):
                     target=target,
                     value=1,
                     warm=warm,
+                    # Nothing left after the entry access to spill into.
+                    gas_limit_delta=0,
                     state_gas_limit=fork.gas_costs().NEW_ACCOUNT - 1,
                     state_gas_used=0,
                     outcome=FrameOutcome.HALT,

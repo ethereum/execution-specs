@@ -348,8 +348,7 @@ class EIP8141(BaseFork):
         the calldata cost of the frames' data, proofs priced by their
         length. The transaction's derived gas
         limit is the larger of the intrinsic cost plus the frame gas
-        limits in both dimensions and the calldata floor anchor plus
-        the frame state gas limits.
+        limits in both dimensions and the calldata floor.
         """
         calldata_gas_calculator = cls.calldata_gas_calculator()
         floor_cost_calculator = (
@@ -373,17 +372,12 @@ class EIP8141(BaseFork):
             if return_cost_deducted_prior_execution:
                 return intrinsic_cost
 
-            total_state_gas = sum(
-                int(frame.state_gas_limit) for frame in frame_list
-            )
-            standard_gas_limit = (
-                intrinsic_cost
-                + sum(int(frame.gas_limit) for frame in frame_list)
-                + total_state_gas
+            standard_gas_limit = intrinsic_cost + sum(
+                int(frame.gas_limit) + int(frame.state_gas_limit)
+                for frame in frame_list
             )
             return max(
-                standard_gas_limit,
-                floor_cost_calculator(frames=frame_list) + total_state_gas,
+                standard_gas_limit, floor_cost_calculator(frames=frame_list)
             )
 
         return fn

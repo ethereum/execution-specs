@@ -47,7 +47,6 @@ class TransactionParameter(UintEnum):
     BLOB_COUNT = Uint(0x07)
     FRAME_COUNT = Uint(0x09)
     CURRENT_FRAME_INDEX = Uint(0x0A)
-    STATE_GAS_LEFT = Uint(0x0B)
 
 
 @final
@@ -125,7 +124,7 @@ def approve(evm: Evm) -> None:
     # A scope with bits beyond the approval mask is never allowed.
     if scope & ~U256(APPROVE_SCOPE_MASK) != U256(0):
         raise Revert
-    if not attempt_approval(evm.tx_env, FrameFlag(Uint(scope))):
+    if not attempt_approval(evm.tx_env, evm.gas_meter, FrameFlag(Uint(scope))):
         raise Revert
 
     evm.output = Bytes(memory_read_bytes(evm.memory, offset, length))
@@ -167,9 +166,6 @@ def txparam(evm: Evm) -> None:
         value = U256(len(tx.frames))
     elif param == TransactionParameter.CURRENT_FRAME_INDEX:
         value = U256(frame_context.current_frame_index)
-    elif param == TransactionParameter.STATE_GAS_LEFT:
-        # State gas remaining in the executing frame's pool.
-        value = U256(frame_context.state_gas_left)
     else:
         raise InvalidParameter("undefined TXPARAM parameter")
 
@@ -271,10 +267,9 @@ def frameparam(evm: Evm) -> None:
 
     A frame's status and gas usage are read from its receipt, which
     exists only once the frame has completed: requesting them for the
-    current or a subsequent frame results in an exceptional halt. The
-    receipt values are live, not final — a completed frame's state gas
-    usage decreases when a later frame refills a state charge
-    attributed to it, and is restored when that refill rolls back.
+    current or a subsequent frame results in an exceptional halt. A
+    completed frame's state gas usage changes only when its atomic
+    batch is unrolled, which zeroes it.
     """
     # STACK
     frame_index = pop(evm.stack)

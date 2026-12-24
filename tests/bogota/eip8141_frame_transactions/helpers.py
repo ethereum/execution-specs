@@ -16,6 +16,7 @@ from execution_testing import (
     Bytes,
     Fork,
     Frame,
+    FrameSettlement,
     GasConsumer,
     Hash,
     Op,
@@ -64,21 +65,27 @@ def identity_gas(fork: Fork, data: bytes) -> int:
 
 
 def floor_boundary_tx(
-    fork: Fork, floor_bound: bool, build: Callable[[int], Transaction]
+    fork: Fork,
+    floor_bound: bool,
+    build: Callable[[int], Transaction],
+    binds: Callable[
+        [FrameSettlement], bool
+    ] = FrameSettlement.payer_floor_binds,
 ) -> Transaction:
     """
     Return `build`'s transaction with the fewest padding bytes that bind
-    the calldata floor, or one byte fewer when not `floor_bound`.
+    the calldata floor, or one byte fewer when not `floor_bound`. The floor
+    is the payer's, unless `binds` checks the block's.
     """
 
     def floor_binds(data_length: int) -> bool:
-        return build(data_length).frame_settlement(fork).floor_binds()
+        return binds(build(data_length).frame_settlement(fork))
 
     data_length = floor_binding_padding(floor_binds)
     if not floor_bound:
         data_length -= 1
     tx = build(data_length)
-    assert tx.frame_settlement(fork).floor_binds() == floor_bound
+    assert binds(tx.frame_settlement(fork)) == floor_bound
     return tx
 
 

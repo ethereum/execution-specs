@@ -97,7 +97,7 @@ def test_value_transfer(
             Frame.default(target=worker, code=worker_code, logs=[]),
         ],
     ).resolve_frames(fork)
-    assert not tx.frame_settlement(fork).floor_binds()
+    assert not tx.frame_settlement(fork).payer_floor_binds()
 
     post = {sender: Account(nonce=1)}
     if target_kind == "other":

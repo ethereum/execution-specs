@@ -410,18 +410,17 @@ class GasUsed:
 
     execution: Uint
     """
-    Execution gas used by the frame, not reduced by refunds. Final
-    once the frame completes.
+    Execution gas used by the frame, not reduced by refunds. It leaves
+    out the execution gas that paid for state gas, which `state`
+    includes.
     """
 
     state: Uint
     """
-    State gas attributed to the frame after all refills and rollbacks
-    applied so far. A later frame's refill of a charge this frame paid
-    lowers this amount, and an atomic batch unroll zeroes it for the
-    unrolled frames; the value is final only when the transaction
-    ends. The sum over all frames is the transaction's state gas
-    usage.
+    State gas the frame charged less the state gas it refilled,
+    whichever gas pool paid for it, so it can exceed the frame's state
+    gas limit. It is zero for a frame that refilled more than it
+    charged, and for the frames of an unrolled atomic batch.
     """
 
 
