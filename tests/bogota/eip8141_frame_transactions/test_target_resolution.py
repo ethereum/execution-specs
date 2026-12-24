@@ -42,6 +42,7 @@ from ...prague.eip7702_set_code_tx.helpers import (
 from .helpers import (
     APPROVE_ALL,
     BASE_FEE,
+    floor_padding_code,
     identity_gas,
     with_code_at_verifier,
 )
@@ -423,19 +424,22 @@ def test_frame_entry_gas_boundary(
     sender = pre.fund_eoa()
     target = pre.fund_eoa(amount=1)
 
+    frames = [
+        Frame.verify(),
+        Frame.default(
+            target=target,
+            gas_limit_delta=0 if affordable else -1,
+            outcome=FrameOutcome.SUCCESS if affordable else FrameOutcome.HALT,
+        ),
+    ]
+    worker_code = floor_padding_code(fork, frames)
+    worker = pre.deploy_contract(code=worker_code)
     tx = Transaction(
         sender=sender,
-        frames=[
-            Frame.verify(),
-            Frame.default(
-                target=target,
-                gas_limit_delta=0 if affordable else -1,
-                outcome=FrameOutcome.SUCCESS
-                if affordable
-                else FrameOutcome.HALT,
-            ),
-        ],
+        frames=[*frames, Frame.default(target=worker, code=worker_code)],
     ).resolve_frames(fork)
+    settlement = tx.frame_settlement(fork)
+    assert settlement.payer_gas_used() > settlement.calldata_floor
 
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
 

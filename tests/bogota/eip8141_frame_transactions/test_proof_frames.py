@@ -274,6 +274,11 @@ STATIC_CONSTRAINT_CASES = [
         marks=pytest.mark.exception_test,
     ),
     pytest.param(
+        "behind_a_leading_default",
+        id="behind_a_leading_default",
+        marks=pytest.mark.exception_test,
+    ),
+    pytest.param(
         "approve_payment_flag",
         id="approve_payment_flag",
         marks=pytest.mark.exception_test,
@@ -361,6 +366,13 @@ def static_constraint_tx(
                 verify,
                 body_frame,
             ]
+        case "behind_a_leading_default":
+            frames = [
+                Frame.default(target=target),
+                Frame.proof(sender),
+                verify,
+                body_frame,
+            ]
         case "approve_payment_flag":
             proof.flags = HexNumber(FrameFlag.APPROVE_PAYMENT)
         case "approve_execution_flag":
@@ -426,6 +438,7 @@ def static_constraint_tx(
         "after_verify_frame",
         "after_sender_frame",
         "between_proofs_and_default",
+        "behind_a_leading_default",
     ):
         frames = [Frame.proof(sender), proof, verify, body_frame]
 
@@ -2168,6 +2181,12 @@ def test_sig_hash_covers_proof_claims(
             marks=pytest.mark.exception_test,
         ),
         pytest.param(
+            "frame_data",
+            False,
+            id="frame_data",
+            marks=pytest.mark.exception_test,
+        ),
+        pytest.param(
             "other_key",
             False,
             id="proof_of_another_key",
@@ -2210,7 +2229,7 @@ def test_default_code_claim(
     target = body_target(pre)
     other = pre.fund_eoa(amount=0)
     proofs: List[Frame] = [Frame.proof(other), Frame.proof(sender)]
-    scopeless: List[Frame] = []
+    reverting: List[Frame] = []
     match case:
         case "first_proof":
             proofs.reverse()
@@ -2223,7 +2242,9 @@ def test_default_code_claim(
         case "no_scope":
             # The claim is proven, so only the missing scope reverts the
             # frame ahead of the approving one.
-            scopeless = [Frame.verify(flags=Spec.APPROVE_NONE)]
+            reverting = [Frame.verify(flags=Spec.APPROVE_NONE)]
+        case "frame_data":
+            reverting = [Frame.verify(data=b"\x00")]
         case "other_key":
             proofs = [Frame.proof(other)]
         case "explicit_msg":
@@ -2250,7 +2271,7 @@ def test_default_code_claim(
         sender=sender,
         frames=[
             *proofs,
-            *scopeless,
+            *reverting,
             Frame.verify(),
             body(target),
         ],
@@ -2288,7 +2309,7 @@ def test_default_code_without_proofs(
             0,
             Frame.default(
                 target=Spec.SECP256K1_VERIFIER,
-                data=Hash(sender, left_padding=True) + bytes(32),
+                data=encode_claim(Hash(sender, left_padding=True), bytes(32)),
             ),
         )
     tx = Transaction(
