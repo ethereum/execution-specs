@@ -27,6 +27,7 @@ from execution_testing import (
     Environment,
     Fork,
     Frame,
+    FrameMode,
     FrameOutcome,
     Op,
     StateTestFiller,
@@ -42,6 +43,7 @@ from ...prague.eip7702_set_code_tx.helpers import (
 from .helpers import (
     APPROVE_ALL,
     BASE_FEE,
+    floor_padding_code,
     identity_gas,
     with_code_at_verifier,
 )
@@ -397,6 +399,10 @@ def test_delegated_to_precompile_target(
     )
 
 
+@pytest.mark.with_all_frame_modes(
+    selector=lambda frame_mode: frame_mode
+    in (FrameMode.DEFAULT, FrameMode.SENDER)
+)
 @pytest.mark.parametrize(
     "affordable",
     [
@@ -408,6 +414,7 @@ def test_frame_entry_gas_boundary(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    frame_mode: FrameMode,
     affordable: bool,
 ) -> None:
     """
@@ -423,19 +430,25 @@ def test_frame_entry_gas_boundary(
     sender = pre.fund_eoa()
     target = pre.fund_eoa(amount=1)
 
-    tx = Transaction(
-        sender=sender,
-        frames=[
-            Frame.verify(),
-            Frame.default(
-                target=target,
-                gas_limit_delta=0 if affordable else -1,
-                outcome=FrameOutcome.SUCCESS
-                if affordable
-                else FrameOutcome.HALT,
-            ),
-        ],
-    ).resolve_frames(fork)
+    frames = [
+        Frame.verify(),
+        Frame(
+            mode=frame_mode,
+            target=target,
+            gas_limit_delta=0 if affordable else -1,
+            outcome=FrameOutcome.SUCCESS if affordable else FrameOutcome.HALT,
+        ),
+    ]
+    clear = Op.SSTORE(
+        SLOT_CREATED, 0, original_value=1, current_value=1, new_value=0
+    )
+    worker_code = floor_padding_code(fork, frames * 5) + clear
+    worker = pre.deploy_contract(code=worker_code, storage={SLOT_CREATED: 1})
+    frames.insert(-1, Frame.default(target=worker, code=worker_code))
+    tx = Transaction(sender=sender, frames=frames).resolve_frames(fork)
+    settlement = tx.frame_settlement(fork)
+    assert settlement.payer_gas_used() > settlement.calldata_floor
+    assert settlement.effective_refund == clear.refund(fork)
 
     state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
 
