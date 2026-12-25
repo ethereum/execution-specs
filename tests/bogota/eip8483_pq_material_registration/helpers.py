@@ -1,5 +1,6 @@
 """Helpers shared by the EIP-8483 tests."""
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,15 +11,13 @@ from execution_testing import (
     Alloc,
     BuilderPQRegistrationRequest,
     Bytecode,
-    FeeSystemContractRequest,
     Op,
+    QueuedSystemContractRequest,
     Storage,
     TransactionLog,
     ValidatorPQRegistrationRequest,
     keccak256,
 )
-
-from ...amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
 
 PQRequest = ValidatorPQRegistrationRequest | BuilderPQRegistrationRequest
 """Either PQ registration request instance."""
@@ -28,14 +27,24 @@ PQRequestClass = (
 )
 """Either request class, both of which build requests from a proof."""
 
-POP_DOMAIN = bytes(keccak256(b"leanXMSS registration proof of possession v1"))
-"""Domain separator hashed into the proof-of-possession message."""
+VALIDATOR_POP_DOMAIN = bytes(
+    keccak256(b"leanXMSS validator registration proof of possession v1")
+)
+"""Domain separator hashed into validator proof-of-possession messages."""
+
+BUILDER_POP_DOMAIN = bytes(
+    keccak256(b"leanXMSS builder registration proof of possession v1")
+)
+"""Domain separator hashed into builder proof-of-possession messages."""
 
 VERIFY_SELECTOR = bytes(keccak256(b"verify(bytes,bytes,bytes)"))[:4]
 """Solidity ABI selector for the standalone leanXMSS verifier."""
 
 VERIFIER_CALLDATA_SIZE = 2596
 """Canonical ABI-padded calldata size sent to the standalone verifier."""
+
+# Non-zero ETH values rejected by both predeploys.
+REJECTED_ETH_VALUES: tuple[int, ...] = (1, 10**18)
 
 PQ_REQUEST_CLASSES: tuple[PQRequestClass, ...] = (
     ValidatorPQRegistrationRequest,
@@ -55,6 +64,15 @@ FACTORY_DEPLOYMENT_NAMES: dict[PQRequestClass, str] = {
 """The prefix of each predeploy's `*_factory_deploy.json` file."""
 
 
+def pop_domain(request_class: PQRequestClass) -> bytes:
+    """Return the role-specific proof-of-possession domain for a contract."""
+    if request_class is ValidatorPQRegistrationRequest:
+        return VALIDATOR_POP_DOMAIN
+    if request_class is BuilderPQRegistrationRequest:
+        return BUILDER_POP_DOMAIN
+    raise TypeError(f"unsupported request class {request_class}")
+
+
 def factory_deployment_path(request_class: PQRequestClass) -> Path:
     """
     Return the file with the EIP-7997 factory deployment of
@@ -72,28 +90,81 @@ def leanxmss_verifier_factory_deployment_path() -> Path:
     return Path(__file__).parent / "leanxmss_verifier_factory_deploy.json"
 
 
-def verifier_calldata(request: PQRequest, *, chain_id: int = 1) -> bytes:
+def cross_role_calldata(
+    request_class: PQRequestClass, index: int = 0
+) -> bytes:
     """
-    Return the canonical 2,596-byte ABI payload the registration predeploys
-    send to the standalone leanXMSS verifier for `request`.
+    Reframe a valid proof of the opposite role into `request_class`'s exact
+    registration calldata length so it reaches `LEANXMSS_VERIFIER` and fails
+    on domain separation rather than calldata length.
     """
-    assert request.signature is not None, (
-        "consolidations do not invoke the leanXMSS verifier"
-    )
-    raw = request.calldata
-    bls_pubkey = raw[:48]
-    xmss_pubkey = raw[48:88]
-    sig = bytes(request.signature)
-    assert len(sig) == 2264
-    m0 = bytes(
-        keccak256(
-            POP_DOMAIN
-            + chain_id.to_bytes(32, "big")
-            + bls_pubkey
-            + xmss_pubkey
+    if request_class is ValidatorPQRegistrationRequest:
+        builder_req = BuilderPQRegistrationRequest.from_index(index)
+        assert bytes(builder_req.pq_data)[:32] != bytes(32)
+        payload = (
+            bytes(builder_req.builder_pubkey)
+            + bytes(builder_req.pq_data)
+            + bytes(40)
+            + (0x1234).to_bytes(2, "big")
+            + bytes(builder_req.signature)
         )
+        assert len(payload) == 2394
+        return payload
+    if request_class is BuilderPQRegistrationRequest:
+        val_req = ValidatorPQRegistrationRequest.from_index(index)
+        assert val_req.signature is not None
+        payload = (
+            bytes(val_req.validator_pubkey)
+            + bytes(val_req.pq_data)[:40]
+            + bytes(val_req.signature)
+        )
+        assert len(payload) == 2352
+        return payload
+    raise TypeError(f"unsupported request class {request_class}")
+
+
+def wrong_chain_request(request_class: PQRequestClass) -> PQRequest:
+    """
+    Build a registration request carrying a valid role-domain proof signed for
+    chain ID 2 (rejected on chain ID 1).
+    """
+    key = (
+        "validatorProof"
+        if request_class is ValidatorPQRegistrationRequest
+        else "builderProof"
     )
-    message = m0 + bytes(8)
+    raw = json.loads(
+        (Path(__file__).parent / "leanxmss_pop_chain_2.json").read_text()
+    )[key]
+    bls_pubkey = bytes.fromhex(raw["blsPubkey"].removeprefix("0x"))
+    xmss_pubkey = bytes.fromhex(raw["xmssPubkey"].removeprefix("0x"))
+    signature = bytes.fromhex(raw["signature"].removeprefix("0x"))
+    if request_class is ValidatorPQRegistrationRequest:
+        return ValidatorPQRegistrationRequest(
+            validator_pubkey=bls_pubkey,
+            pq_data=xmss_pubkey + bytes(40),
+            sweep_threshold=0x1234,
+            signature=signature,
+        )
+    if request_class is BuilderPQRegistrationRequest:
+        return BuilderPQRegistrationRequest(
+            builder_pubkey=bls_pubkey,
+            pq_data=xmss_pubkey,
+            signature=signature,
+        )
+    raise TypeError(f"unsupported request class {request_class}")
+
+
+def encode_verifier_calldata(
+    xmss_pubkey: bytes, message: bytes, signature: bytes
+) -> bytes:
+    """
+    Return the canonical 2,596-byte ABI payload for
+    `verify(bytes,bytes,bytes)` on the standalone leanXMSS verifier.
+    """
+    assert len(xmss_pubkey) == 40
+    assert len(message) == 40
+    assert len(signature) == 2264
     payload = (
         VERIFY_SELECTOR
         + (0x60).to_bytes(32, "big")
@@ -105,21 +176,68 @@ def verifier_calldata(request: PQRequest, *, chain_id: int = 1) -> bytes:
         + len(message).to_bytes(32, "big")
         + message
         + bytes(24)
-        + len(sig).to_bytes(32, "big")
-        + sig
+        + len(signature).to_bytes(32, "big")
+        + signature
         + bytes(8)
     )
     assert len(payload) == VERIFIER_CALLDATA_SIZE
     return payload
 
 
+def verifier_calldata(
+    request: PQRequest, *, chain_id: int = 1, domain: bytes | None = None
+) -> bytes:
+    """
+    Return the canonical 2,596-byte ABI payload the registration predeploys
+    send to the standalone leanXMSS verifier for `request`.
+    """
+    assert request.signature is not None, (
+        "consolidations do not invoke the leanXMSS verifier"
+    )
+    raw = request.calldata
+    bls_pubkey = raw[:48]
+    xmss_pubkey = raw[48:88]
+    active_domain = pop_domain(type(request)) if domain is None else domain
+    m0 = bytes(
+        keccak256(
+            active_domain
+            + chain_id.to_bytes(32, "big")
+            + bls_pubkey
+            + xmss_pubkey
+        )
+    )
+    return encode_verifier_calldata(
+        xmss_pubkey, m0 + bytes(8), bytes(request.signature)
+    )
+
+
+def log_data(record: QueuedSystemContractRequest) -> bytes:
+    """
+    Return the `LOG0` payload emitted when `record` is queued.
+
+    Validator registrations emit `sweep_threshold` big-endian (matching
+    calldata and storage), whereas `bytes(record)` encodes it little-endian
+    (matching the SSZ `uint16` dequeue output).
+    """
+    if isinstance(record, ValidatorPQRegistrationRequest):
+        return (
+            bytes(record.source_address)
+            + bytes(record.validator_pubkey)
+            + bytes(record.pq_data)
+            + record.sweep_threshold.to_bytes(2, "big")
+        )
+    if isinstance(record, BuilderPQRegistrationRequest):
+        return bytes(record)
+    raise TypeError(f"unsupported request type {type(record)}")
+
+
 def record_storage(
-    record: FeeSystemContractRequest, queue_index: int
+    record: QueuedSystemContractRequest, queue_index: int
 ) -> dict[int, int]:
     """
     Return the slots the predeploy writes for `record` at `queue_index`.
 
-    For validators, slot 0 packs `sweep_threshold (2 B) ++ 0x00 * 10 ++
+    For validators, slot 0 packs `sweep_threshold (2 B BE) ++ 0x00 * 10 ++
     source_address (20 B)` and slots 1..4 pack `validator_pubkey ++ pq_data`
     (128 B across 4 full slots). For builders, slot 0 holds `source_address`
     right-aligned and slots 1..3 pack `builder_pubkey ++ pq_data` (88 B,
@@ -128,7 +246,7 @@ def record_storage(
     """
     if isinstance(record, ValidatorPQRegistrationRequest):
         slot0 = int.from_bytes(
-            bytes(record.sweep_threshold)
+            record.sweep_threshold.to_bytes(2, "big")
             + bytes(10)
             + bytes(record.source_address),
             "big",
@@ -152,8 +270,8 @@ def record_storage(
 
 
 def seeded_records(
-    request_class: type[FeeSystemContractRequest], count: int
-) -> list[FeeSystemContractRequest]:
+    request_class: type[QueuedSystemContractRequest], count: int
+) -> list[QueuedSystemContractRequest]:
     """
     Return `count` records to put in a predeploy's pre-state, none of them
     from a source that registers in the tests. Each has a source of its own,
@@ -168,7 +286,7 @@ def seeded_records(
 
 
 def queue_storage(
-    records: Sequence[FeeSystemContractRequest], *, head: int = 0
+    records: Sequence[QueuedSystemContractRequest], *, head: int = 0
 ) -> dict[int, int]:
     """
     Return the storage of a queue whose items from `head` on are `records`,
@@ -185,23 +303,16 @@ def queue_storage(
 
 
 def registration_logs(
-    predeploy: Address, *records: FeeSystemContractRequest
+    predeploy: Address, *records: QueuedSystemContractRequest
 ) -> list[TransactionLog]:
     """
-    Return the logs of queuing `records`, each sent by its `source_address`
-    with its fee: the fee's transfer (EIP-7708), then the anonymous log of
-    the record, which leaves the proof out.
+    Return the anonymous `LOG0` logs emitted when queuing `records` (each
+    leaving the proof out and encoding validator `sweep_threshold` big-endian).
     """
-    logs: list[TransactionLog] = []
-    for record in records:
-        if record.value:
-            logs.append(
-                transfer_log(record.source_address, predeploy, record.value)
-            )
-        logs.append(
-            TransactionLog(address=predeploy, topics=[], data=bytes(record))
-        )
-    return logs
+    return [
+        TransactionLog(address=predeploy, topics=[], data=log_data(record))
+        for record in records
+    ]
 
 
 @dataclass(frozen=True)
@@ -209,14 +320,12 @@ class RelayCall:
     """
     A call that a relay makes to a predeploy, and how it has to end.
 
-    A call with `fee` set is a fee query: it must return that fee. Any other
-    call must return no data, whether it succeeds or reverts.
+    Every non-system call returns empty data, whether it succeeds or reverts.
     """
 
     data: bytes
     value: int
     success: bool
-    fee: int | None = None
     gas: int | None = None
 
 
@@ -244,8 +353,7 @@ def relay(predeploy: Address, *calls: RelayCall) -> Relay:
     """
     Return a relay that makes `calls` to `predeploy` in order, each with its
     data read from the transaction's calldata, and stores how each ended:
-    whether it succeeded, the size of its return data and, for a fee query,
-    the fee it returned.
+    whether it succeeded and the size of its return data (always zero).
     """
     storage = Storage()
     code = Bytecode()
@@ -253,26 +361,14 @@ def relay(predeploy: Address, *calls: RelayCall) -> Relay:
     for call in calls:
         size = len(call.data)
         gas = Op.GAS if call.gas is None else call.gas
-        success = int(call.success)
-        if call.fee is None:
-            code += Op.CALLDATACOPY(0, offset, size) + Op.SSTORE(
-                storage.store_next(success),
+        code += (
+            Op.CALLDATACOPY(0, offset, size)
+            + Op.SSTORE(
+                storage.store_next(int(call.success)),
                 Op.CALL(gas, predeploy, call.value, 0, size, 0, 0),
             )
-            return_size = 0
-        else:
-            assert size == 0, "a fee query has no calldata"
-            code += Op.MSTORE(0, 0) + Op.SSTORE(
-                storage.store_next(success),
-                Op.CALL(gas, predeploy, call.value, 0, 0, 0, 32),
-            )
-            return_size = 32 if call.success else 0
-        code += Op.SSTORE(storage.store_next(return_size), Op.RETURNDATASIZE)
-        if call.fee is not None:
-            code += Op.SSTORE(
-                storage.store_next(call.fee if call.success else 0),
-                Op.MLOAD(0),
-            )
+            + Op.SSTORE(storage.store_next(0), Op.RETURNDATASIZE)
+        )
         offset += size
     calldata = b"".join(call.data for call in calls)
     return Relay(code, storage, calldata, tuple(calls))

@@ -11,8 +11,8 @@ from execution_testing import (
     Block,
     BuilderPQRegistrationRequest,
     EIPChecklist,
-    FeeSystemContractRequest,
     Header,
+    QueuedSystemContractRequest,
     Requests,
     Transaction,
     TransitionFork,
@@ -33,23 +33,19 @@ REFERENCE_SPEC_VERSION = ref_spec_8483.version
 
 
 def registration_block(
-    pre: Alloc, *request_classes: type[FeeSystemContractRequest]
+    pre: Alloc, *request_classes: type[QueuedSystemContractRequest]
 ) -> Block:
-    """Return a block with one registration per class paying the fixed fee."""
+    """Return a block with one zero-value registration per class."""
     txs: list[Transaction] = []
-    requests: list[FeeSystemContractRequest] = []
+    requests: list[QueuedSystemContractRequest] = []
     for request_class in request_classes:
         sender = pre.fund_eoa()
-        request = (
-            request_class.from_index(0)
-            .copy(fee=request_class.get_fee(0))
-            .with_source_address(sender)
-        )
+        request = request_class.from_index(0).with_source_address(sender)
         txs.append(
             Transaction(
                 sender=sender,
                 to=request_class.system_contract_address,
-                value=request.value,
+                value=0,
                 data=request.calldata,
             )
         )
@@ -68,6 +64,7 @@ def registration_block(
     factory_json_path=factory_deployment_path(ValidatorPQRegistrationRequest),
     expected_deploy_address=ValidatorPQRegistrationRequest.system_contract_address,
     fail_on_empty_code=True,
+    non_payable_constructor=True,
 )
 def test_pq_validator_registration_contract_deployment(
     *,
@@ -89,6 +86,7 @@ def test_pq_validator_registration_contract_deployment(
         BuilderPQRegistrationRequest.system_contract_address
     ),
     fail_on_empty_code=True,
+    non_payable_constructor=True,
 )
 def test_pq_builder_registration_contract_deployment(
     *,
@@ -107,6 +105,7 @@ def test_pq_builder_registration_contract_deployment(
     factory_json_path=leanxmss_verifier_factory_deployment_path(),
     expected_deploy_address=Spec.LEANXMSS_VERIFIER,
     fail_on_empty_code=False,
+    non_payable_constructor=True,
 )
 def test_leanxmss_verifier_deployment(
     *,

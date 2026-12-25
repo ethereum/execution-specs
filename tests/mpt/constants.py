@@ -212,7 +212,7 @@ SIXTEEN_ADDRS_BRANCH4: Final = (
 
 # EXT_MERGE_TRIO's rule over addresses, with the first nibble free of the
 # genesis, sender and coinbase accounts on every fork from Osaka (from Bogota
-# the EIP-8483 predeploys occupy 3, 5 and 8, ruling out nibble 5).
+# the EIP-8483 predeploys occupy 5, a and d, ruling out nibble 5).
 ADDR_EXT_MERGE_TRIO: Final = (65888, 66716, 65550)
 
 # Smallest addresses outside TWO_ADDRS_EXT4 sharing exactly 1 and exactly
@@ -223,7 +223,7 @@ TWO_ADDRS_EXT4_SIBLING_DEPTH3: Final = 68252
 # EXT_ABOVE_DEEP_BRANCH's rule over addresses, with n restricted to 1 or
 # e: the first nibbles n and n + 1 must be free of the genesis, sender and
 # coinbase accounts on every fork from Osaka (from Bogota the EIP-8483
-# predeploys occupy 3, 5 and 8). Prefixes 10, 1f0, 1f8, 201b4 (x2), 201b0,
+# predeploys occupy 5, a and d). Prefixes 10, 1f0, 1f8, 201b4 (x2), 201b0,
 # 201c; the sibling 200.
 ADDR_EXT_ABOVE_DEEP_BRANCH: Final = (
     65613,

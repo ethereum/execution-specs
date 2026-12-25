@@ -18,10 +18,10 @@ from execution_testing import (
     BuilderDepositRequest,
     BuilderExitRequest,
     Bytes,
-    DynamicFeeSystemContractRequest,
     EIPChecklist,
     EngineAPIError,
     Environment,
+    FeeSystemContractRequest,
     Hash,
     Header,
     Op,
@@ -263,7 +263,7 @@ def test_fork_transition_bal_size_constraint(
 
 
 def _single_request_queue_expectation(
-    request_class: Type[DynamicFeeSystemContractRequest],
+    request_class: Type[FeeSystemContractRequest],
     enqueue_index: int,
     system_call_index: int,
     post_balance: int,

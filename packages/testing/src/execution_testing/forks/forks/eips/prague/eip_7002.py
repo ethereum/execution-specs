@@ -14,7 +14,7 @@ from execution_testing.base_types import Address, BLSPublicKey, HexNumber
 from ....base_fork import BaseFork, SystemCallPhase
 from ....bytecode import load_contract_bytecode
 from ....requests import (
-    DynamicFeeSystemContractRequest,
+    FeeSystemContractRequest,
     SystemContractRequest,
 )
 
@@ -26,7 +26,7 @@ WITHDRAWAL_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
 )
 
 
-class WithdrawalRequest(DynamicFeeSystemContractRequest):
+class WithdrawalRequest(FeeSystemContractRequest):
     """Withdrawal request (EIP-7002)."""
 
     source_address: Address = Address(0)

@@ -18,6 +18,7 @@ from execution_testing import (
     FeeSystemContractRequest,
     Header,
     Op,
+    QueuedSystemContractRequest,
     Requests,
     SystemContractRequest,
     Transaction,
@@ -243,22 +244,22 @@ def test_system_contract_errors() -> None:
 
 
 @pytest.mark.with_all_system_contract_request_types(
-    selector=lambda cls: issubclass(cls, FeeSystemContractRequest)
+    selector=lambda cls: issubclass(cls, QueuedSystemContractRequest)
 )
 @EIPChecklist.SystemContract.Test.ContractSubstitution.Logs()
 def test_system_contract_logs(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[QueuedSystemContractRequest],
 ) -> None:
     """
     Replace a request predeploy with code that logs before returning a
     record: the block stays valid, the record is dequeued, and the log
     reaches neither a receipt nor the block's logs bloom.
     """
-    queued_request = request_class.from_index(0).copy(
-        fee=request_class.get_fee(0)
-    )
+    queued_request = request_class.from_index(0)
+    if isinstance(queued_request, FeeSystemContractRequest):
+        queued_request = queued_request.copy(fee=queued_request.get_fee(0))
     record = bytes(queued_request)
     pre[queued_request.system_contract_address] = Account(
         code=Om.MSTORE(record, 0)
@@ -290,7 +291,7 @@ def test_system_contract_logs(
 
 
 @pytest.mark.with_all_system_contract_request_types(
-    selector=lambda cls: issubclass(cls, FeeSystemContractRequest)
+    selector=lambda cls: issubclass(cls, QueuedSystemContractRequest)
 )
 @pytest.mark.parametrize(
     "length_delta",
@@ -301,7 +302,7 @@ def test_system_contract_logs(
 def test_partial_request_records(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[QueuedSystemContractRequest],
     length_delta: int | None,
 ) -> None:
     """Commit raw system-call output without parsing or truncating records."""

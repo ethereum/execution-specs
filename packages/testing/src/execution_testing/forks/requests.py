@@ -4,10 +4,10 @@ Execution-layer request types.
 `RequestBase` serializes a request to its on-chain bytes and `Requests`
 aggregates them into the EIP-7685 requests hash. A `SystemContractRequest`
 also knows how to trigger the request through its system contract. Queued
-fee-charging requests subclass `FeeSystemContractRequest`, split into
-`DynamicFeeSystemContractRequest` (EIP-1559-style excess fee controller) and
-`FixedFeeSystemContractRequest` (constant per-request fee). Each fork defines
-its request classes next to the EIP that introduces them.
+requests subclass `QueuedSystemContractRequest` (EIP-8483 directly for
+fee-less queues, and `FeeSystemContractRequest` for EIP-1559-style
+excess-fee queues such as EIP-7002, EIP-7251, and EIP-8282). Each fork
+defines its request classes next to the EIP that introduces them.
 """
 
 from abc import abstractmethod
@@ -80,21 +80,22 @@ class SystemContractRequest(RequestBase, CamelModel):
         ...
 
 
-class FeeSystemContractRequest(SystemContractRequest):
+class QueuedSystemContractRequest(SystemContractRequest):
     """
-    A `SystemContractRequest` whose system contract queues the requests for
-    the post-execution system call to dequeue, charging a fee per request.
+    A `SystemContractRequest` whose system contract queues requests in state
+    for the post-execution system call to dequeue.
 
-    Subclasses set the contract address, the per-block cap, the fee rule and
-    the record width, and implement `from_index` to build a request from a
-    sequential index. Slot 0 acts as the queue inhibitor (also holding excess
-    on dynamic-fee queues), head and tail live at `queue_head_slot` and
+    Subclasses set the contract address, the per-block cap and the record
+    width, and implement `from_index` to build a request from a sequential
+    index. Slot 0 acts as the queue inhibitor (also holding excess on
+    fee-charging queues), head and tail live at `queue_head_slot` and
     `queue_tail_slot`, and queued records occupy `slots_per_request`
     consecutive slots from `queue_offset` onward.
-    """
 
-    fee: int = 0
-    """Fee (in wei) paid to the system contract to enqueue the request."""
+    Fee-less queued contracts (EIP-8483) subclass this directly: they charge
+    no fee (`value == 0`), expose no fee getter, leave slot 1 unused, and
+    touch only slots 0, 2 and 3 on an empty system call.
+    """
 
     max_per_block: ClassVar[int]
     """Maximum number of requests dequeued into a single block."""
@@ -113,46 +114,22 @@ class FeeSystemContractRequest(SystemContractRequest):
 
     @property
     def value(self) -> int:
-        """The value of the triggering call is the fee."""
-        return self.fee
+        """Return zero for fee-less queued request contracts."""
+        return 0
 
     @classmethod
-    @abstractmethod
-    def get_fee(cls, excess: int = 0) -> int:
-        """Return the fee charged for the given excess request count."""
-        ...
-
-    @classmethod
-    @abstractmethod
-    def get_excess(cls, previous_excess: int, count: int) -> int:
-        """Return the new excess after a block processing `count` requests."""
-        ...
-
-    @classmethod
-    @abstractmethod
-    def get_enqueue_fee(cls, excess: int, queued: int) -> int:
-        """
-        Return the fee a request must pay while `excess` is stored, after
-        `queued` requests in its block.
-        """
-        ...
-
-    @classmethod
-    def get_enqueue_fees(cls, count: int) -> List[int]:
-        """
-        Return the fee each of `count` requests enqueued in one block must pay
-        when no excess is stored.
-        """
-        return [cls.get_enqueue_fee(0, queued) for queued in range(count)]
-
-    @classmethod
-    @abstractmethod
     def header_slots(cls) -> List[int]:
         """
         Return the sorted header storage slots read or written by an idle
         queue's post-execution system call.
         """
-        ...
+        return sorted(
+            {
+                cls.inhibitor_slot,
+                cls.queue_head_slot,
+                cls.queue_tail_slot,
+            }
+        )
 
     @classmethod
     def empty_block_bal_item_count(cls) -> int:
@@ -169,13 +146,16 @@ class FeeSystemContractRequest(SystemContractRequest):
         return list(range(first, first + count * cls.slots_per_request))
 
 
-class DynamicFeeSystemContractRequest(FeeSystemContractRequest):
+class FeeSystemContractRequest(QueuedSystemContractRequest):
     """
-    A `FeeSystemContractRequest` whose fee grows with the per-block excess
+    A `QueuedSystemContractRequest` whose fee grows with the per-block excess
     request count via `fake_exponential` (EIP-7002, EIP-7251, EIP-8282).
 
     Excess, per-block count, queue head and queue tail occupy slots 0..3.
     """
+
+    fee: int = 0
+    """Fee (in wei) paid to the system contract to enqueue the request."""
 
     target_per_block: ClassVar[int]
     """Target requests per block; excess above this raises the fee."""
@@ -188,6 +168,11 @@ class DynamicFeeSystemContractRequest(FeeSystemContractRequest):
 
     excess_slot: ClassVar[int] = 0
     count_slot: ClassVar[int] = 1
+
+    @property
+    def value(self) -> int:
+        """The value of the triggering call is the fee."""
+        return self.fee
 
     @classmethod
     def get_fee(cls, excess: int = 0) -> int:
@@ -218,6 +203,14 @@ class DynamicFeeSystemContractRequest(FeeSystemContractRequest):
         )
 
     @classmethod
+    def get_enqueue_fees(cls, count: int) -> List[int]:
+        """
+        Return the fee each of `count` requests enqueued in one block must pay
+        when no excess is stored.
+        """
+        return [cls.get_enqueue_fee(0, queued) for queued in range(count)]
+
+    @classmethod
     def get_n_fee_increments(cls, n: int) -> List[int]:
         """Get the first N excess request counts that increase the fee."""
         excess_request_counts: List[int] = []
@@ -238,48 +231,6 @@ class DynamicFeeSystemContractRequest(FeeSystemContractRequest):
             {
                 cls.excess_slot,
                 cls.count_slot,
-                cls.queue_head_slot,
-                cls.queue_tail_slot,
-            }
-        )
-
-
-class FixedFeeSystemContractRequest(FeeSystemContractRequest):
-    """
-    A `FeeSystemContractRequest` whose system contract charges a constant
-    `fixed_fee` for every request (EIP-8483).
-
-    Slot 0 holds only the inhibitor flag and slot 1 is unused, so the system
-    call touches only slots 0, 2 and 3 on an empty queue.
-    """
-
-    fixed_fee: ClassVar[int]
-    """Constant fee (in wei) charged for every request."""
-
-    @classmethod
-    def get_fee(cls, excess: int = 0) -> int:
-        """Return the fixed fee."""
-        del excess
-        return cls.fixed_fee
-
-    @classmethod
-    def get_excess(cls, previous_excess: int, count: int) -> int:
-        """Fixed-fee contracts track no excess request count."""
-        del previous_excess, count
-        return 0
-
-    @classmethod
-    def get_enqueue_fee(cls, excess: int, queued: int) -> int:
-        """Return the fixed fee, independent of excess or queued count."""
-        del excess, queued
-        return cls.fixed_fee
-
-    @classmethod
-    def header_slots(cls) -> List[int]:
-        """Return the inhibitor, head and tail slots, ascending."""
-        return sorted(
-            {
-                cls.inhibitor_slot,
                 cls.queue_head_slot,
                 cls.queue_tail_slot,
             }
