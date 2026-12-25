@@ -6,7 +6,7 @@ Bogota pre-allocates the runtime bytecode of the two EIP-8483 registration
 predeploys and the standalone leanXMSS verifier they call via `STATICCALL`.
 All three come from `ethereum/sys-asm#64` (`a20561b0`), with the verifier
 vendored verbatim from `ethereum/lean-xmss` `v0.2` (`85ea0cc2`), matching
-`ethereum/EIPs#12998` (`abd19634`, `hegota-devnet-2`). Once those PRs merge,
+`ethereum/EIPs#12998` (`f0f4e775`, `hegota-devnet-2`). Once those PRs merge,
 re-pin the commits below, `ref_spec_8483` in
 `tests/bogota/eip8483_pq_material_registration/spec.py`, and
 `ethpandaops/ethereum-genesis-generator`:
