@@ -401,9 +401,7 @@ def _serve_peer(step: ServePeerStep) -> str:
 
 
 def _await_head(step: AwaitHeadStep) -> str:
-    text = (
-        f"the client syncs from the peer until latest is {_label(step.latest)}"
-    )
+    text = f"the client syncs until latest is {_label(step.latest)}"
     return f"{_method('awaitHead')} {text}"
 
 
