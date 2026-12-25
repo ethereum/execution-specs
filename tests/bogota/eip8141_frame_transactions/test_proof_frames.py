@@ -1063,14 +1063,11 @@ def test_protocol_verifier_zero_msg_lengths(
     expect_outcome(state_test, pre, fork, sender, target, tx, valid)
 
 
-CLAIM_FAILURES = [
+REPRESENTATIVE_CLAIM_FAILURES = [
     *(
         variant.param()
         for variant in (
-            Secp256k1Proof.SHORT_S_ENCODING,
-            Secp256k1Proof.RECOVERY_ID_2,
             Secp256k1Proof.OTHER_KEY,
-            LeanSphincsProof.SHORT,
             LeanSphincsProof.OTHER_KEY,
         )
     ),
@@ -1079,6 +1076,23 @@ CLAIM_FAILURES = [
         id="secp256k1-budget_one_short",
         marks=pytest.mark.exception_test,
     ),
+]
+"""
+Failing claims, decidable without state, that only running the verifier
+or metering its gas can reject: one under another key for each protocol
+verifier, and one budgeted a gas short.
+"""
+
+CLAIM_FAILURES = [
+    *(
+        variant.param()
+        for variant in (
+            Secp256k1Proof.SHORT_S_ENCODING,
+            Secp256k1Proof.RECOVERY_ID_2,
+            LeanSphincsProof.SHORT,
+        )
+    ),
+    *REPRESENTATIVE_CLAIM_FAILURES,
 ]
 """
 Protocol verifier proof frames whose claims do not hold, decidable
@@ -1098,19 +1112,28 @@ Ways running the frames of a transaction invalidates it: a proof frame
 whose claim does not hold, or a failing `VERIFY` frame.
 """
 
-STATIC_VIOLATIONS = [
+PROOF_FRAME_STATIC_VIOLATIONS = [
     pytest.param("proof_state_gas", id="proof_frame_with_state_gas"),
     pytest.param("proof_flags", id="proof_frame_with_flags"),
+    pytest.param("proof_value", id="proof_frame_with_value"),
     pytest.param("proof_zero_key", id="proof_frame_with_zero_key"),
     pytest.param("proof_long_key", id="proof_frame_with_long_key"),
+]
+"""
+Static constraints broken on the last of the leading proof frames after
+a failing claim, so a client that checks them only as each proof frame
+starts fails the claim first.
+"""
+
+POST_VERIFY_STATIC_VIOLATIONS = [
     pytest.param("proof_after_verify", id="proof_frame_after_verify"),
     pytest.param("atomic_flag_on_last_frame", id="atomic_flag_on_last_frame"),
 ]
 """
-Static constraints a transaction breaks, each on a frame running after
-any failing claim, so a client that checks the constraint only as that
-frame starts fails the claim first: a proof frame after the claims, one
-out of order after the `VERIFY` frame, or the last frame.
+Static constraints broken on a frame after the `VERIFY` frame (an
+out-of-order proof frame or the last frame), so a client that checks
+them only as each frame starts fails any earlier claim or `VERIFY`
+frame first.
 """
 
 
@@ -1162,6 +1185,10 @@ def frame_failure_tx(
             late = Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
             late.flags = HexNumber(FrameFlag.APPROVE_PAYMENT)
             frames.insert(len(proofs), late)
+        case "proof_value":
+            late = Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
+            late.value = HexNumber(1)
+            frames.insert(len(proofs), late)
         case "proof_zero_key":
             late = Frame.proof(
                 pre.fund_eoa(amount=0), key=bytes(32), msg=DIGEST
@@ -1188,7 +1215,7 @@ def frame_failure_tx(
     return sender, target, tx
 
 
-@pytest.mark.parametrize("static_violation", STATIC_VIOLATIONS)
+@pytest.mark.parametrize("static_violation", POST_VERIFY_STATIC_VIOLATIONS)
 @pytest.mark.parametrize("failure", FRAME_FAILURES)
 def test_static_constraint_checked_before_frames(
     state_test: StateTestFiller,
@@ -1198,14 +1225,15 @@ def test_static_constraint_checked_before_frames(
     static_violation: str,
 ) -> None:
     """
-    Reject a transaction breaking a static constraint for that
-    violation, even when running its frames would also invalidate it.
+    Reject a transaction breaking a static constraint after the `VERIFY`
+    frame for that violation, even when running an earlier claim or
+    `VERIFY` frame would also invalidate it.
     """
     sender, target, tx = frame_failure_tx(pre, failure, static_violation)
     expect_outcome(state_test, pre, fork, sender, target, tx, False)
 
 
-@pytest.mark.parametrize("static_violation", STATIC_VIOLATIONS)
+@pytest.mark.parametrize("static_violation", POST_VERIFY_STATIC_VIOLATIONS)
 @pytest.mark.parametrize("failure", CLAIM_FAILURES)
 def test_static_constraint_checked_before_frames_transaction(
     transaction_test: TransactionTestFiller,
@@ -1220,6 +1248,43 @@ def test_static_constraint_checked_before_frames_transaction(
     itself rather than on a block containing it, for the claims a client
     can check without state; sharing the state test's helper keeps these
     expectations checked against the reference spec.
+    """
+    _, _, tx = frame_failure_tx(pre, failure, static_violation)
+    transaction_test(pre=pre, tx=tx.resolve_frames(fork))
+
+
+@pytest.mark.parametrize("static_violation", PROOF_FRAME_STATIC_VIOLATIONS)
+@pytest.mark.parametrize("failure", REPRESENTATIVE_CLAIM_FAILURES)
+def test_proof_frame_rule_checked_before_claims(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    failure: ProofVariant | str,
+    static_violation: str,
+) -> None:
+    """
+    Reject a transaction whose last proof frame breaks a static rule for
+    that violation, even when an earlier proof frame's claim fails.
+    """
+    sender, target, tx = frame_failure_tx(pre, failure, static_violation)
+    expect_outcome(state_test, pre, fork, sender, target, tx, False)
+
+
+@pytest.mark.parametrize("static_violation", PROOF_FRAME_STATIC_VIOLATIONS)
+@pytest.mark.parametrize("failure", REPRESENTATIVE_CLAIM_FAILURES)
+def test_proof_frame_rule_checked_before_claims_transaction(
+    transaction_test: TransactionTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    failure: ProofVariant | str,
+    static_violation: str,
+) -> None:
+    """
+    Assert the static-violation verdicts of
+    `test_proof_frame_rule_checked_before_claims` on the transaction
+    itself rather than on a block containing it; sharing the state
+    test's helper keeps these expectations checked against the reference
+    spec.
     """
     _, _, tx = frame_failure_tx(pre, failure, static_violation)
     transaction_test(pre=pre, tx=tx.resolve_frames(fork))
