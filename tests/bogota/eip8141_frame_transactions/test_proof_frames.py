@@ -67,14 +67,17 @@ from .proof_helpers import (
     P256_SIGNER,
     SECP256K1_NON_RESIDUE_R,
     SECP256K1N,
+    SECP256K1P,
     WIDE_DIGEST,
     LeanSphincsVector,
     has_claim,
     high_s_complement,
     p256_key,
     protocol_verifier_proof,
-    secp256k1_half_order_proof,
     secp256k1_proof_with_nonce,
+    secp256k1_proof_with_recovery_id_2,
+    secp256k1_proof_with_s,
+    secp256k1_recovered_proof,
     signed_digest,
     tampered_secp256k1,
 )
@@ -523,27 +526,34 @@ class ProofVariant(StrEnum):
         """Return the proof frame of this case."""
         raise NotImplementedError
 
+    def param(self) -> ParameterSet:
+        """Return this case's parameter, an exception test if invalid."""
+        return pytest.param(
+            self,
+            id=f"{self.verifier_name()}-{self}",
+            marks=[] if self.valid else [pytest.mark.exception_test],
+        )
+
     @classmethod
     def params(cls) -> List[ParameterSet]:
-        """Return a parameter for each case, an exception test if invalid."""
-        return [
-            pytest.param(
-                variant,
-                id=f"{cls.verifier_name()}-{variant}",
-                marks=[] if variant.valid else [pytest.mark.exception_test],
-            )
-            for variant in cls
-        ]
+        """Return a parameter for each case."""
+        return [variant.param() for variant in cls]
 
 
 class Secp256k1Proof(ProofVariant):
-    """Proofs of `DIGEST` signed by the signer with secp256k1."""
+    """
+    Proofs of `DIGEST` signed with secp256k1 by the signer, except in the
+    cases whose signature fixes its own key, which ignore the signer.
+    """
 
     VALID = "valid"
+    R_ONE = "r_one"
+    S_ONE = "s_one"
     S_HALF_ORDER = "s_half_order"
     V_2 = "v_2"
     V_27 = "v_27"
     V_PLUS_27 = "v_plus_27"
+    RECOVERY_ID_2 = "recovery_id_2"
     R_ZERO = "r_zero"
     R_ORDER = "r_order"
     R_NOT_ON_CURVE = "r_not_on_curve"
@@ -553,6 +563,7 @@ class Secp256k1Proof(ProofVariant):
     FLIPPED_V = "flipped_v"
     SHORT = "short"
     LONG = "long"
+    SHORT_S_ENCODING = "short_s_encoding"
     OTHER_KEY = "other_key"
     UNPADDED_KEY_HIGH_BYTES = "unpadded_key_high_bytes"
     OTHER_MSG = "other_msg"
@@ -573,10 +584,15 @@ class Secp256k1Proof(ProofVariant):
     @property
     def valid(self) -> bool:
         """Return whether the proof holds."""
-        return self in (Secp256k1Proof.VALID, Secp256k1Proof.S_HALF_ORDER)
+        return self in (
+            Secp256k1Proof.VALID,
+            Secp256k1Proof.R_ONE,
+            Secp256k1Proof.S_ONE,
+            Secp256k1Proof.S_HALF_ORDER,
+        )
 
     def __call__(self, signer: EOA) -> Frame:
-        """Return `signer`'s proof frame of this case."""
+        """Return the proof frame of this case."""
         frame = Frame.proof(signer, msg=DIGEST)
         proof = bytes(frame.proof_bytes)
         key = bytes(frame.proof_claim[2:34])
@@ -584,7 +600,21 @@ class Secp256k1Proof(ProofVariant):
         match self:
             case Secp256k1Proof.VALID:
                 return frame
+            case Secp256k1Proof.R_ONE:
+                # The least `r` the canonical range admits, with `s` off
+                # its own bound. No known nonce gives `r = 1`, so the key
+                # is the one the signature recovers.
+                key, proof = secp256k1_recovered_proof(v=0, r=1, s=2)
+            case Secp256k1Proof.S_ONE:
+                # The least `s` the canonical range admits.
+                key, proof = secp256k1_proof_with_s(1)
             case Secp256k1Proof.V_2:
+                # Non-overflow `r` (`r + N >= P`); `RECOVERY_ID_2` covers
+                # `r + N < P`.
+                assert (
+                    int.from_bytes(proof[1:33], "big") + SECP256K1N
+                    >= SECP256K1P
+                )
                 proof = tampered_secp256k1(proof, v=2)
             case Secp256k1Proof.V_27:
                 proof = tampered_secp256k1(proof, v=27)
@@ -592,6 +622,10 @@ class Secp256k1Proof(ProofVariant):
                 # The recovery id as `ecrecover` takes it, with the parity
                 # the signature has.
                 proof = tampered_secp256k1(proof, v=proof[0] + 27)
+            case Secp256k1Proof.RECOVERY_ID_2:
+                # A signature that recovers its key, but only with a
+                # recovery id out of range.
+                key, proof = secp256k1_proof_with_recovery_id_2()
             case Secp256k1Proof.R_ZERO:
                 proof = tampered_secp256k1(proof, r=0)
             case Secp256k1Proof.R_ORDER:
@@ -601,18 +635,36 @@ class Secp256k1Proof(ProofVariant):
             case Secp256k1Proof.S_ZERO:
                 proof = tampered_secp256k1(proof, s=0)
             case Secp256k1Proof.S_HALF_ORDER:
-                half_order_key, proof = secp256k1_half_order_proof()
-                key = bytes(half_order_key)
+                # The highest `s` the low-`s` rule admits.
+                key, proof = secp256k1_proof_with_s(SECP256K1N // 2)
             case Secp256k1Proof.S_ABOVE_HALF_ORDER:
-                proof = tampered_secp256k1(proof, s=SECP256K1N // 2 + 1)
+                # The high-`s` complement of `S_HALF_ORDER` has
+                # `s = N // 2 + 1` and still recovers its key.
+                key, proof = secp256k1_proof_with_s(SECP256K1N // 2)
+                proof = high_s_complement(proof)
+                assert (
+                    int.from_bytes(proof[33:65], "big") == SECP256K1N // 2 + 1
+                )
             case Secp256k1Proof.HIGH_S:
                 proof = high_s_complement(proof)
             case Secp256k1Proof.FLIPPED_V:
                 proof = tampered_secp256k1(proof, v=proof[0] ^ 1)
             case Secp256k1Proof.SHORT:
+                # A valid signature whose `s` ends in a zero byte, sent
+                # without that trailing byte: right-zero-padding still
+                # recovers its key.
+                key, proof = secp256k1_proof_with_s(256)
+                assert proof[64] == 0
                 proof = proof[:64]
             case Secp256k1Proof.LONG:
                 proof = proof + b"\x00"
+            case Secp256k1Proof.SHORT_S_ENCODING:
+                # A valid signature whose `s` fits in 31 bytes, sent without
+                # the leading zero byte of `s`: big-endian parsing of the
+                # short slice still recovers its key.
+                key, proof = secp256k1_proof_with_s(2**248 - 1)
+                assert proof[33] == 0
+                proof = proof[:33] + proof[34:]
             case Secp256k1Proof.OTHER_KEY:
                 key = bytes(Address(0x1234)).rjust(32, b"\x00")
             case Secp256k1Proof.UNPADDED_KEY_HIGH_BYTES:
@@ -1009,6 +1061,340 @@ def test_protocol_verifier_zero_msg_lengths(
         error=None if valid else INVALID_EXECUTION,
     )
     expect_outcome(state_test, pre, fork, sender, target, tx, valid)
+
+
+REPRESENTATIVE_CLAIM_FAILURES = [
+    *(
+        variant.param()
+        for variant in (
+            Secp256k1Proof.OTHER_KEY,
+            LeanSphincsProof.OTHER_KEY,
+        )
+    ),
+    pytest.param(
+        "budget_one_short",
+        id="secp256k1-budget_one_short",
+        marks=pytest.mark.exception_test,
+    ),
+]
+"""
+Failing claims, decidable without state, that only running the verifier
+or metering its gas can reject: one under another key for each protocol
+verifier, and one budgeted a gas short.
+"""
+
+CLAIM_FAILURES = [
+    *(
+        variant.param()
+        for variant in (
+            Secp256k1Proof.SHORT_S_ENCODING,
+            Secp256k1Proof.RECOVERY_ID_2,
+            LeanSphincsProof.SHORT,
+        )
+    ),
+    *REPRESENTATIVE_CLAIM_FAILURES,
+]
+"""
+Protocol verifier proof frames whose claims do not hold, decidable
+without state.
+"""
+
+FRAME_FAILURES = [
+    *CLAIM_FAILURES,
+    pytest.param(
+        "verify_frame_fails",
+        id="verify_frame_fails",
+        marks=pytest.mark.exception_test,
+    ),
+]
+"""
+Ways running the frames of a transaction invalidates it: a proof frame
+whose claim does not hold, or a failing `VERIFY` frame.
+"""
+
+PROOF_FRAME_STATIC_VIOLATIONS = [
+    pytest.param("proof_state_gas", id="proof_frame_with_state_gas"),
+    pytest.param("proof_flags", id="proof_frame_with_flags"),
+    pytest.param("proof_value", id="proof_frame_with_value"),
+    pytest.param("proof_zero_key", id="proof_frame_with_zero_key"),
+    pytest.param("proof_long_key", id="proof_frame_with_long_key"),
+]
+"""
+Static constraints broken on the last of the leading proof frames after
+a failing claim, so a client that checks them only as each proof frame
+starts fails the claim first.
+"""
+
+POST_VERIFY_STATIC_VIOLATIONS = [
+    pytest.param("proof_after_verify", id="proof_frame_after_verify"),
+    pytest.param("atomic_flag_on_last_frame", id="atomic_flag_on_last_frame"),
+]
+"""
+Static constraints broken on a frame after the `VERIFY` frame (an
+out-of-order proof frame or the last frame), so a client that checks
+them only as each frame starts fails any earlier claim or `VERIFY`
+frame first.
+"""
+
+
+def frame_failure_tx(
+    pre: Alloc,
+    failure: ProofVariant | str,
+    static_violation: str,
+) -> Tuple[EOA, Address, Transaction]:
+    """
+    Return a sender, the target its body writes to, and a transaction
+    whose frames fail as `failure` says and that breaks
+    `static_violation`.
+    """
+    sender = pre.fund_eoa()
+    target = body_target(pre)
+    match failure:
+        case ProofVariant():
+            proofs = [Frame.proof(sender), failure(pre.fund_eoa(amount=0))]
+        case "budget_one_short":
+            # A claim that holds, budgeted one gas short of its verifier.
+            gas_limit = (
+                PROTOCOL_VERIFIER_ENTRY_GAS
+                + VERIFIER_GAS[Spec.SECP256K1_VERIFIER]
+                - 1
+            )
+            short = Frame.proof(
+                pre.fund_eoa(amount=0), msg=DIGEST, gas_limit=gas_limit
+            )
+            proofs = [Frame.proof(sender), short]
+        case "verify_frame_fails":
+            # A claim that holds, but over an explicit digest rather than
+            # the signature hash, so the sender's default code refuses to
+            # approve.
+            proofs = [Frame.proof(sender, msg=DIGEST)]
+        case _:
+            raise ValueError(failure)
+    frames = [*proofs, Frame.verify(), body(target)]
+
+    match static_violation:
+        case "proof_state_gas":
+            # A last proof frame whose claim holds, after any that fails.
+            late = Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
+            late.state_gas_limit = HexNumber(1)
+            frames.insert(len(proofs), late)
+        case "proof_flags":
+            # Approving payment: the other flags break rules of their own
+            # here, as approving execution needs the sender as target and
+            # an atomic batch cannot run into the `VERIFY` frame.
+            late = Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
+            late.flags = HexNumber(FrameFlag.APPROVE_PAYMENT)
+            frames.insert(len(proofs), late)
+        case "proof_value":
+            late = Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
+            late.value = HexNumber(1)
+            frames.insert(len(proofs), late)
+        case "proof_zero_key":
+            late = Frame.proof(
+                pre.fund_eoa(amount=0), key=bytes(32), msg=DIGEST
+            )
+            frames.insert(len(proofs), late)
+        case "proof_long_key":
+            # A key one byte longer than a claim field may be.
+            late = Frame.proof(
+                pre.fund_eoa(amount=0),
+                key=b"\x01" * (Spec.MAX_CLAIM_FIELD_LENGTH + 1),
+                msg=DIGEST,
+            )
+            frames.insert(len(proofs), late)
+        case "proof_after_verify":
+            # After the `VERIFY` frame, so a failing one runs first too.
+            late = Frame.proof(pre.fund_eoa(amount=0), msg=DIGEST)
+            frames.insert(len(proofs) + 1, late)
+        case "atomic_flag_on_last_frame":
+            frames[-1].flags = HexNumber(FrameFlag.ATOMIC_BATCH)
+        case _:
+            raise ValueError(static_violation)
+
+    tx = Transaction(sender=sender, frames=frames, error=INVALID_FORMAT)
+    return sender, target, tx
+
+
+@pytest.mark.parametrize("static_violation", POST_VERIFY_STATIC_VIOLATIONS)
+@pytest.mark.parametrize("failure", FRAME_FAILURES)
+def test_static_constraint_checked_before_frames(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    failure: ProofVariant | str,
+    static_violation: str,
+) -> None:
+    """
+    Reject a transaction breaking a static constraint after the `VERIFY`
+    frame for that violation, even when running an earlier claim or
+    `VERIFY` frame would also invalidate it.
+    """
+    sender, target, tx = frame_failure_tx(pre, failure, static_violation)
+    expect_outcome(state_test, pre, fork, sender, target, tx, False)
+
+
+@pytest.mark.parametrize("static_violation", POST_VERIFY_STATIC_VIOLATIONS)
+@pytest.mark.parametrize("failure", CLAIM_FAILURES)
+def test_static_constraint_checked_before_frames_transaction(
+    transaction_test: TransactionTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    failure: ProofVariant | str,
+    static_violation: str,
+) -> None:
+    """
+    Assert the static-violation verdicts of
+    `test_static_constraint_checked_before_frames` on the transaction
+    itself rather than on a block containing it, for the claims a client
+    can check without state; sharing the state test's helper keeps these
+    expectations checked against the reference spec.
+    """
+    _, _, tx = frame_failure_tx(pre, failure, static_violation)
+    transaction_test(pre=pre, tx=tx.resolve_frames(fork))
+
+
+@pytest.mark.parametrize("static_violation", PROOF_FRAME_STATIC_VIOLATIONS)
+@pytest.mark.parametrize("failure", REPRESENTATIVE_CLAIM_FAILURES)
+def test_proof_frame_rule_checked_before_claims(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    failure: ProofVariant | str,
+    static_violation: str,
+) -> None:
+    """
+    Reject a transaction whose last proof frame breaks a static rule for
+    that violation, even when an earlier proof frame's claim fails.
+    """
+    sender, target, tx = frame_failure_tx(pre, failure, static_violation)
+    expect_outcome(state_test, pre, fork, sender, target, tx, False)
+
+
+@pytest.mark.parametrize("static_violation", PROOF_FRAME_STATIC_VIOLATIONS)
+@pytest.mark.parametrize("failure", REPRESENTATIVE_CLAIM_FAILURES)
+def test_proof_frame_rule_checked_before_claims_transaction(
+    transaction_test: TransactionTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    failure: ProofVariant | str,
+    static_violation: str,
+) -> None:
+    """
+    Assert the static-violation verdicts of
+    `test_proof_frame_rule_checked_before_claims` on the transaction
+    itself rather than on a block containing it; sharing the state
+    test's helper keeps these expectations checked against the reference
+    spec.
+    """
+    _, _, tx = frame_failure_tx(pre, failure, static_violation)
+    transaction_test(pre=pre, tx=tx.resolve_frames(fork))
+
+
+PROTOCOL_VERIFIER_CLAIM_SHAPE_CASES = [
+    pytest.param("empty_data", id="empty_data"),
+    pytest.param("key_31_bytes", id="key_31_bytes"),
+    pytest.param("claim_cut_short", id="claim_cut_short"),
+    pytest.param("zero_key", id="zero_key"),
+    pytest.param("zero_key_and_short_proof", id="zero_key_and_short_proof"),
+]
+"""
+Static claim-shape violations on a protocol-verifier proof frame, where
+a verifier check run first would report an execution failure instead.
+"""
+
+
+def protocol_verifier_claim_shape_tx(
+    pre: Alloc,
+    protocol_verifier: Address,
+    case: str,
+) -> Tuple[EOA, Address, Transaction]:
+    """
+    Return a sender, its body target, and a transaction whose
+    protocol-verifier proof frame violates the static claim-shape rule
+    `case`, or holds its claim alone for `claim_only`.
+    """
+    sender = pre.fund_eoa()
+    target = body_target(pre)
+    proof = digest_proof(pre, protocol_verifier)
+    claim, proof_bytes = bytes(proof.proof_claim), bytes(proof.proof_bytes)
+    key_end = Spec.CLAIM_LENGTHS_SIZE + claim[0]
+    key, msg = claim[Spec.CLAIM_LENGTHS_SIZE : key_end], claim[key_end:]
+    error = INVALID_FORMAT
+    match case:
+        case "empty_data":
+            proof.data = Bytes(b"")
+        case "key_31_bytes":
+            proof.data = Bytes(encode_claim(b"\x01" * 31, msg) + proof_bytes)
+        case "claim_cut_short":
+            # The claim's last byte is missing, with no proof after it.
+            proof.data = Bytes(claim[:-1])
+        case "zero_key":
+            proof.data = Bytes(
+                encode_claim(bytes(len(key)), msg) + proof_bytes
+            )
+        case "zero_key_and_short_proof":
+            # Also breaks the verifier's input length, catching a client
+            # that checks the verifier's input length before `key != 0`.
+            proof.data = Bytes(
+                encode_claim(bytes(len(key)), msg) + proof_bytes[:-1]
+            )
+        case "claim_only":
+            # Every static rule holds; the verifier rejects the missing
+            # proof.
+            proof.data = Bytes(claim)
+            error = INVALID_EXECUTION
+        case _:
+            raise ValueError(case)
+    tx = proving_tx(sender, target, [proof], error=error)
+    return sender, target, tx
+
+
+@pytest.mark.exception_test
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.parametrize(
+    "case",
+    [
+        *PROTOCOL_VERIFIER_CLAIM_SHAPE_CASES,
+        pytest.param("claim_only", id="claim_only"),
+    ],
+)
+def test_protocol_verifier_claim_shape_constraints(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    case: str,
+) -> None:
+    """
+    Reject a protocol-verifier proof frame whose claim breaks a static
+    rule with a format error, not a verifier failure; holding its claim
+    alone, the frame passes those rules and fails in its verifier.
+    """
+    sender, target, tx = protocol_verifier_claim_shape_tx(
+        pre, protocol_verifier, case
+    )
+    expect_outcome(state_test, pre, fork, sender, target, tx, False)
+
+
+@pytest.mark.exception_test
+@pytest.mark.with_all_protocol_verifiers
+@pytest.mark.parametrize("case", PROTOCOL_VERIFIER_CLAIM_SHAPE_CASES)
+def test_protocol_verifier_claim_shape_constraints_transaction(
+    transaction_test: TransactionTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    protocol_verifier: Address,
+    case: str,
+) -> None:
+    """
+    Assert the static-violation verdicts of
+    `test_protocol_verifier_claim_shape_constraints` on the transaction
+    itself rather than on a block containing it; sharing the state
+    test's helper keeps these expectations checked against the reference
+    spec.
+    """
+    _, _, tx = protocol_verifier_claim_shape_tx(pre, protocol_verifier, case)
+    transaction_test(pre=pre, tx=tx.resolve_frames(fork))
 
 
 @pytest.mark.parametrize(
