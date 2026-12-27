@@ -29,6 +29,7 @@ def test_point_evaluation(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     fork: Fork,
+    gas_benchmark_value: int,
 ) -> None:
     """
     Benchmark POINT EVALUATION with a different valid input in every call.
@@ -87,5 +88,6 @@ def test_point_evaluation(
             data=input_data,
         ),
         skip_gas_used_validation=True,
+        expected_opcode_count=gas_benchmark_value // loop.gas_cost(fork),
         verifications=[ReceiptStatusExpected()],
     )
