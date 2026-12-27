@@ -564,15 +564,25 @@ def test_create_code_deposit(
     # The state gas of a max-size deposit alone is above 100M.
     code_size = fork.max_code_size() // 2
 
-    # Deploy zeros with the remaining gas in the first word, to make every
-    # code in a transaction different.
-    initcode = Op.MSTORE(0, Op.GAS, new_memory_size=32) + Op.RETURN(
-        0,
-        code_size,
-        # gas accounting
-        code_deposit_size=code_size,
-        old_memory_size=32,
-        new_memory_size=code_size,
+    # Deploy zeros after the remaining gas and the sender balance. The gas is
+    # different in every call and the balance in every transaction, which
+    # makes every code in the block different.
+    initcode = (
+        Op.MSTORE(0, Op.GAS, new_memory_size=32)
+        + Op.MSTORE(
+            32,
+            Op.BALANCE(Op.ORIGIN, address_warm=True),
+            old_memory_size=32,
+            new_memory_size=64,
+        )
+        + Op.RETURN(
+            0,
+            code_size,
+            # gas accounting
+            code_deposit_size=code_size,
+            old_memory_size=64,
+            new_memory_size=code_size,
+        )
     )
     create = (
         Op.MSTORE(
@@ -620,7 +630,8 @@ def test_create_code_deposit(
         del start_iteration
         return Hash(iteration_count)
 
-    # Only the gas limit above the execution gas cap pays for the state gas.
+    # The gas limit above the execution gas cap fills the state gas reservoir,
+    # so that the state gas is not taken from the execution gas.
     gas_limit = tx_gas_limit + (create + initcode).state_cost(fork)
 
     # The CALL and the CREATE inside it each keep back 1/64 of the gas.
