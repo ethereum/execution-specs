@@ -24,6 +24,8 @@ from execution_testing import (
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
+    BuilderDepositRequest,
+    BuilderExitRequest,
     Bytecode,
     ConsolidationRequest,
     Fork,
@@ -38,6 +40,7 @@ from execution_testing import (
 from execution_testing import Macros as Om
 
 from .spec import ref_spec_7928
+from .test_block_access_lists_eip2935 import HISTORY_STORAGE_ADDRESS
 from .test_block_access_lists_eip4788 import (
     BEACON_ROOTS_ADDRESS,
     SYSTEM_ADDRESS,
@@ -992,4 +995,102 @@ def test_bal_pre_execution_call_failure_keeps_read_drops_write(
             )
         ],
         post={BEACON_ROOTS_ADDRESS: Account(storage={})},
+    )
+
+
+@pytest.mark.parametrize(
+    "phase,contracts",
+    [
+        # EIP-2935 and EIP-4788 let a client write the storage without
+        # running the code, so this only binds clients that make the call.
+        pytest.param(
+            SystemCallPhase.BEFORE_TRANSACTIONS,
+            [BEACON_ROOTS_ADDRESS, HISTORY_STORAGE_ADDRESS],
+            id="before_transactions",
+        ),
+        pytest.param(
+            SystemCallPhase.AFTER_TRANSACTIONS,
+            [
+                WITHDRAWAL_REQUEST_ADDRESS,
+                CONSOLIDATION_REQUEST_ADDRESS,
+                BuilderDepositRequest.system_contract_address,
+                BuilderExitRequest.system_contract_address,
+            ],
+            id="after_transactions",
+        ),
+    ],
+)
+@pytest.mark.pre_alloc_mutable()
+def test_bal_balance_passed_along_system_calls(
+    pre: Alloc,
+    blockchain_test: BlockchainTestFiller,
+    fork: Fork,
+    phase: SystemCallPhase,
+    contracts: list[Address],
+) -> None:
+    """
+    All system actions of a phase settle as one unit, not one by one.
+
+    Each contract, listed in call order, hands its whole balance to the
+    next. A contract paid by one step and emptied by a later one ends where
+    the index began, so it is listed without a balance change.
+    """
+    assert sorted(contracts) == _system_contracts_called(fork, phase)
+
+    amount = 10**9
+    sink = pre.fund_eoa(amount=1)
+    # `SELFDESTRUCT` moves the balance without running the receiver's code.
+    for contract, receiver in zip(
+        contracts, [*contracts[1:], sink], strict=True
+    ):
+        pre.update_account(contract, code=Op.SELFDESTRUCT(receiver))
+
+    unchanged = contracts
+    balance_changes: dict[Address, int] = {sink: 1 + amount}
+    withdrawals = []
+    if phase == SystemCallPhase.AFTER_TRANSACTIONS:
+        block_access_index = 1
+        # The withdrawal is one more step at the same index.
+        withdrawals.append(
+            Withdrawal(
+                index=0, validator_index=0, address=contracts[0], amount=1
+            )
+        )
+    else:
+        block_access_index = 0
+        pre.update_account(contracts[0], balance=amount)
+        unchanged = contracts[1:]
+        balance_changes[contracts[0]] = 0
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[],
+                withdrawals=withdrawals,
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        **{
+                            contract: BalAccountExpectation.empty()
+                            for contract in unchanged
+                        },
+                        **{
+                            address: BalAccountExpectation(
+                                balance_changes=[
+                                    BalBalanceChange(
+                                        block_access_index=block_access_index,
+                                        post_balance=balance,
+                                    )
+                                ],
+                            )
+                            for address, balance in balance_changes.items()
+                        },
+                    }
+                ),
+            )
+        ],
+        post={
+            **{contract: Account(balance=0) for contract in contracts},
+            sink: Account(balance=1 + amount),
+        },
     )
