@@ -1501,37 +1501,62 @@ def test_gas_boundary_consolidation_and_second_leaf(
 
 
 @with_both_registrations
-@pytest.mark.parametrize("percent", [40, 60, 80, 100])
+@pytest.mark.parametrize(
+    "percent,verifier_accessed,uses_all_gas",
+    [
+        # Out of gas at the call to the verifier.
+        pytest.param(20, False, True, id="percent_20"),
+        # The verifier runs out of gas, then the predeploy does.
+        pytest.param(33, True, True, id="percent_33"),
+        # The verifier runs out of gas and the predeploy reverts.
+        pytest.param(40, True, False, id="percent_40"),
+        pytest.param(60, True, False, id="percent_60"),
+        pytest.param(80, True, False, id="percent_80"),
+        pytest.param(100, True, False, id="percent_100"),
+    ],
+)
 def test_verifier_subcall_starved_out_of_gas(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
+    fork: Fork,
     request_class: PQRequestClass,
     percent: int,
+    verifier_accessed: bool,
+    uses_all_gas: bool,
 ) -> None:
     """
-    Run the predeploy's call to `LEANXMSS_VERIFIER` out of gas at several
-    depths: the registration fails and queues nothing, and the same calldata
-    is accepted once it has enough gas.
+    Give a registration too little gas for its call to `LEANXMSS_VERIFIER`:
+    it runs out at the call, or the verifier runs out with or without gas
+    left for the predeploy to revert. The registration fails and queues
+    nothing, and the same calldata is accepted once it has enough gas.
     """
     predeploy = request_class.system_contract_address
     request = request_class.from_index(1)
     gas_slot = 0x100
     storage = Storage()
+    gas_given = Op.MLOAD(Op.CALLDATASIZE)
+    registration = Op.CALL(
+        gas_given, predeploy, 0, 0, Op.CALLDATASIZE, 0, 0, address_warm=False
+    )
     # The first call measures a cold verifier call, the same one that the
     # predeploy makes. The second gives the whole registration at most that
     # much gas, so the verifier cannot finish.
     code = Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE) + Conditional(
         condition=Op.SLOAD(gas_slot),
-        if_true=Op.SSTORE(
-            storage.store_next(0),
-            Op.CALL(
-                Op.DIV(Op.MUL(Op.SLOAD(gas_slot), percent), 100),
-                predeploy,
-                0,
-                0,
-                Op.CALLDATASIZE,
-                0,
-                0,
+        if_true=Op.MSTORE(
+            Op.CALLDATASIZE,
+            Op.DIV(Op.MUL(Op.SLOAD(gas_slot), percent), 100),
+        )
+        + Op.GAS
+        + registration
+        + Op.GAS
+        # Stack: gas after the call, the call's result, gas before the call.
+        + Op.SSTORE(storage.store_next(0), Op.SWAP1)
+        + Op.SSTORE(
+            storage.store_next(uses_all_gas),
+            Op.EQ(
+                Op.ADD(gas_given, (registration + Op.GAS).gas_cost(fork)),
+                Op.SWAP1 + Op.SUB,
             ),
         )
         + Op.SSTORE(storage.store_next(0), Op.RETURNDATASIZE)
@@ -1577,7 +1602,11 @@ def test_verifier_subcall_starved_out_of_gas(
                             balance_changes=[],
                             storage_changes=[],
                         ),
-                        Spec.LEANXMSS_VERIFIER: BalAccountExpectation.empty(),
+                        Spec.LEANXMSS_VERIFIER: (
+                            BalAccountExpectation.empty()
+                            if verifier_accessed
+                            else None
+                        ),
                     }
                 ),
             ),
