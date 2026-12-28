@@ -7,8 +7,8 @@ import pytest
 from execution_testing import (
     Account,
     Alloc,
+    BalAccountAbsentValues,
     BalAccountExpectation,
-    BalBalanceChange,
     BalNonceChange,
     BalStorageSlot,
     Block,
@@ -18,9 +18,10 @@ from execution_testing import (
     BuilderPQRegistrationRequest,
     EIPChecklist,
     Environment,
-    FeeSystemContractRequest,
     Fork,
     Header,
+    Macros,
+    QueuedSystemContractRequest,
     Requests,
     Transaction,
     TransactionReceipt,
@@ -30,6 +31,7 @@ from execution_testing import (
 
 from .helpers import (
     PQRequestClass,
+    cross_role_calldata,
     queue_storage,
     record_storage,
     seeded_records,
@@ -52,7 +54,7 @@ pytestmark = [
 def test_bal_registration(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: type[FeeSystemContractRequest],
+    request_class: type[QueuedSystemContractRequest],
 ) -> None:
     """
     A registration writes the tail and the record, and the system call resets
@@ -61,7 +63,7 @@ def test_bal_registration(
     predeploy = request_class.system_contract_address
     # Index 1 gives a validator a nonzero last word, so every record slot
     # changes.
-    request = request_class.from_index(1).copy(fee=request_class.get_fee(0))
+    request = request_class.from_index(1)
     sender = pre.fund_eoa()
     record = request.with_source_address(sender)
     record_changes = [
@@ -78,7 +80,7 @@ def test_bal_registration(
                     Transaction(
                         sender=sender,
                         to=predeploy,
-                        value=request.value,
+                        value=0,
                         data=request.calldata,
                     )
                 ],
@@ -93,12 +95,7 @@ def test_bal_registration(
                             ],
                         ),
                         predeploy: BalAccountExpectation(
-                            balance_changes=[
-                                BalBalanceChange(
-                                    block_access_index=1,
-                                    post_balance=request.value,
-                                )
-                            ],
+                            balance_changes=[],
                             storage_reads=[
                                 request_class.inhibitor_slot,
                                 request_class.queue_head_slot,
@@ -111,6 +108,9 @@ def test_bal_registration(
                                 ),
                                 *record_changes,
                             ],
+                            absent_values=BalAccountAbsentValues(
+                                storage_reads=[1]
+                            ),
                         ),
                         Spec.LEANXMSS_VERIFIER: BalAccountExpectation.empty(),
                     }
@@ -123,6 +123,9 @@ def test_bal_registration(
                         predeploy: BalAccountExpectation(
                             storage_reads=request_class.header_slots(),
                             storage_changes=[],
+                            absent_values=BalAccountAbsentValues(
+                                storage_reads=[1]
+                            ),
                         ),
                         Spec.LEANXMSS_VERIFIER: None,
                     }
@@ -130,31 +133,120 @@ def test_bal_registration(
             ),
         ],
         post={
+            predeploy: Account(balance=0, storage=record_storage(record, 0))
+        },
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@with_both_registrations
+def test_bal_unused_slot_one_preserved(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: PQRequestClass,
+) -> None:
+    """
+    Storage slot 1 is unused and neither read nor modified by a registration
+    or by an end-of-block system call: a non-zero sentinel seeded in slot 1
+    stays absent from BAL reads and survives intact.
+    """
+    predeploy = request_class.system_contract_address
+    sentinel = 0xDEAD
+    pre.update_account(predeploy, storage={1: sentinel})
+    request = request_class.from_index(1)
+    sender = pre.fund_eoa()
+    record = request.with_source_address(sender)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[
+                    Transaction(
+                        sender=sender,
+                        to=predeploy,
+                        value=0,
+                        data=request.calldata,
+                    )
+                ],
+                header_verify=Header(requests_hash=Requests(record)),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            absent_values=BalAccountAbsentValues(
+                                storage_reads=[1],
+                            ),
+                        )
+                    }
+                ),
+            ),
+            Block(
+                header_verify=Header(requests_hash=Requests()),
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        predeploy: BalAccountExpectation(
+                            storage_reads=request_class.header_slots(),
+                            storage_changes=[],
+                            absent_values=BalAccountAbsentValues(
+                                storage_reads=[1],
+                            ),
+                        )
+                    }
+                ),
+            ),
+        ],
+        post={
             predeploy: Account(
-                balance=request.value, storage=record_storage(record, 0)
+                balance=0,
+                storage={1: sentinel} | record_storage(record, 0),
             )
         },
     )
 
 
 @pytest.mark.pre_alloc_mutable
-def test_bal_full_dequeue_at_minimum_gas_limit(
+@pytest.mark.parametrize(
+    "full_gas_block",
+    [
+        pytest.param(False, id="at_minimum_gas_limit"),
+        pytest.param(True, id="after_full_gas_block"),
+    ],
+)
+def test_bal_full_dequeue(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
+    full_gas_block: bool,
 ) -> None:
     """
     The slots a system call reads to dequeue count as items of the block
-    access list, though they pay no block gas. A block that only dequeues
-    a full block's worth from both predeploys is valid at the minimum gas
-    limit: the items the cap allows on top of those the gas limit pays for
-    hold every item of the dequeues.
+    access list, though they pay no block gas. A block that dequeues a full
+    block's worth from both predeploys is valid both when empty at the minimum
+    gas limit and after transactions burn the entire block gas limit.
     """
-    request_classes: list[type[FeeSystemContractRequest]] = [
+    request_classes: list[type[QueuedSystemContractRequest]] = [
         ValidatorPQRegistrationRequest,
         BuilderPQRegistrationRequest,
     ]
-    records: list[FeeSystemContractRequest] = []
+    txs: list[Transaction] = []
+    extra_accounts = 0
+    if full_gas_block:
+        # Pick a block gas limit well above intrinsic tx cost whose gas-paid
+        # BAL allowance is far below the 9,216 slots read by both dequeues.
+        gas_limit = 500_000
+        tx_gas_cap = fork.transaction_gas_limit_cap()
+        assert tx_gas_cap is None or gas_limit <= tx_gas_cap
+        burner = pre.deploy_contract(code=Macros.OOG)
+        txs.append(
+            Transaction(sender=pre.fund_eoa(), to=burner, gas_limit=gas_limit)
+        )
+        # Sender, burner, and coinbase.
+        extra_accounts = 3
+    else:
+        gas_limit = fork.minimum_block_gas_limit()
+
+    system_call_index = len(txs) + 1
+    records: list[QueuedSystemContractRequest] = []
     read_slots = 0
     account_expectations = {}
     for request_class in request_classes:
@@ -172,13 +264,13 @@ def test_bal_full_dequeue_at_minimum_gas_limit(
                 # The dequeue empties the queue, which resets its tail.
                 storage_changes=[
                     BalStorageSlot.from_changes(
-                        request_class.queue_tail_slot, (1, 0)
+                        request_class.queue_tail_slot,
+                        (system_call_index, 0),
                     )
                 ],
             )
         )
-    items = fork.empty_block_bal_item_count() + read_slots
-    gas_limit = fork.minimum_block_gas_limit()
+    items = fork.empty_block_bal_item_count() + extra_accounts + read_slots
     # The premise: the gas limit alone pays for only a few of the items.
     assert items > gas_limit // fork.gas_costs().BLOCK_ACCESS_LIST_ITEM
     assert items <= fork.block_access_list_item_limit(gas_limit)
@@ -187,7 +279,11 @@ def test_bal_full_dequeue_at_minimum_gas_limit(
         pre=pre,
         blocks=[
             Block(
-                header_verify=Header(requests_hash=Requests(*records)),
+                txs=txs,
+                header_verify=Header(
+                    gas_used=gas_limit if full_gas_block else 0,
+                    requests_hash=Requests(*records),
+                ),
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations=account_expectations
                 ),
@@ -256,7 +352,13 @@ def test_bal_item_cap(
 @with_both_registrations
 @pytest.mark.parametrize(
     "case",
-    ["insufficient_fee", "wrong_size", "invalid_proof"],
+    [
+        "nonzero_value",
+        "empty_calldata",
+        "wrong_size",
+        "invalid_proof",
+        "cross_role_proof",
+    ],
 )
 def test_bal_rejected_registration_verifier_access(
     blockchain_test: BlockchainTestFiller,
@@ -266,24 +368,29 @@ def test_bal_rejected_registration_verifier_access(
 ) -> None:
     """
     A registration rejected before proof verification does not touch the
-    standalone verifier in the block access list; an invalid proof reaches
-    the verifier and records an empty access entry for it.
+    standalone verifier in the block access list; an invalid proof or a
+    cross-role proof reaches the verifier and records an empty access entry
+    for it.
     """
     predeploy = request_class.system_contract_address
-    fee = request_class.fixed_fee
     valid_data = request_class.from_index(1).calldata
 
-    if case == "insufficient_fee":
+    value = 0
+    if case == "nonzero_value":
         calldata = valid_data
-        value = fee - 1
+        value = 1
         verifier_bal: BalAccountExpectation | None = None
+    elif case == "empty_calldata":
+        calldata = b""
+        verifier_bal = None
     elif case == "wrong_size":
         calldata = valid_data[:-1]
-        value = fee
         verifier_bal = None
     elif case == "invalid_proof":
         calldata = valid_data[:-1] + bytes([valid_data[-1] ^ 1])
-        value = fee
+        verifier_bal = BalAccountExpectation.empty()
+    elif case == "cross_role_proof":
+        calldata = cross_role_calldata(request_class, index=1)
         verifier_bal = BalAccountExpectation.empty()
     else:
         raise ValueError(f"unknown case {case}")
@@ -329,8 +436,7 @@ def test_bal_consolidation(
     """
     request_class = ValidatorPQRegistrationRequest
     predeploy = request_class.system_contract_address
-    fee = request_class.fixed_fee
-    consolidation = request_class.consolidation_from_index(0).copy(fee=fee)
+    consolidation = request_class.consolidation_from_index(0)
     sender = pre.fund_eoa()
     record = consolidation.with_source_address(sender)
     record_changes = [
@@ -344,7 +450,7 @@ def test_bal_consolidation(
         bytes(zero_prefix_reg.validator_pubkey)
         + bytes(32)
         + bytes(zero_prefix_reg.pq_data)[32:]
-        + bytes(zero_prefix_reg.sweep_threshold)
+        + zero_prefix_reg.sweep_threshold.to_bytes(2, "big")
         + bytes(zero_prefix_reg.signature or b"")
     )
     assert len(zero_prefix_data) == len(zero_prefix_reg.calldata)
@@ -357,7 +463,7 @@ def test_bal_consolidation(
                     Transaction(
                         sender=sender,
                         to=predeploy,
-                        value=fee,
+                        value=0,
                         data=consolidation.calldata,
                     )
                 ],
@@ -372,11 +478,7 @@ def test_bal_consolidation(
                             ],
                         ),
                         predeploy: BalAccountExpectation(
-                            balance_changes=[
-                                BalBalanceChange(
-                                    block_access_index=1, post_balance=fee
-                                )
-                            ],
+                            balance_changes=[],
                             storage_reads=[
                                 request_class.inhibitor_slot,
                                 request_class.queue_head_slot,
@@ -399,7 +501,7 @@ def test_bal_consolidation(
                     Transaction(
                         sender=sender,
                         to=predeploy,
-                        value=fee,
+                        value=0,
                         data=zero_prefix_data,
                         expected_receipt=TransactionReceipt(status=0, logs=[]),
                     )
@@ -417,6 +519,6 @@ def test_bal_consolidation(
             ),
         ],
         post={
-            predeploy: Account(balance=fee, storage=record_storage(record, 0))
+            predeploy: Account(balance=0, storage=record_storage(record, 0))
         },
     )

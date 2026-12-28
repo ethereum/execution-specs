@@ -11,12 +11,14 @@ from execution_testing import (
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
+    BuilderExitRequest,
     BuilderPQRegistrationRequest,
     Bytes,
+    ChainConfig,
     EIPChecklist,
-    FeeSystemContractRequest,
     Header,
     Op,
+    QueuedSystemContractRequest,
     Requests,
     Transaction,
     TransactionReceipt,
@@ -74,7 +76,7 @@ def test_system_contract_errors() -> None:
 def test_more_records_than_max_per_block(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: type[FeeSystemContractRequest],
+    request_class: type[QueuedSystemContractRequest],
 ) -> None:
     """
     The block's requests are what the system call returns, even when a
@@ -111,8 +113,9 @@ def test_system_call_order(
     pre: Alloc,
 ) -> None:
     """
-    The validator PQ registration predeploy is called before the builder PQ
-    registration predeploy at the end of the block.
+    The EIP-8483 system calls execute after EIP-8282 builder exits (`0x04`),
+    with the validator PQ predeploy (`0x05`) called before the builder PQ
+    predeploy (`0x06`).
     """
     counter = pre.deploy_contract(
         Op.MSTORE(0, Op.ADD(Op.SLOAD(0), 1))
@@ -122,30 +125,26 @@ def test_system_call_order(
     caller_code = Op.POP(Op.CALL(Op.GAS, counter, 0, 0, 0, 0, 32)) + Op.RETURN(
         0, 32
     )
-    for request_class in (
+    ordered_classes: tuple[type[QueuedSystemContractRequest], ...] = (
+        BuilderExitRequest,
         ValidatorPQRegistrationRequest,
         BuilderPQRegistrationRequest,
-    ):
+    )
+    for request_class in ordered_classes:
         pre[request_class.system_contract_address] = Account(
             code=caller_code, nonce=1
         )
     expected = Requests(
         requests_lists=[
-            Bytes(
-                bytes([ValidatorPQRegistrationRequest.type])
-                + (1).to_bytes(32, "big")
-            ),
-            Bytes(
-                bytes([BuilderPQRegistrationRequest.type])
-                + (2).to_bytes(32, "big")
-            ),
+            Bytes(bytes([request_class.type]) + index.to_bytes(32, "big"))
+            for index, request_class in enumerate(ordered_classes, start=1)
         ]
     )
 
     blockchain_test(
         pre=pre,
         blocks=[Block(header_verify=Header(requests_hash=expected))],
-        post={counter: Account(storage={0: 2})},
+        post={counter: Account(storage={0: len(ordered_classes)})},
     )
 
 
@@ -157,20 +156,16 @@ def test_missing_leanxmss_verifier(
 ) -> None:
     """
     Without code at the standalone verifier address, empty-block system calls
-    and the fee getter still succeed without touching the verifier, while a
+    still succeed without touching the verifier, while a zero-value
     registration reverts with empty return data and records the verifier in
     the block access list.
     """
     del pre[Spec.LEANXMSS_VERIFIER]
     predeploy = request_class.system_contract_address
-    fee = request_class.fixed_fee
-    request = request_class.from_index(1).copy(fee=fee)
+    request = request_class.from_index(1)
 
-    fee_relay, fee_made = deploy_relay(
-        pre, predeploy, RelayCall(b"", 0, success=True, fee=fee)
-    )
     reg_relay, reg_made = deploy_relay(
-        pre, predeploy, RelayCall(request.calldata, fee, success=False)
+        pre, predeploy, RelayCall(request.calldata, 0, success=False)
     )
     sender = pre.fund_eoa()
 
@@ -178,14 +173,6 @@ def test_missing_leanxmss_verifier(
         pre=pre,
         blocks=[
             Block(
-                txs=[
-                    Transaction(
-                        sender=sender,
-                        to=fee_relay,
-                        data=fee_made.calldata,
-                        expected_receipt=TransactionReceipt(logs=[]),
-                    )
-                ],
                 header_verify=Header(requests_hash=Requests()),
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations={Spec.LEANXMSS_VERIFIER: None}
@@ -213,10 +200,7 @@ def test_missing_leanxmss_verifier(
             ),
         ],
         post={
-            fee_relay: Account(storage=fee_made.storage, balance=0),
-            reg_relay: Account(
-                storage=reg_made.storage, balance=reg_made.kept
-            ),
+            reg_relay: Account(storage=reg_made.storage, balance=0),
             predeploy: Account(balance=0, storage={}),
             Spec.LEANXMSS_VERIFIER: Account.NONEXISTENT,
         },
@@ -237,28 +221,32 @@ def test_missing_leanxmss_verifier(
 def test_substituted_leanxmss_verifier(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
+    chain_config: ChainConfig,
     request_class: PQRequestClass,
     case: str,
 ) -> None:
     """
     Isolate each STATICCALL check against the standalone leanXMSS verifier:
-    canonical 2,596-byte ABI delegation succeeds even on a mutated proof,
-    while wrong return length, revert carrying word 1, non-canonical return
-    word 2, and state writes under STATICCALL all revert cleanly.
+    canonical 2,596-byte role-domain ABI delegation succeeds even on a
+    mutated proof, while wrong return length, revert carrying word 1,
+    non-canonical return word 2, and state writes under STATICCALL all revert
+    cleanly.
     """
     predeploy = request_class.system_contract_address
-    fee = request_class.fixed_fee
-    request = request_class.from_index(1).copy(fee=fee)
+    request = request_class.from_index(1)
 
     call_gas: int | None = None
     if case == "canonical_abi_control":
         # Mutate the proof so the real verifier would reject it, proving the
-        # queue delegates to Spec.LEANXMSS_VERIFIER with the exact ABI payload.
+        # queue delegates to Spec.LEANXMSS_VERIFIER with the exact ABI payload
+        # (including its role-specific PoP domain).
         assert request.signature is not None
         sig_bytes = bytearray(bytes(request.signature))
         sig_bytes[-1] ^= 1
         request = request.copy(signature=bytes(sig_bytes))
-        expected_cd = verifier_calldata(request)
+        expected_cd = verifier_calldata(
+            request, chain_id=chain_config.chain_id
+        )
         expected_hash = int.from_bytes(keccak256(expected_cd), "big")
         verifier_code = (
             Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
@@ -298,15 +286,13 @@ def test_substituted_leanxmss_verifier(
     relay_addr, made = deploy_relay(
         pre,
         predeploy,
-        RelayCall(request.calldata, fee, success=accepted, gas=call_gas),
+        RelayCall(request.calldata, 0, success=accepted, gas=call_gas),
     )
     if accepted:
         record = request.with_source_address(relay_addr)
         expected_logs = registration_logs(predeploy, record)
         expected_requests = Requests(record)
-        predeploy_post = Account(
-            balance=fee, storage=record_storage(record, 0)
-        )
+        predeploy_post = Account(balance=0, storage=record_storage(record, 0))
     else:
         expected_logs = []
         expected_requests = Requests()
@@ -330,7 +316,7 @@ def test_substituted_leanxmss_verifier(
             )
         ],
         post={
-            relay_addr: Account(storage=made.storage, balance=made.kept),
+            relay_addr: Account(storage=made.storage, balance=0),
             predeploy: predeploy_post,
             Spec.LEANXMSS_VERIFIER: Account(
                 code=verifier_code, nonce=1, storage={}
@@ -362,10 +348,9 @@ def test_validator_consolidation_skips_verifier(
 
     request_class = ValidatorPQRegistrationRequest
     predeploy = request_class.system_contract_address
-    fee = request_class.fixed_fee
-    consolidation = request_class.consolidation_from_index(0).copy(fee=fee)
+    consolidation = request_class.consolidation_from_index(0)
     relay_addr, made = deploy_relay(
-        pre, predeploy, RelayCall(consolidation.calldata, fee, success=True)
+        pre, predeploy, RelayCall(consolidation.calldata, 0, success=True)
     )
     record = consolidation.with_source_address(relay_addr)
 
@@ -391,7 +376,7 @@ def test_validator_consolidation_skips_verifier(
         ],
         post={
             relay_addr: Account(storage=made.storage, balance=0),
-            predeploy: Account(balance=fee, storage=record_storage(record, 0)),
+            predeploy: Account(balance=0, storage=record_storage(record, 0)),
             Spec.LEANXMSS_VERIFIER: verifier_post,
         },
     )
@@ -425,6 +410,7 @@ def test_validator_consolidation_skips_verifier(
 def test_zero_prefix_handling_with_accepting_verifier(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
+    chain_config: ChainConfig,
     request_class: PQRequestClass,
     prefix_case: str,
 ) -> None:
@@ -436,8 +422,7 @@ def test_zero_prefix_handling_with_accepting_verifier(
     forwards an all-zero prefix to the verifier and succeeds.
     """
     predeploy = request_class.system_contract_address
-    fee = request_class.fixed_fee
-    base = request_class.from_index(1).copy(fee=fee)
+    base = request_class.from_index(1)
     pq_bytes = bytearray(bytes(base.pq_data))
     pq_bytes[:32] = bytes(32)
 
@@ -469,15 +454,13 @@ def test_zero_prefix_handling_with_accepting_verifier(
     pre[Spec.LEANXMSS_VERIFIER] = Account(code=verifier_code, nonce=1)
 
     relay_addr, made = deploy_relay(
-        pre, predeploy, RelayCall(request.calldata, fee, success=accepted)
+        pre, predeploy, RelayCall(request.calldata, 0, success=accepted)
     )
     if accepted:
         record = request.with_source_address(relay_addr)
         expected_logs = registration_logs(predeploy, record)
         expected_requests = Requests(record)
-        predeploy_post = Account(
-            balance=fee, storage=record_storage(record, 0)
-        )
+        predeploy_post = Account(balance=0, storage=record_storage(record, 0))
         verifier_bal: BalAccountExpectation | None = (
             BalAccountExpectation.empty()
         )
@@ -508,7 +491,7 @@ def test_zero_prefix_handling_with_accepting_verifier(
             )
         ],
         post={
-            relay_addr: Account(storage=made.storage, balance=made.kept),
+            relay_addr: Account(storage=made.storage, balance=0),
             predeploy: predeploy_post,
             Spec.LEANXMSS_VERIFIER: Account(
                 code=verifier_code, nonce=1, storage={}

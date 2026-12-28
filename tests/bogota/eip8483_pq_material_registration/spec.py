@@ -2,9 +2,8 @@
 Reference spec and constants for [EIP-8483: Post-Quantum Material
 Registration][8483].
 
-The parameters of the two predeploys, the fixed fee among them, live on the
-framework's `ValidatorPQRegistrationRequest` and
-`BuilderPQRegistrationRequest`.
+The parameters of the two predeploys live on the framework's
+`ValidatorPQRegistrationRequest` and `BuilderPQRegistrationRequest`.
 
 [8483]: https://eips.ethereum.org/EIPS/eip-8483
 """
@@ -29,7 +28,7 @@ class ReferenceSpec:
 
 ref_spec_8483 = ReferenceSpec(
     git_path="EIPS/eip-8483.md",
-    version="37f7b109e9dffd31afd109dfaebc1041113339c8",
+    version="2a5790511900a26c70025350c2de8bc0d03e3875",
 )
 
 
@@ -37,7 +36,8 @@ class Spec:
     """Constants from EIP-8483 that the framework's request classes lack."""
 
     # While the inhibitor slot holds `INHIBITOR`, registrations revert. A
-    # system call with calldata stores it, and the next one without clears it.
+    # system call with non-empty calldata stores it without dequeuing, and
+    # the next empty system call clears it and resumes dequeuing.
     INHIBITOR = 2**256 - 1
     # Standalone leanXMSS verifier called via STATICCALL by both queues.
     LEANXMSS_VERIFIER = Address(

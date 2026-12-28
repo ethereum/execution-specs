@@ -20,7 +20,7 @@ from execution_testing.base_types import (
 from ....base_fork import BaseFork, SystemCallPhase
 from ....bytecode import load_contract_bytecode
 from ....requests import (
-    DynamicFeeSystemContractRequest,
+    FeeSystemContractRequest,
     SystemContractRequest,
 )
 
@@ -35,7 +35,7 @@ BUILDER_EXIT_CONTRACT_BYTECODE = load_contract_bytecode(
 )
 
 
-class BuilderDepositRequest(DynamicFeeSystemContractRequest):
+class BuilderDepositRequest(FeeSystemContractRequest):
     """
     Builder deposit request (EIP-8282).
 
@@ -120,7 +120,7 @@ class BuilderDepositRequest(DynamicFeeSystemContractRequest):
         )
 
 
-class BuilderExitRequest(DynamicFeeSystemContractRequest):
+class BuilderExitRequest(FeeSystemContractRequest):
     """
     Builder exit request (EIP-8282).
 

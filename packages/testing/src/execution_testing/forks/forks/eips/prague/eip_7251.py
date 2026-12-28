@@ -13,7 +13,7 @@ from execution_testing.base_types import Address, BLSPublicKey
 from ....base_fork import BaseFork, SystemCallPhase
 from ....bytecode import load_contract_bytecode
 from ....requests import (
-    DynamicFeeSystemContractRequest,
+    FeeSystemContractRequest,
     SystemContractRequest,
 )
 
@@ -25,7 +25,7 @@ CONSOLIDATION_REQUEST_PREDEPLOY_BYTECODE = load_contract_bytecode(
 )
 
 
-class ConsolidationRequest(DynamicFeeSystemContractRequest):
+class ConsolidationRequest(FeeSystemContractRequest):
     """Consolidation request (EIP-7251)."""
 
     source_address: Address = Address(0)

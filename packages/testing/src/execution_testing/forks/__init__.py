@@ -95,9 +95,8 @@ from .helpers import (
     transition_fork_to,
 )
 from .requests import (
-    DynamicFeeSystemContractRequest,
     FeeSystemContractRequest,
-    FixedFeeSystemContractRequest,
+    QueuedSystemContractRequest,
     RequestBase,
     Requests,
     SystemContractRequest,
@@ -111,9 +110,8 @@ __all__ = [
     "ConsolidationRequest",
     "DelegationDesignation",
     "DepositRequest",
-    "DynamicFeeSystemContractRequest",
     "FeeSystemContractRequest",
-    "FixedFeeSystemContractRequest",
+    "QueuedSystemContractRequest",
     "BuilderPQRegistrationRequest",
     "LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS",
     "ValidatorPQRegistrationRequest",

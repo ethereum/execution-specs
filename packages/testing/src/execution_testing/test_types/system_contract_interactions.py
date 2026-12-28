@@ -11,7 +11,7 @@ from typing import List, Self, Sequence, Type
 
 from execution_testing.base_types import Address, HashInt, Storage
 from execution_testing.forks import (
-    DynamicFeeSystemContractRequest,
+    FeeSystemContractRequest,
     SystemContractRequest,
 )
 from execution_testing.vm import Bytecode, Op
@@ -320,10 +320,11 @@ class SystemContractInteractionMeasuredOutOfGasContract(
         subtraction, making the forced out-of-gas independent of the fork's
         gas schedule.
 
-        All requests must share the same calldata length and a non-zero call
-        value so the measured overhead applies uniformly to each call, and the
-        requests issued in steps (5) and (6) must take the same execution path
-        in the system contract as the measured request in step (2).
+        All requests must share the same calldata length and either all carry
+        value or all carry zero value so the measured CALL overhead (and value
+        stipend, if any) applies uniformly to each call, and the requests
+        issued in steps (5) and (6) must take the same execution path in the
+        system contract as the measured request in step (2).
         """
         exact_indices = list(self.exact_gas_indices)
         assert exact_indices == sorted(set(exact_indices)), (
@@ -355,8 +356,8 @@ class SystemContractInteractionMeasuredOutOfGasContract(
         assert len({len(r.calldata) for r in self.requests}) == 1, (
             "all requests must share the same calldata length"
         )
-        assert all(r.value > 0 for r in self.requests), (
-            "all requests must have a non-zero call value"
+        assert len({r.value > 0 for r in self.requests}) == 1, (
+            "all requests must uniformly carry either non-zero or zero value"
         )
 
         offsets: List[int] = []
@@ -449,7 +450,7 @@ class SystemContractInteractionMeasuredOutOfGasContract(
 
 
 def fee_increment_blocks(
-    request_class: Type[DynamicFeeSystemContractRequest], n: int
+    request_class: Type[FeeSystemContractRequest], n: int
 ) -> List[List[SystemContractInteractionContract]]:
     """
     Return N blocks such that each subsequent block has an increasing fee for
