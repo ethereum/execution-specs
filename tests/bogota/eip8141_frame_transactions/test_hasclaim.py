@@ -785,7 +785,8 @@ def test_hasclaim_without_proof_frames(
 ) -> None:
     """
     Test for claims in a transaction without proof frames: the
-    instruction pushes 0 and does not halt.
+    instruction pushes 0 and does not halt, even for a claim that a
+    frame of another mode carries as its data.
     """
     sender = pre.deploy_contract(code=APPROVE_ALL, balance=FUNDS)
     contract_verifier = pre.deploy_contract(code=Op.STOP)
@@ -799,19 +800,28 @@ def test_hasclaim_without_proof_frames(
             storage.store_next(0, "sender_claim"),
             has_claim(Spec.SECP256K1_VERIFIER, sender),
         )
+        # The claim in the `VERIFY` frame's data, under that frame's
+        # target.
+        + Op.SSTORE(
+            storage.store_next(0, "verify_frame_claim"),
+            explicit_claim(sender),
+        )
         + Op.SSTORE(storage.store_next(0, "zero_words"), Op.HASCLAIM(0, 0, 0))
         + Op.STOP
     )
     recorder = pre.deploy_contract(code=code, storage=storage.canary())
+    # The sender's proof frame in all but its mode: it proves nothing.
+    sender_claim = Frame.default(
+        target=Spec.SECP256K1_VERIFIER,
+        data=encode_claim(Hash(sender, left_padding=True), bytes(32)),
+    )
     tx = Transaction(
         sender=sender,
         nonce=1,
         frames=[
-            Frame.default(
-                target=Spec.SECP256K1_VERIFIER,
-                data=encode_claim(Hash(sender, left_padding=True), bytes(32)),
-            ),
-            Frame.verify(),
+            sender_claim,
+            Frame.verify(data=encode_claim(KEY, DIGEST)),
+            sender_claim.copy(mode=Spec.MODE_SENDER),
             Frame.sender(target=recorder),
         ],
     )
