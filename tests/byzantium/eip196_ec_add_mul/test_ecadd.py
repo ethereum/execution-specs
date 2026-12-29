@@ -112,6 +112,17 @@ pytestmark = [
             Spec.INF_G1,
             id="p1_plus_neg_p1",
         ),
+        # Different points with the same y coordinate: the x coordinate of the
+        # second one is a cube root of 1.
+        pytest.param(
+            Spec.G1
+            + PointG1(0x59E26BCEA0D48BACD4F263F1ACDB5C4F5763473177FFFFFE, 2),
+            PointG1(
+                0x30644E72E131A0295E6DD9E7E0ACCCB0C28F069FBB966E3DE4BD44E5607CFD48,
+                Spec.P - 2,
+            ),
+            id="generator_plus_same_y",
+        ),
         pytest.param(
             Spec.S1 + Spec.S1,
             Spec.S1x2,

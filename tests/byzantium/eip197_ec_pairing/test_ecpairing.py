@@ -440,7 +440,7 @@ def test_fail(
                 ),
             ),
             Spec.INVALID,
-            id="one_point_not_in_subgroup",
+            id="one_point_not_on_curve",
         ),
         # Q of order 10069, a factor of the twist's cofactor. For the BN254
         # parameter x, the different points [x-8]Q and [8]Q have the same y
