@@ -443,8 +443,9 @@ class NethermindExceptionMapper(ExceptionMapper):
         TransactionException.INVALID_CHAINID: (
             r"InvalidTxChainId|Signature is invalid."
         ),
-        # The client names the active fork in this message. Builds up to 2.3.0
-        # print the placeholder "Custom" for a fork loaded from a genesis file.
+        # The client names the active fork in this message from Shanghai on and
+        # prints the placeholder "Custom" before it. Builds up to 2.3.0 print
+        # "Custom" for every fork loaded from a genesis file.
         TransactionException.TYPE_1_TX_PRE_FORK: (
             r"InvalidTxType: Transaction type in .+ is not supported"
         ),
