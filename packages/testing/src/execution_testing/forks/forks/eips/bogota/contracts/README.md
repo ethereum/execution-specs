@@ -100,3 +100,18 @@ Each entry is generated deterministically from `ethereum/lean-xmss` `v0.2`
 
 Rejected cryptographic vectors are left out: `ethereum/lean-xmss` and `sys-asm`
 already test the full verifier rejection matrix.
+
+## Draft EIP-8394 deposit runtimes
+
+These test fixtures decode the runtime hex from
+`ethereum/sys-asm#67` at `5b54a1a27cb96f61f06d4a372a7e71f19225c4ad`.
+
+- `eip8394_deposit_registry.bin` from `bytecode/deposit/registry/main.hex` (1284 bytes),
+  SHA-256 `a19063d0cf1be167f5dfe2a76da3369bae759fbc0dc0a45a0e751f4433df9211`.
+- `eip8394_deposit_stateless.bin` from `bytecode/deposit/stateless/main.hex` (890 bytes),
+  SHA-256 `75668a56b09e3f86a67c5d3614109b615f84a62e6cb00de622afe7c27d4b4dca`.
+
+The fixtures retain the verifier address embedded in sys-asm #67, which
+differs from the EIP-8483 predeploy address above. The deposit hook tests
+exercise admission and reset without invoking the verifier. The runtime
+license is in `eip8394-deposit-LICENSE`.

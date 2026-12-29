@@ -4,6 +4,7 @@ import pytest
 from ethereum_types.bytes import Bytes32
 from ethereum_types.numeric import U64, U256, Uint
 from execution_testing import Op
+from execution_testing.forks.bytecode import load_contract_bytecode
 
 from ethereum.exceptions import InvalidBlock
 from ethereum.forks.bogota.block_access_lists import BlockAccessListBuilder
@@ -12,13 +13,18 @@ from ethereum.forks.bogota.deposits import (
     reset_deposit_counters,
     set_deposit_inhibited,
 )
-from ethereum.forks.bogota.fork import SYSTEM_ADDRESS
+from ethereum.forks.bogota.fork import (
+    SYSTEM_ADDRESS,
+    process_checked_system_transaction,
+)
 from ethereum.forks.bogota.state_tracker import (
     BlockState,
     TransactionState,
     get_account,
     get_code,
     get_storage,
+    incorporate_tx_into_block,
+    set_storage,
 )
 from ethereum.forks.bogota.vm import BlockEnvironment
 from ethereum.state import Address
@@ -77,7 +83,6 @@ def test_deposit_allocation_and_system_call_framing(
     assert storage(4) == U256(2)
     set_deposit_inhibited(block_env, DEPOSIT, True)
     assert storage(1) == U256.from_be_bytes(b"\x80\x01".ljust(32, b"\0"))
-
     assert storage(4) == U256(2)
 
     reset_deposit_counters(block_env, DEPOSIT)
@@ -111,3 +116,41 @@ def test_reset_requires_empty_success(
     install_deposit_contract(block_env, DEPOSIT, runtime)
     with pytest.raises(InvalidBlock, match=error):
         reset_deposit_counters(block_env, DEPOSIT)
+
+
+@pytest.mark.parametrize("variant", ["registry", "stateless"])
+@pytest.mark.parametrize("inhibited", [False, True])
+def test_sys_asm_deposit_admission_and_reset(
+    block_env: BlockEnvironment, variant: str, inhibited: bool
+) -> None:
+    """Reset each role's count while preserving the admission flag."""
+    runtime = load_contract_bytecode(
+        "execution_testing.forks.forks.eips.bogota.eip_8483",
+        f"eip8394_deposit_{variant}.bin",
+    )
+    install_deposit_contract(block_env, DEPOSIT, runtime)
+
+    def remaining(tag: bytes) -> int:
+        output = process_checked_system_transaction(block_env, DEPOSIT, tag)
+        assert not output.logs
+        assert len(output.return_data) == 32
+        return int.from_bytes(output.return_data, "big")
+
+    assert remaining(b"\x81") == remaining(b"\x82") == 0
+    set_deposit_inhibited(block_env, DEPOSIT, False)
+
+    # Model two different workloads before the system reset.
+    counts = TransactionState(parent=block_env.state)
+    for slot, count in ((1, 64), (2, 19)):
+        set_storage(counts, DEPOSIT, Bytes32(slot.to_bytes(32)), U256(count))
+    incorporate_tx_into_block(counts, block_env.block_access_list_builder)
+    assert remaining(b"\x81") == 0
+    assert remaining(b"\x82") == 45
+
+    set_deposit_inhibited(block_env, DEPOSIT, inhibited)
+    reset_deposit_counters(block_env, DEPOSIT)
+    expected = 0 if inhibited else 64
+    assert remaining(b"\x81") == remaining(b"\x82") == expected
+
+    set_deposit_inhibited(block_env, DEPOSIT, False)
+    assert remaining(b"\x81") == remaining(b"\x82") == 64
