@@ -6,6 +6,11 @@ from .forks.eips.amsterdam.eip_8282 import (
     BuilderDepositRequest,
     BuilderExitRequest,
 )
+from .forks.eips.bogota.eip_8483 import (
+    LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS,
+    BuilderPQRegistrationRequest,
+    ValidatorPQRegistrationRequest,
+)
 from .forks.eips.prague.eip_6110 import (
     DepositRequest,
     create_deposit_log_bytes,
@@ -91,6 +96,7 @@ from .helpers import (
 )
 from .requests import (
     FeeSystemContractRequest,
+    QueuedSystemContractRequest,
     RequestBase,
     Requests,
     SystemContractRequest,
@@ -105,6 +111,10 @@ __all__ = [
     "DelegationDesignation",
     "DepositRequest",
     "FeeSystemContractRequest",
+    "QueuedSystemContractRequest",
+    "BuilderPQRegistrationRequest",
+    "LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS",
+    "ValidatorPQRegistrationRequest",
     "RequestBase",
     "Requests",
     "SystemCallPhase",

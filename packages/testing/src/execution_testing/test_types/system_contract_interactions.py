@@ -9,7 +9,7 @@ The interaction classes (`SystemContractInteractionTransaction` /
 from dataclasses import dataclass, field, replace
 from typing import List, Self, Sequence, Type
 
-from execution_testing.base_types import Address
+from execution_testing.base_types import Address, HashInt, Storage
 from execution_testing.forks import (
     FeeSystemContractRequest,
     SystemContractRequest,
@@ -187,6 +187,11 @@ class SystemContractInteractionContract(SystemContractInteractionBase):
             )
         ]
 
+    @property
+    def contract_storage(self) -> Storage | None:
+        """Initial storage for the relay contract."""
+        return None
+
     def update_pre(self, pre: Alloc) -> Self:
         """
         Return a copy of self with the allocated sender/contract/entry
@@ -199,7 +204,9 @@ class SystemContractInteractionContract(SystemContractInteractionBase):
             else sum(r.value for r in self.requests)
         )
         contract_address = pre.deploy_contract(
-            code=self.contract_code, balance=contract_balance
+            code=self.contract_code,
+            balance=contract_balance,
+            storage=self.contract_storage,
         )
         entry_address = contract_address
         if self.call_depth > 2:
@@ -224,12 +231,6 @@ class SystemContractInteractionContract(SystemContractInteractionBase):
             contract_address=contract_address,
             entry_address=entry_address,
         )
-
-
-# Scratch memory offsets for the out-of-gas measurement, placed above the
-# largest supported request calldata so they never overlap the copied calldata.
-_MEASURE_TOTAL_SLOT = 0x400
-_MEASURE_OVERHEAD_SLOT = 0x420
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -258,6 +259,33 @@ class SystemContractInteractionMeasuredOutOfGasContract(
     see. The requests marked invalid are forwarded one gas less than the
     requirement plus this margin.
     """
+    record_call_results: bool = False
+    """
+    Record each boundary call's `CALL` return value (`0` or `1`) in the relay
+    contract's storage at its request index. Zero-expected slots start with a
+    canary value so `post` distinguishes a failed call from an untouched slot,
+    even when two boundary requests share identical calldata.
+    """
+
+    @property
+    def expected_call_results(self) -> Storage:
+        """Return the expected relay storage for recorded boundary calls."""
+        if not self.record_call_results:
+            return Storage()
+        return Storage(
+            {
+                HashInt(i): HashInt(int(self.requests[i].valid))
+                for i in range(len(self.requests))
+                if not self.requests[i].valid or i in self.exact_gas_indices
+            }
+        )
+
+    @property
+    def contract_storage(self) -> Storage | None:
+        """Pre-populate canary values for zero-expected call result slots."""
+        if not self.record_call_results:
+            return None
+        return self.expected_call_results.canary()
 
     @property
     def contract_code(self) -> Bytecode:
@@ -280,22 +308,22 @@ class SystemContractInteractionMeasuredOutOfGasContract(
            minimal gas so the callee runs out, isolating everything except the
            callee's own consumption. Subtracting it from (2) yields the gas
            that must be forwarded for the callee to succeed.
-        5. A call for each invalid request forwarding `(total - overhead) +
-           exact_gas_margin - 1` gas, one short of the requirement, so it runs
-           out of gas and is not enqueued.
-        6. A call for each request in `exact_gas_indices` forwarding exactly
-           `(total - overhead) + exact_gas_margin` gas, so it succeeds with
-           nothing to spare.
+        5. The boundary calls, in request order. Each request in
+           `exact_gas_indices` is forwarded exactly `(total - overhead) +
+           exact_gas_margin` gas, so it succeeds with nothing to spare. Each
+           invalid request is forwarded one gas less, so it runs out of gas
+           and is not enqueued.
 
         Because steps (2) and (4) use byte-identical op sequences (including a
         same-width gas `PUSH`), every base-opcode cost cancels in the
         subtraction, making the forced out-of-gas independent of the fork's
         gas schedule.
 
-        All requests must share the same calldata length and a non-zero call
-        value so the measured overhead applies uniformly to each call, and the
-        requests issued in steps (5) and (6) must take the same execution path
-        in the system contract as the measured request in step (2).
+        All requests must share the same calldata length and either all carry
+        value or all carry zero value so the measured CALL overhead (and value
+        stipend, if any) applies uniformly to each call, and the requests
+        issued in step (5) must take the same execution path in the system
+        contract as the measured request in step (2).
         """
         exact_indices = list(self.exact_gas_indices)
         assert exact_indices == sorted(set(exact_indices)), (
@@ -319,16 +347,17 @@ class SystemContractInteractionMeasuredOutOfGasContract(
         assert invalid_indices, (
             "measured_out_of_gas_relay_code needs at least one invalid request"
         )
-        # Exact-gas calls are issued last, so they must also be the last
-        # requests for the enqueue order to match the request order.
+        # Boundary calls are issued last, so the exact-gas ones must come after
+        # the other valid requests for the enqueue order to match the request
+        # order.
         assert all(i > max(valid_indices) for i in exact_indices), (
             "exact_gas_indices must come after every other valid request"
         )
         assert len({len(r.calldata) for r in self.requests}) == 1, (
             "all requests must share the same calldata length"
         )
-        assert all(r.value > 0 for r in self.requests), (
-            "all requests must have a non-zero call value"
+        assert len({r.value > 0 for r in self.requests}) == 1, (
+            "all requests must uniformly carry either non-zero or zero value"
         )
 
         offsets: List[int] = []
@@ -337,11 +366,20 @@ class SystemContractInteractionMeasuredOutOfGasContract(
             offsets.append(current)
             current += len(r.calldata)
 
+        # Scratch memory for the measurement, above the calldata that every
+        # call copies to memory 0, so the copies never overwrite it. It stays
+        # at 0x400 for requests that fit below it.
+        longest_calldata = max(len(r.calldata) for r in self.requests)
+        calldata_end = (longest_calldata + 31) // 32 * 32
+        measure_total_slot = max(0x400, calldata_end)
+        measure_overhead_slot = measure_total_slot + 32
+
         def issue(
             *,
             index: int,
             gas_argument: Bytecode | Op,
             measure_into: int | None = None,
+            result_slot: int | None = None,
         ) -> Bytecode:
             r = self.requests[index]
             copy = Op.CALLDATACOPY(0, offsets[index], len(r.calldata))
@@ -354,19 +392,21 @@ class SystemContractInteractionMeasuredOutOfGasContract(
                 0,
                 0,
             )
-            if measure_into is None:
-                return copy + Op.POP(call)
-            return (
-                copy
-                + Op.GAS
-                + call
-                + Op.POP
-                + Op.GAS
-                + Op.SWAP1
-                + Op.SUB
-                + Op.PUSH2(measure_into)
-                + Op.MSTORE
-            )
+            if measure_into is not None:
+                return (
+                    copy
+                    + Op.GAS
+                    + call
+                    + Op.POP
+                    + Op.GAS
+                    + Op.SWAP1
+                    + Op.SUB
+                    + Op.PUSH2(measure_into)
+                    + Op.MSTORE
+                )
+            if result_slot is not None:
+                return copy + Op.SSTORE(result_slot, call)
+            return copy + Op.POP(call)
 
         warmup_index = valid_indices[0]
         probe_index = valid_indices[1]
@@ -377,7 +417,7 @@ class SystemContractInteractionMeasuredOutOfGasContract(
             # Forward all gas using the same PUSH opcode in both calls:
             # Op.GAS and Op.PUSH0 could diverge in gas cost in the future.
             gas_argument=Op.PUSH4[0xFFFFFFFF],
-            measure_into=_MEASURE_TOTAL_SLOT,
+            measure_into=measure_total_slot,
         )
         for i in valid_indices[2:]:
             code += issue(index=i, gas_argument=Op.GAS)
@@ -387,17 +427,23 @@ class SystemContractInteractionMeasuredOutOfGasContract(
         code += issue(
             index=probe_index,
             gas_argument=Op.PUSH4[0],
-            measure_into=_MEASURE_OVERHEAD_SLOT,
+            measure_into=measure_overhead_slot,
         )
         required_gas = Op.SUB(
-            Op.MLOAD(_MEASURE_TOTAL_SLOT), Op.MLOAD(_MEASURE_OVERHEAD_SLOT)
+            Op.MLOAD(measure_total_slot), Op.MLOAD(measure_overhead_slot)
         )
         if self.exact_gas_margin:
             required_gas = Op.ADD(required_gas, self.exact_gas_margin)
-        for i in invalid_indices:
-            code += issue(index=i, gas_argument=Op.SUB(required_gas, 1))
-        for i in exact_indices:
-            code += issue(index=i, gas_argument=required_gas)
+        for i in sorted(invalid_indices + exact_indices):
+            code += issue(
+                index=i,
+                gas_argument=(
+                    required_gas
+                    if self.requests[i].valid
+                    else Op.SUB(required_gas, 1)
+                ),
+                result_slot=i if self.record_call_results else None,
+            )
         return code + self.extra_code
 
 

@@ -4,8 +4,10 @@ Request predeploy tests for
 
 The builder deposit and exit contracts reuse the queue design of the
 EIP-7002 withdrawal and EIP-7251 consolidation contracts, so every test
-here runs against all four predeploys. Plain requests live in the deposit
-and exit modules.
+here runs against all four predeploys, and from Bogota the non-fee tests
+run against the two fee-less EIP-8483 registration predeploys too (fee-only
+tests filter to `FeeSystemContractRequest`). Plain requests live in the
+deposit and exit modules.
 """
 
 from typing import Dict, List, Tuple, Type
@@ -30,6 +32,7 @@ from execution_testing import (
     GasConsumer,
     Header,
     Op,
+    QueuedSystemContractRequest,
     Requests,
     Storage,
     SystemContractInteractionContract,
@@ -53,7 +56,7 @@ REFERENCE_SPEC_VERSION = ref_spec_8282.version
 pytestmark = [
     pytest.mark.valid_from("Amsterdam"),
     pytest.mark.with_all_system_contract_request_types(
-        selector=lambda cls: issubclass(cls, FeeSystemContractRequest)
+        selector=lambda cls: issubclass(cls, QueuedSystemContractRequest)
     ),
     # The tests pin the predeploys' exact balances and queue state, which
     # earlier transactions on a live network have already moved.
@@ -63,6 +66,23 @@ pytestmark = [
 ]
 
 CREATE2_SALT = 0x5A17
+
+# Fee-less predeploys (EIP-8483) charge no fee, expose no fee getter, and
+# reject any non-zero ETH value.
+FEELESS_NO_FEE = "fee-less predeploys have no fee or fee getter"
+TOO_LARGE_FOR_ONE_BLOCK = (
+    "more than max_per_block EIP-8483 registrations do not fit in a block"
+)
+
+
+def _default_request(
+    request_class: Type[QueuedSystemContractRequest], index: int = 0
+) -> QueuedSystemContractRequest:
+    """Return a valid request for `index`, setting the base fee if any."""
+    request = request_class.from_index(index)
+    if isinstance(request, FeeSystemContractRequest):
+        return request.copy(fee=request.get_fee(0))
+    return request
 
 
 def queued_count_changes(
@@ -85,12 +105,107 @@ def queued_count_changes(
     )
 
 
+def queued_storage_changes(
+    request_class: Type[QueuedSystemContractRequest],
+    enqueued: int,
+    system_call_index: int,
+) -> List[BalStorageSlot]:
+    """
+    Return the count (for fee-charging queues) and tail slot changes for
+    `enqueued` requests swept at `system_call_index`.
+    """
+    changes: List[BalStorageSlot] = []
+    if issubclass(request_class, FeeSystemContractRequest):
+        changes.append(
+            queued_count_changes(request_class, enqueued, system_call_index)
+        )
+    tail_changes = [
+        BalStorageChange(block_access_index=1, post_value=enqueued)
+    ]
+    if enqueued <= request_class.max_per_block:
+        tail_changes.append(
+            BalStorageChange(
+                block_access_index=system_call_index, post_value=0
+            )
+        )
+    changes.append(
+        BalStorageSlot(
+            slot=request_class.queue_tail_slot,
+            slot_changes=tail_changes,
+        )
+    )
+    return changes
+
+
+def stored_excess(
+    request_class: Type[FeeSystemContractRequest],
+    value: int,
+    system_call_index: int,
+) -> BlockAccessListExpectation:
+    """Return the system call's write of `value` to the excess slot."""
+    return BlockAccessListExpectation(
+        account_expectations={
+            request_class.system_contract_address: BalAccountExpectation(
+                storage_changes=[
+                    BalStorageSlot(
+                        slot=request_class.excess_slot,
+                        slot_changes=[
+                            BalStorageChange(
+                                block_access_index=system_call_index,
+                                post_value=value,
+                            )
+                        ],
+                    )
+                ],
+            )
+        }
+    )
+
+
+def fee_probe(
+    pre: Alloc, request: FeeSystemContractRequest
+) -> Tuple[Transaction, Address, Storage]:
+    """
+    Deploy a relay that queries the fee, makes `request` with one wei less
+    than its value and then with its value, and stores each result. Return
+    the transaction that drives it, the relay and its expected storage.
+    """
+    predeploy = request.system_contract_address
+    value = request.value
+    storage = Storage()
+    code = (
+        Op.SSTORE(
+            storage.store_next(1, "getter_success"),
+            Op.CALL(Op.GAS, predeploy, 0, 0, 0, 0, 32),
+        )
+        + Op.SSTORE(storage.store_next(request.fee, "quoted_fee"), Op.MLOAD(0))
+        + Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.SSTORE(
+            storage.store_next(0, "underpaid_success"),
+            Op.CALL(Op.GAS, predeploy, value - 1, 0, Op.CALLDATASIZE, 0, 0),
+        )
+        + Op.SSTORE(
+            storage.store_next(1, "paid_success"),
+            Op.CALL(Op.GAS, predeploy, value, 0, Op.CALLDATASIZE, 0, 0),
+        )
+    )
+    relay = pre.deploy_contract(code, balance=value, storage=storage.canary())
+    tx = Transaction(sender=pre.fund_eoa(), to=relay, data=request.calldata)
+    return tx, relay, storage
+
+
 @pytest.mark.parametrize(
     "beyond_target",
     [
         pytest.param(False, id="nothing_queued"),
         pytest.param(True, id="queued_beyond_target"),
     ],
+)
+@pytest.mark.filter_combinations(
+    lambda request_class, **_: issubclass(
+        request_class, FeeSystemContractRequest
+    ),
+    reason=FEELESS_NO_FEE,
 )
 @EIPChecklist.SystemContract.Test.InputLengths.Zero()
 def test_fee_getter(
@@ -101,7 +216,7 @@ def test_fee_getter(
 ) -> None:
     """
     A relay queues requests and then calls the predeploy with empty calldata,
-    which returns the current fee; calling it again with value attached
+    which returns the current fee; calling it again with any value attached
     reverts.
     """
     predeploy = request_class.system_contract_address
@@ -142,12 +257,7 @@ def test_fee_getter(
         excess = 0
         queued = 0
         predeploy_bal = BalAccountExpectation(
-            storage_reads=[
-                request_class.excess_slot,
-                request_class.count_slot,
-                request_class.queue_head_slot,
-                request_class.queue_tail_slot,
-            ],
+            storage_reads=request_class.header_slots(),
             storage_changes=[],
         )
     requests = [
@@ -157,14 +267,18 @@ def test_fee_getter(
     queued_value = sum(request.value for request in requests)
     # Per-call pricing already counts the requests queued this block;
     # per-block pricing returns the minimum until the system call runs.
-    if request_class.excess_fee_processing == "call":
-        quoted_fee = request_class.get_fee(excess)
-    elif request_class.excess_fee_processing == "block":
-        quoted_fee = request_class.get_fee(0)
+    if beyond_target:
+        if request_class.excess_fee_processing == "call":
+            quoted_fee = request_class.get_fee(excess)
+        elif request_class.excess_fee_processing == "block":
+            quoted_fee = request_class.get_fee(0)
+        else:
+            raise ValueError(
+                "unhandled fee processing "
+                f"{request_class.excess_fee_processing}"
+            )
     else:
-        raise ValueError(
-            f"unhandled fee processing {request_class.excess_fee_processing}"
-        )
+        quoted_fee = request_class.get_fee(0)
 
     storage = Storage()
     fee_getter = (
@@ -176,16 +290,20 @@ def test_fee_getter(
             storage.store_next(32, "getter_return_size"), Op.RETURNDATASIZE
         )
         + Op.SSTORE(storage.store_next(quoted_fee, "fee"), Op.MLOAD(0))
-        + Op.SSTORE(
-            storage.store_next(0, "getter_with_value_success"),
-            Op.CALL(Op.GAS, predeploy, 1, 0, 0, 0, 0),
-        )
     )
+    # Neither a small value, nor the fee, nor more than it.
+    rejected_values = (1, 2, quoted_fee, 10**18)
+    for value in rejected_values:
+        fee_getter += Op.SSTORE(
+            storage.store_next(0, f"getter_with_{value}_wei_success"),
+            Op.CALL(Op.GAS, predeploy, value, 0, 0, 0, 0),
+        )
     relay = pre.deploy_contract(
         relay_contract_code(
             requests, call_type=Op.CALL, extra_code=fee_getter
         ),
-        balance=queued_value + 1,
+        balance=queued_value + sum(rejected_values),
+        storage=storage.canary(),
     )
     tx = Transaction(
         sender=pre.fund_eoa(),
@@ -229,12 +347,18 @@ def test_fee_getter(
             )
         ],
         post={
-            relay: Account(storage=storage, balance=1),
+            relay: Account(storage=storage, balance=sum(rejected_values)),
             predeploy: Account(balance=queued_value),
         },
     )
 
 
+@pytest.mark.filter_combinations(
+    lambda request_class, **_: issubclass(
+        request_class, FeeSystemContractRequest
+    ),
+    reason=FEELESS_NO_FEE,
+)
 def test_fee_decays_to_minimum(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
@@ -262,27 +386,6 @@ def test_fee_decays_to_minimum(
     relay = interaction.request_source_address
     assert relay is not None
 
-    def stored_excess(
-        value: int, system_call_index: int
-    ) -> BlockAccessListExpectation:
-        return BlockAccessListExpectation(
-            account_expectations={
-                predeploy: BalAccountExpectation(
-                    storage_changes=[
-                        BalStorageSlot(
-                            slot=request_class.excess_slot,
-                            slot_changes=[
-                                BalStorageChange(
-                                    block_access_index=system_call_index,
-                                    post_value=value,
-                                )
-                            ],
-                        )
-                    ],
-                )
-            }
-        )
-
     txs = interaction.transactions()
     per_block = request_class.max_per_block
     remaining = [request.with_source_address(relay) for request in queued]
@@ -293,7 +396,7 @@ def test_fee_decays_to_minimum(
                 requests_hash=Requests(*remaining[:per_block])
             ),
             expected_block_access_list=stored_excess(
-                raised_excess, len(txs) + 1
+                request_class, raised_excess, len(txs) + 1
             ),
         )
     ]
@@ -309,7 +412,9 @@ def test_fee_decays_to_minimum(
                     requests_hash=Requests(*remaining[:per_block])
                 ),
                 expected_block_access_list=(
-                    stored_excess(decayed, 1) if decayed != excess else None
+                    stored_excess(request_class, decayed, 1)
+                    if decayed != excess
+                    else None
                 ),
             )
         )
@@ -343,6 +448,109 @@ def test_fee_decays_to_minimum(
 
 
 @pytest.mark.pre_alloc_mutable
+@pytest.mark.filter_combinations(
+    lambda request_class, **_: issubclass(
+        request_class, FeeSystemContractRequest
+    ),
+    reason=FEELESS_NO_FEE,
+)
+def test_fee_from_stored_excess(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    request_class: Type[FeeSystemContractRequest],
+) -> None:
+    """
+    A request must pay the fee that the stored excess sets, raised by the
+    requests already counted in its block where the predeploy prices per
+    call: one wei less reverts. The system call adds the block's count to
+    the excess and lowers it by the target.
+
+    The excess and the count are in the pre-state, since for some predeploys
+    that many requests don't fit a block.
+    """
+    predeploy = request_class.system_contract_address
+    target = request_class.target_per_block
+    first_raise, second_raise = request_class.get_n_fee_increments(2)
+    excess = target + first_raise
+    # Enough requests above the target to take a per-call fee one step up.
+    count = target + second_raise - first_raise
+    pre.update_account(
+        predeploy,
+        storage={
+            request_class.excess_slot: excess,
+            request_class.count_slot: count,
+        },
+    )
+
+    busy_fee = request_class.get_enqueue_fee(excess, count)
+    if request_class.excess_fee_processing == "call":
+        assert busy_fee > request_class.get_fee(excess), (
+            "the block's count must raise the fee"
+        )
+    busy = request_class.from_index(0).copy(fee=busy_fee)
+    busy_tx, busy_relay, busy_storage = fee_probe(pre, busy)
+    after_busy = request_class.get_excess(excess, count + 1)
+    assert after_busy > target, "the excess must outlast an empty block"
+
+    decayed = request_class.get_excess(after_busy, 0)
+    quiet_fee = request_class.get_enqueue_fee(decayed, 0)
+    assert quiet_fee - 1 > request_class.get_fee(0), (
+        "the underpaid request must pay more than the minimum fee"
+    )
+    quiet = request_class.from_index(1).copy(fee=quiet_fee)
+    quiet_tx, quiet_relay, quiet_storage = fee_probe(pre, quiet)
+    after_quiet = request_class.get_excess(decayed, 1)
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[busy_tx],
+                header_verify=Header(
+                    requests_hash=Requests(
+                        busy.with_source_address(busy_relay)
+                    )
+                ),
+                expected_block_access_list=stored_excess(
+                    request_class, after_busy, 2
+                ),
+            ),
+            Block(
+                header_verify=Header(requests_hash=Requests()),
+                expected_block_access_list=stored_excess(
+                    request_class, decayed, 1
+                ),
+            ),
+            Block(
+                txs=[quiet_tx],
+                header_verify=Header(
+                    requests_hash=Requests(
+                        quiet.with_source_address(quiet_relay)
+                    )
+                ),
+                # A target of one request leaves the excess as it was.
+                expected_block_access_list=(
+                    stored_excess(request_class, after_quiet, 2)
+                    if after_quiet != decayed
+                    else None
+                ),
+            ),
+        ],
+        post={
+            busy_relay: Account(storage=busy_storage),
+            quiet_relay: Account(storage=quiet_storage),
+            predeploy: Account(balance=busy.value + quiet.value),
+        },
+    )
+
+
+@pytest.mark.pre_alloc_mutable
+@pytest.mark.filter_combinations(
+    lambda request_class, **_: issubclass(
+        request_class, FeeSystemContractRequest
+    ),
+    reason=FEELESS_NO_FEE,
+)
 @EIPChecklist.SystemContract.Test.InputLengths.Zero()
 def test_fee_getter_inhibited(
     blockchain_test: BlockchainTestFiller,
@@ -358,7 +566,7 @@ def test_fee_getter_inhibited(
     predeploy = request_class.system_contract_address
     pre.update_account(
         predeploy,
-        storage={request_class.excess_slot: Spec.INHIBITOR},
+        storage={request_class.inhibitor_slot: Spec.INHIBITOR},
     )
 
     # The result is stored offset by one, so a relay that never made the call
@@ -397,7 +605,7 @@ def test_fee_getter_inhibited(
                         predeploy: BalAccountExpectation(
                             storage_changes=[
                                 BalStorageSlot(
-                                    slot=request_class.excess_slot,
+                                    slot=request_class.inhibitor_slot,
                                     slot_changes=[
                                         BalStorageChange(
                                             block_access_index=2, post_value=0
@@ -427,7 +635,7 @@ def test_fee_getter_inhibited(
             cleared_relay: Account(
                 storage={0: 2, 1: request_class.get_fee(0)}
             ),
-            predeploy: Account(storage={request_class.excess_slot: 0}),
+            predeploy: Account(storage={request_class.inhibitor_slot: 0}),
         },
     )
 
@@ -436,13 +644,13 @@ def test_fee_getter_inhibited(
 def test_request_from_set_code_delegated_account(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[QueuedSystemContractRequest],
 ) -> None:
     """
     An account delegated to a relay submits a request; the predeploy records
     the delegated account as the caller and its balance pays the value.
     """
-    request = request_class.from_index(0).copy(fee=request_class.get_fee(0))
+    request = _default_request(request_class, 0)
     predeploy = request_class.system_contract_address
     relay = pre.deploy_contract(
         relay_contract_code(
@@ -452,6 +660,21 @@ def test_request_from_set_code_delegated_account(
     delegated = pre.fund_eoa(amount=request.value, delegation=relay)
     tx = Transaction(
         sender=pre.fund_eoa(), to=delegated, data=request.calldata
+    )
+
+    delegated_bal = (
+        BalAccountExpectation(
+            balance_changes=[
+                BalBalanceChange(block_access_index=1, post_balance=0)
+            ],
+        )
+        if request.value
+        else BalAccountExpectation.empty()
+    )
+    predeploy_balance_changes = (
+        [BalBalanceChange(block_access_index=1, post_balance=request.value)]
+        if request.value
+        else []
     )
 
     blockchain_test(
@@ -466,23 +689,12 @@ def test_request_from_set_code_delegated_account(
                 ),
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations={
-                        delegated: BalAccountExpectation(
-                            balance_changes=[
-                                BalBalanceChange(
-                                    block_access_index=1, post_balance=0
-                                )
-                            ],
-                        ),
+                        delegated: delegated_bal,
                         predeploy: BalAccountExpectation(
-                            balance_changes=[
-                                BalBalanceChange(
-                                    block_access_index=1,
-                                    post_balance=request.value,
-                                )
-                            ],
-                            storage_changes=[
-                                queued_count_changes(request_class, 1, 2)
-                            ],
+                            balance_changes=predeploy_balance_changes,
+                            storage_changes=queued_storage_changes(
+                                request_class, 1, 2
+                            ),
                         ),
                     }
                 ),
@@ -508,14 +720,14 @@ def test_request_from_set_code_delegated_account(
 def test_request_from_initcode(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[QueuedSystemContractRequest],
     create_opcode: Op | None,
 ) -> None:
     """
     Initcode submits a request; the predeploy records the address under
     construction as the caller.
     """
-    request = request_class.from_index(0).copy(fee=request_class.get_fee(0))
+    request = _default_request(request_class, 0)
     predeploy = request_class.system_contract_address
     initcode = (
         Om.MSTORE(request.calldata, 0)
@@ -585,10 +797,16 @@ def test_request_from_initcode(
         nonce_changes=[BalNonceChange(block_access_index=1, post_nonce=1)],
     )
     bal[predeploy] = BalAccountExpectation(
-        balance_changes=[
-            BalBalanceChange(block_access_index=1, post_balance=request.value)
-        ],
-        storage_changes=[queued_count_changes(request_class, 1, 2)],
+        balance_changes=(
+            [
+                BalBalanceChange(
+                    block_access_index=1, post_balance=request.value
+                )
+            ]
+            if request.value
+            else []
+        ),
+        storage_changes=queued_storage_changes(request_class, 1, 2),
     )
 
     blockchain_test(
@@ -610,6 +828,12 @@ def test_request_from_initcode(
     )
 
 
+@pytest.mark.filter_combinations(
+    lambda request_class, **_: issubclass(
+        request_class, FeeSystemContractRequest
+    ),
+    reason=FEELESS_NO_FEE,
+)
 @EIPChecklist.SystemContract.Test.ValueTransfer.Fee.Over()
 def test_request_overpayment(
     blockchain_test: BlockchainTestFiller,
@@ -646,9 +870,9 @@ def test_request_overpayment(
                                     post_balance=request.value,
                                 )
                             ],
-                            storage_changes=[
-                                queued_count_changes(request_class, 1, 2)
-                            ],
+                            storage_changes=queued_storage_changes(
+                                request_class, 1, 2
+                            ),
                         ),
                     }
                 ),
@@ -681,16 +905,19 @@ def test_request_overpayment(
 def test_request_via_delegatecall_staticcall_callcode(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[QueuedSystemContractRequest],
     call_type: Op,
 ) -> None:
     """
-    None of these call types queues a request in the predeploy: DELEGATECALL
-    and STATICCALL pass no value, so the fee check reverts before any write,
-    and CALLCODE runs the predeploy's code on the relay's own account, so the
-    record lands in the relay's storage and the predeploy stays untouched.
+    None of these call types queues a request in the predeploy: CALLCODE (and,
+    for fee-less predeploys whose `msg.value == 0` check passes on the
+    inherited zero transaction value, DELEGATECALL) runs the predeploy's code
+    on the relay's own account, so the record lands in the relay's storage;
+    STATICCALL forbids state writes (and, for fee-charging predeploys, both
+    DELEGATECALL and STATICCALL fail the fee check first); the predeploy stays
+    untouched in every case.
     """
-    request = request_class.from_index(0).copy(fee=request_class.get_fee(0))
+    request = _default_request(request_class, 0)
     predeploy = request_class.system_contract_address
     # The relay stores the sub-call's result offset by one, so a relay that
     # never made the call is distinguishable from one whose call reverted.
@@ -722,23 +949,35 @@ def test_request_via_delegatecall_staticcall_callcode(
     )
 
     relay_storage = Storage()
-    if call_type in (Op.DELEGATECALL, Op.STATICCALL):
+    relay_changes: List[BalStorageSlot] = []
+    charges_fee = issubclass(request_class, FeeSystemContractRequest)
+    if call_type == Op.STATICCALL or (
+        call_type == Op.DELEGATECALL and charges_fee
+    ):
         relay_storage[result_slot] = 1
-        relay_changes = []
-    elif call_type == Op.CALLCODE:
+    elif call_type in (Op.CALLCODE, Op.DELEGATECALL):
         relay_storage[result_slot] = 2
-        relay_storage[request_class.count_slot] = 1
+        if issubclass(request_class, FeeSystemContractRequest):
+            relay_storage[request_class.count_slot] = 1
+            relay_changes.append(
+                BalStorageSlot(
+                    slot=request_class.count_slot,
+                    slot_changes=[
+                        BalStorageChange(block_access_index=1, post_value=1)
+                    ],
+                )
+            )
         relay_storage[request_class.queue_tail_slot] = 1
         for slot in request_class.record_slots(0, 1):
             relay_storage.set_expect_any(slot)
-        relay_changes = [
+        relay_changes.append(
             BalStorageSlot(
-                slot=request_class.count_slot,
+                slot=request_class.queue_tail_slot,
                 slot_changes=[
                     BalStorageChange(block_access_index=1, post_value=1)
                 ],
             )
-        ]
+        )
     else:
         raise ValueError(f"unhandled call type {call_type}")
     relay_changes.append(
@@ -782,12 +1021,11 @@ def test_request_via_delegatecall_staticcall_callcode(
 def test_value_without_calldata_from_transaction(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[QueuedSystemContractRequest],
 ) -> None:
     """
     A transaction that sends value to the predeploy with empty calldata
-    reverts, because the fee getter takes no value, so nothing is queued,
-    logged or kept.
+    reverts, so nothing is queued, logged or kept.
     """
     predeploy = request_class.system_contract_address
     tx = Transaction(
@@ -822,7 +1060,7 @@ def test_request_gas_boundary(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     fork: Fork,
-    request_class: Type[FeeSystemContractRequest],
+    request_class: Type[QueuedSystemContractRequest],
 ) -> None:
     """
     The relay measures the gas a request consumes at runtime, then forwards
@@ -839,10 +1077,13 @@ def test_request_gas_boundary(
     sentry_margin = fork.call_value_stipend() - warm_sstore + 1
 
     # Keep the boundary requests third and fourth: once the in-block count
-    # passes `target_per_block` (two for exits), a request is priced on a
-    # higher count and takes a different path than the measured one.
-    requests: List[FeeSystemContractRequest] = [
-        request_class.from_index(i).copy(fee=request_class.get_fee(0))
+    # passes `target_per_block` (two for builder exits), a request is priced
+    # on a higher count and takes a different path than the measured one.
+    # Request classes whose requests don't all cost the same gas, such as
+    # EIP-8483 registrations, repeat the measured second request.
+    repeat_measured = not request_class.uniform_request_gas
+    requests: List[QueuedSystemContractRequest] = [
+        _default_request(request_class, min(i, 1) if repeat_measured else i)
         for i in range(4)
     ]
     # Starved of gas by the relay contract.
@@ -851,6 +1092,7 @@ def test_request_gas_boundary(
         requests=requests,
         exact_gas_indices=[3],
         exact_gas_margin=sentry_margin,
+        record_call_results=True,
     ).update_pre(pre)
     relay = interaction.request_source_address
     assert relay is not None
@@ -878,34 +1120,31 @@ def test_request_gas_boundary(
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations={
                         relay: BalAccountExpectation(
-                            balance_changes=[
-                                BalBalanceChange(
-                                    block_access_index=1, post_balance=value
-                                )
-                            ],
+                            balance_changes=(
+                                [
+                                    BalBalanceChange(
+                                        block_access_index=1,
+                                        post_balance=value,
+                                    )
+                                ]
+                                if value
+                                else []
+                            ),
                         ),
                         predeploy: BalAccountExpectation(
-                            balance_changes=[
-                                BalBalanceChange(
-                                    block_access_index=1,
-                                    post_balance=enqueued * value,
-                                )
-                            ],
-                            storage_changes=[
-                                BalStorageSlot(
-                                    slot=request_class.count_slot,
-                                    slot_changes=[
-                                        BalStorageChange(
-                                            block_access_index=1,
-                                            post_value=enqueued,
-                                        ),
-                                        BalStorageChange(
-                                            block_access_index=2,
-                                            post_value=0,
-                                        ),
-                                    ],
-                                )
-                            ],
+                            balance_changes=(
+                                [
+                                    BalBalanceChange(
+                                        block_access_index=1,
+                                        post_balance=enqueued * value,
+                                    )
+                                ]
+                                if value
+                                else []
+                            ),
+                            storage_changes=queued_storage_changes(
+                                request_class, enqueued, 2
+                            ),
                         ),
                     }
                 ),
@@ -917,7 +1156,10 @@ def test_request_gas_boundary(
             ),
         ],
         post={
-            relay: Account(balance=value),
+            relay: Account(
+                balance=value,
+                storage=interaction.expected_call_results,
+            ),
             predeploy: Account(balance=enqueued * value),
         },
     )
@@ -931,6 +1173,12 @@ def test_request_gas_boundary(
             True, id="one_more_transaction", marks=pytest.mark.exception_test
         ),
     ],
+)
+@pytest.mark.filter_combinations(
+    lambda request_class, **_: issubclass(
+        request_class, FeeSystemContractRequest
+    ),
+    reason=TOO_LARGE_FOR_ONE_BLOCK,
 )
 @EIPChecklist.SystemContract.Test.ExcessiveGas.BlockGas()
 def test_requests_exhaust_block_gas(

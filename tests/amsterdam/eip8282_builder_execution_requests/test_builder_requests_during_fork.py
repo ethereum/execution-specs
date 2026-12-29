@@ -12,6 +12,7 @@ from execution_testing import (
     Account,
     Alloc,
     BalAccountExpectation,
+    BalStorageSlot,
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
@@ -26,7 +27,6 @@ from execution_testing import (
 )
 from execution_testing.checklists import EIPChecklist
 
-from .helpers import slot_changes
 from .spec import ref_spec_8282
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8282.git_path
@@ -120,7 +120,7 @@ def test_builder_requests_during_fork(
                 account_expectations={
                     deposit_predeploy: BalAccountExpectation(
                         storage_changes=[
-                            slot_changes(
+                            BalStorageSlot.from_changes(
                                 BuilderDepositRequest.count_slot,
                                 (1, 2),
                                 (3, 0),
@@ -129,7 +129,7 @@ def test_builder_requests_during_fork(
                     ),
                     exit_predeploy: BalAccountExpectation(
                         storage_changes=[
-                            slot_changes(
+                            BalStorageSlot.from_changes(
                                 BuilderExitRequest.excess_slot, (3, 0)
                             )
                         ],
@@ -147,7 +147,7 @@ def test_builder_requests_during_fork(
                 account_expectations={
                     deposit_predeploy: BalAccountExpectation(
                         storage_changes=[
-                            slot_changes(
+                            BalStorageSlot.from_changes(
                                 BuilderDepositRequest.count_slot,
                                 (1, 1),
                                 (3, 0),
@@ -156,7 +156,7 @@ def test_builder_requests_during_fork(
                     ),
                     exit_predeploy: BalAccountExpectation(
                         storage_changes=[
-                            slot_changes(
+                            BalStorageSlot.from_changes(
                                 BuilderExitRequest.count_slot, (2, 1), (3, 0)
                             )
                         ],

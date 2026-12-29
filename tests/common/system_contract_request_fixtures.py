@@ -3,12 +3,12 @@ Shared pytest fixtures for system-contract request tests (EIP-6110, EIP-7002,
 EIP-7251, and future forks).
 
 These fixtures are request-type agnostic and track inclusion independently per
-request type. For `FeeSystemContractRequest` types (e.g. withdrawals and
-consolidations) they read the per-block dequeue cap (`max_per_block`), the fee
-curve (`get_fee`) and the excess update (`get_excess`), tracking the excess
-request count per type. Fee-less requests (e.g. deposits) are always included
-with no per-block cap. A block may therefore mix request types, each accounted
-for with its own rules.
+request type. For `QueuedSystemContractRequest` types they read the per-block
+dequeue cap (`max_per_block`); for `FeeSystemContractRequest` types (e.g.
+withdrawals, consolidations, and builder deposits/exits) they also track the
+fee curve (`get_fee`) and excess request count (`get_excess`) per type.
+Uncapped requests (e.g. deposits) are always included with no per-block cap. A
+block may therefore mix request types, each accounted for with its own rules.
 """
 
 from collections import defaultdict
@@ -24,6 +24,7 @@ from execution_testing import (
     FeeSystemContractRequest,
     Fork,
     Header,
+    QueuedSystemContractRequest,
     Requests,
     SystemContractInteractionBase,
     SystemContractRequest,
@@ -95,16 +96,9 @@ def included_requests(
                 if request_type not in seen_types:
                     seen_types.append(request_type)
                 if isinstance(request, FeeSystemContractRequest):
-                    current_excess = excess[request_type]
-                    if request.excess_fee_processing == "call":
-                        # The contract adds the requests already queued this
-                        # block beyond the target onto the stored excess.
-                        current_excess += max(
-                            len(current[request_type])
-                            - request.target_per_block,
-                            0,
-                        )
-                    minimum_fee = request.get_fee(current_excess)
+                    minimum_fee = request.get_enqueue_fee(
+                        excess[request_type], len(current[request_type])
+                    )
                     # Write the correct fee if unset regardless of validity
                     if "fee" not in request.model_fields_set:
                         request.fee = minimum_fee
@@ -130,25 +124,26 @@ def included_requests(
         block_included: List[SystemContractRequest] = []
         for request_type in seen_types:
             pending = carry_over[request_type] + current[request_type]
-            if issubclass(request_type, FeeSystemContractRequest):
+            if issubclass(request_type, QueuedSystemContractRequest):
                 cap = request_type.max_per_block
                 block_included += pending[:cap]
                 carry_over[request_type] = pending[cap:]
-                excess[request_type] = request_type.get_excess(
-                    excess[request_type], len(current[request_type])
-                )
+                if issubclass(request_type, FeeSystemContractRequest):
+                    excess[request_type] = request_type.get_excess(
+                        excess[request_type], len(current[request_type])
+                    )
             else:
-                # Fee-less requests (e.g. deposits) have no per-block cap.
+                # Uncapped requests (e.g. deposits) have no per-block cap.
                 block_included += pending
                 carry_over[request_type] = []
         per_block_included.append(block_included)
 
-    # Keep adding blocks until every type's queue is drained. Only fee requests
-    # (which are capped per block) can ever carry over.
+    # Keep adding blocks until every type's queue is drained. Only queued
+    # requests (which are capped per block) can ever carry over.
     while any(carry_over[request_type] for request_type in seen_types):
         block_included = []
         for request_type in seen_types:
-            if not issubclass(request_type, FeeSystemContractRequest):
+            if not issubclass(request_type, QueuedSystemContractRequest):
                 continue
             queue = carry_over[request_type]
             cap = request_type.max_per_block

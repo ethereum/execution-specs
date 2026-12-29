@@ -26,6 +26,7 @@ from execution_testing import (
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
+    BuilderPQRegistrationRequest,
     Bytecode,
     Bytes,
     ChainConfig,
@@ -47,6 +48,7 @@ from execution_testing import (
     Transaction,
     TransactionException,
     TransactionReceipt,
+    ValidatorPQRegistrationRequest,
     add_kzg_version,
     call_return_code,
     compute_create_address,
@@ -3517,7 +3519,16 @@ def deposit_contract_initial_storage() -> Storage:
         )
     )
 )
-@pytest.mark.with_all_system_contracts
+@pytest.mark.with_all_system_contracts(
+    marks=lambda system_contract: (
+        pytest.mark.execute(
+            pytest.mark.skip(reason="The proofs are for chain ID 1")
+        )
+        if REQUEST_TYPE_BY_ADDRESS.get(Address(system_contract))
+        in (ValidatorPQRegistrationRequest, BuilderPQRegistrationRequest)
+        else None
+    )
+)
 def test_set_code_to_system_contract(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,

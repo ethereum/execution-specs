@@ -71,7 +71,7 @@ from ..helpers import (
     transition_fork_from_to,
     transition_fork_to,
 )
-from ..requests import FeeSystemContractRequest
+from ..requests import QueuedSystemContractRequest
 from ..transition_base_fork import TransitionBaseClass, transition_fork
 
 FIRST_DEPLOYED = Frontier
@@ -484,7 +484,7 @@ def test_system_contract_call_phases(fork: Fork) -> None:
     phases = fork.system_contract_call_phases()
     assert set(phases) == set(fork.system_contracts())
     for request_class in fork.system_contract_request_types():
-        if issubclass(request_class, FeeSystemContractRequest):
+        if issubclass(request_class, QueuedSystemContractRequest):
             assert (
                 phases[request_class.system_contract_address]
                 is SystemCallPhase.AFTER_TRANSACTIONS
@@ -1421,3 +1421,16 @@ def test_min_gas_for_call_forward(fork: Type[BaseFork], gas: int) -> None:
     assert fork.max_call_gas_forwarded(available_gas) >= gas
     if available_gas > 0:
         assert fork.max_call_gas_forwarded(available_gas - 1) < gas
+
+
+def test_block_access_list_item_limit() -> None:
+    """
+    Test that Bogota allows a fixed number of items on top of those the gas
+    limit pays for, so an empty block no longer sets the minimum gas limit.
+    """
+    assert Amsterdam.block_access_list_item_limit(60_000) == 30
+    assert Bogota.block_access_list_item_limit(60_000) == 12_030
+    assert Amsterdam.minimum_block_gas_limit() == (
+        Amsterdam.empty_block_bal_item_count() * 2000
+    )
+    assert Bogota.minimum_block_gas_limit() == Osaka.minimum_block_gas_limit()

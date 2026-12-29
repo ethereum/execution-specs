@@ -25,6 +25,7 @@ from execution_testing.test_types import (
     Alloc,
     BlockAccessListExpectation,
     Transaction,
+    TransactionReceipt,
 )
 from execution_testing.vm import Bytecode, Op
 
@@ -108,10 +109,15 @@ class FactoryDeployment(CamelModel):
     salt: Hash
     initcode: Bytes
 
-    def deploy_transaction(self, sender: Address) -> Transaction:
+    def deploy_transaction(
+        self, sender: Address, **kwargs: Any
+    ) -> Transaction:
         """Return the factory call that deploys the contract."""
         return Transaction(
-            to=self.factory, data=self.salt + self.initcode, sender=sender
+            to=self.factory,
+            data=self.salt + self.initcode,
+            sender=sender,
+            **kwargs,
         )
 
 
@@ -123,6 +129,7 @@ def generate_system_contract_deploy_test(
     expected_deploy_address: Address,
     fail_on_empty_code: bool,
     expected_system_contract_storage: Dict | None = None,
+    non_payable_constructor: bool = False,
 ) -> Callable[[SystemContractDeployTestFunction], Callable]:
     """
     Generate a test that verifies the correct deployment of a system contract.
@@ -168,6 +175,11 @@ def generate_system_contract_deploy_test(
                                  on empty code.
       expected_system_contract_storage (Dict | None): The expected storage of
                                                       the system contract.
+      non_payable_constructor (bool): If True (requires `factory_json_path`),
+                                      prepend reverting non-zero-value factory
+                                      deployment transactions before the
+                                      zero-value deployment to verify the
+                                      constructor rejects ETH.
 
     """
     if not issubclass(fork, BaseFork):
@@ -203,6 +215,10 @@ def generate_system_contract_deploy_test(
         raise Exception(
             "Either `tx_json_path` or `factory_json_path` have to "
             "be provided to generate a system contract deploy test"
+        )
+    if non_payable_constructor and factory_json is None:
+        raise ValueError(
+            "`non_payable_constructor=True` requires `factory_json_path`"
         )
 
     def decorator(func: SystemContractDeployTestFunction) -> Callable:
@@ -256,9 +272,22 @@ def generate_system_contract_deploy_test(
                 if "sender" in tx_json:
                     assert deploy_tx.sender == Address(tx_json["sender"])
                 assert deploy_tx.created_contract == expected_deploy_address
+                deploy_txs = [deploy_tx]
             elif factory_json is not None:
                 deployer_address = pre.fund_eoa()
-                deploy_tx = factory_json.deploy_transaction(deployer_address)
+                deploy_txs = [
+                    factory_json.deploy_transaction(
+                        deployer_address,
+                        value=value,
+                        expected_receipt=TransactionReceipt(status=0),
+                    )
+                    for value in (
+                        (1, 10**18) if non_payable_constructor else ()
+                    )
+                ]
+                deploy_txs.append(
+                    factory_json.deploy_transaction(deployer_address)
+                )
             else:
                 raise Exception(
                     "Either `tx_json_path` or `factory_json_path` have to "
@@ -269,7 +298,7 @@ def generate_system_contract_deploy_test(
             if test_type == DeploymentTestType.DEPLOY_BEFORE_FORK:
                 blocks = [
                     Block(  # Deployment block
-                        txs=[deploy_tx],
+                        txs=deploy_txs,
                         timestamp=fork.at_timestamp - 1,
                     ),
                     Block(  # Empty block on fork
@@ -280,7 +309,7 @@ def generate_system_contract_deploy_test(
             elif test_type == DeploymentTestType.DEPLOY_ON_FORK_BLOCK:
                 blocks = [
                     Block(  # Deployment on fork block
-                        txs=[deploy_tx],
+                        txs=deploy_txs,
                         timestamp=fork.at_timestamp,
                     ),
                     Block(  # Empty block after fork
@@ -302,7 +331,7 @@ def generate_system_contract_deploy_test(
                 if not fail_on_empty_code:
                     blocks.append(
                         Block(  # Deployment after fork block
-                            txs=[deploy_tx],
+                            txs=deploy_txs,
                             timestamp=fork.at_timestamp + 1,
                         )
                     )
@@ -350,7 +379,7 @@ def generate_system_contract_deploy_test(
             ):
                 post[expected_deploy_address] = Account(**account_kwargs)
                 post[deployer_address] = Account(
-                    nonce=1,
+                    nonce=len(deploy_txs),
                 )
 
             # Extra blocks (if any) returned by the decorated function to add

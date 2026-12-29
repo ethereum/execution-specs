@@ -13,7 +13,10 @@ from execution_testing.base_types import Address, BLSPublicKey, HexNumber
 
 from ....base_fork import BaseFork, SystemCallPhase
 from ....bytecode import load_contract_bytecode
-from ....requests import FeeSystemContractRequest, SystemContractRequest
+from ....requests import (
+    FeeSystemContractRequest,
+    SystemContractRequest,
+)
 
 WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS = (
     0x00000961EF480EB55E80D19AD83579A64C007002

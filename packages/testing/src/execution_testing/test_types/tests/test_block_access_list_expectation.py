@@ -1366,3 +1366,15 @@ def test_slot_changes_empty_passes_when_actual_empty() -> None:
     )
 
     expectation.verify_against(actual_bal)
+
+
+def test_storage_slot_from_changes() -> None:
+    """`BalStorageSlot.from_changes` keeps the given changes in order."""
+    assert BalStorageSlot.from_changes(3, (1, 0x10), (2, 0)) == BalStorageSlot(
+        slot=3,
+        slot_changes=[
+            BalStorageChange(block_access_index=1, post_value=0x10),
+            BalStorageChange(block_access_index=2, post_value=0),
+        ],
+    )
+    assert BalStorageSlot.from_changes(3) == BalStorageSlot(slot=3)
