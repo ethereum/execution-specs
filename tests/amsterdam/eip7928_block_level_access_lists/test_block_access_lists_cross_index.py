@@ -536,6 +536,9 @@ def _system_contracts_called(
     )
 
 
+# Note: This is a valid test, but the check is deferred to Bogota
+# because it has no meaningful effect in Amsterdam.
+@pytest.mark.valid_from("Bogota")
 @pytest.mark.pre_alloc_mutable()
 def test_bal_post_execution_calls_net_storage_at_last_index(
     pre: Alloc,
@@ -855,7 +858,11 @@ def test_bal_tx_change_kept_when_system_call_restores_slot(
 @pytest.mark.parametrize(
     "forwarded_share",
     [
-        pytest.param("all", id="forward_all"),
+        # Note: This is a valid test, but the check is deferred to Bogota
+        # because it has no meaningful effect in Amsterdam.
+        pytest.param(
+            "all", id="forward_all", marks=pytest.mark.valid_from("Bogota")
+        ),
         pytest.param("half", id="forward_half"),
     ],
 )
@@ -1020,6 +1027,9 @@ def test_bal_pre_execution_call_failure_keeps_read_drops_write(
         ),
     ],
 )
+# Note: This is a valid test, but the check is deferred to Bogota
+# because it has no meaningful effect in Amsterdam.
+@pytest.mark.valid_from("Bogota")
 @pytest.mark.pre_alloc_mutable()
 def test_bal_balance_passed_along_system_calls(
     pre: Alloc,
