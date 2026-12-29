@@ -1,14 +1,21 @@
 """Check the draft deposit allocation and system call framing."""
 
+import json
+
 import pytest
 from ethereum_types.bytes import Bytes32
 from ethereum_types.numeric import U64, U256, Uint
 from execution_testing import Op
-from execution_testing.forks.bytecode import load_contract_bytecode
+from execution_testing.forks.bytecode import (
+    load_contract_bytecode,
+    load_contract_resource,
+)
 
+from ethereum.crypto.hash import keccak256
 from ethereum.exceptions import InvalidBlock
 from ethereum.forks.bogota.block_access_lists import BlockAccessListBuilder
 from ethereum.forks.bogota.deposits import (
+    collect_deposit_requests,
     install_deposit_contract,
     reset_deposit_counters,
     set_deposit_inhibited,
@@ -17,6 +24,7 @@ from ethereum.forks.bogota.fork import (
     SYSTEM_ADDRESS,
     process_checked_system_transaction,
 )
+from ethereum.forks.bogota.fork_types import ExecutionGas, StateGas
 from ethereum.forks.bogota.state_tracker import (
     BlockState,
     TransactionState,
@@ -24,14 +32,31 @@ from ethereum.forks.bogota.state_tracker import (
     get_code,
     get_storage,
     incorporate_tx_into_block,
+    increment_nonce,
+    set_account_balance,
+    set_code,
     set_storage,
 )
-from ethereum.forks.bogota.vm import BlockEnvironment
+from ethereum.forks.bogota.vm import (
+    BlockEnvironment,
+    BlockOutput,
+    TopLevelContext,
+    TransactionEnvironment,
+)
+from ethereum.forks.bogota.vm.interpreter import (
+    TransactionOutput,
+    process_top_level,
+)
 from ethereum.state import Address
 from ethereum.state_mpt import State
 
 DEPOSIT = Address(bytes.fromhex("00" * 18 + "8394"))
 ZERO = Bytes32(bytes(32))
+REGISTRY = Address(bytes.fromhex("00" * 18 + "8395"))
+VERIFIER = Address(bytes.fromhex("0435cdb9d078c10dd7bf49838f916c1a260c8483"))
+DEPOSITOR = Address(bytes.fromhex("00" * 19 + "42"))
+CONTRACTS = "execution_testing.forks.forks.eips.bogota.eip_8483"
+ONE_ETH = 10**18
 
 
 @pytest.fixture
@@ -125,7 +150,7 @@ def test_sys_asm_deposit_admission_and_reset(
 ) -> None:
     """Reset each role's count while preserving the admission flag."""
     runtime = load_contract_bytecode(
-        "execution_testing.forks.forks.eips.bogota.eip_8483",
+        CONTRACTS,
         f"eip8394_deposit_{variant}.bin",
     )
     install_deposit_contract(block_env, DEPOSIT, runtime)
@@ -154,3 +179,108 @@ def test_sys_asm_deposit_admission_and_reset(
 
     set_deposit_inhibited(block_env, DEPOSIT, False)
     assert remaining(b"\x81") == remaining(b"\x82") == 64
+
+
+def _send_deposit(
+    block_env: BlockEnvironment, calldata: bytes
+) -> TransactionOutput:
+    """Execute a value-bearing call from a funded user."""
+    state = TransactionState(parent=block_env.state)
+    output = process_top_level(
+        block_env,
+        TransactionEnvironment(
+            origin=DEPOSITOR,
+            gas_limit=Uint(5_000_000),
+            effective_gas_price=Uint(1),
+            execution_gas_grant=ExecutionGas(Uint(4_000_000)),
+            state_gas_reservoir=StateGas(Uint(1_000_000)),
+            calldata_floor=Uint(0),
+            access_list_addresses=set(),
+            access_list_storage_keys=set(),
+            accounts_with_paid_writes={DEPOSITOR, DEPOSIT},
+            state=state,
+            blob_versioned_hashes=(),
+            authorizations=(),
+            index_in_block=None,
+            tx_hash=None,
+            top_level_context=TopLevelContext(
+                recipient=DEPOSIT,
+                is_create=False,
+                data=calldata,
+                value=U256(ONE_ETH),
+            ),
+            frame_context=None,
+        ),
+    )
+    incorporate_tx_into_block(state, block_env.block_access_list_builder)
+    return output
+
+
+@pytest.mark.parametrize("variant", ["registry", "stateless"])
+def test_signed_deposits_and_registry_admission(
+    block_env: BlockEnvironment, variant: str
+) -> None:
+    """Execute both roles against their actual registry or repeat policy."""
+    prestate = TransactionState(parent=block_env.state)
+    set_account_balance(prestate, DEPOSITOR, U256(10 * ONE_ETH))
+    set_code(
+        prestate,
+        VERIFIER,
+        load_contract_bytecode(CONTRACTS, "leanxmss_verifier.bin"),
+    )
+    if variant == "registry":
+        increment_nonce(prestate, REGISTRY)
+        set_code(
+            prestate,
+            REGISTRY,
+            load_contract_bytecode(CONTRACTS, "eip8394_system_registry.bin"),
+        )
+        # Mirror the registry constructor's initial SYSTEM writer grant.
+        system_key = SYSTEM_ADDRESS.rjust(32, b"\0") + (1).to_bytes(32)
+        set_storage(prestate, REGISTRY, keccak256(system_key), U256(1))
+    incorporate_tx_into_block(prestate, block_env.block_access_list_builder)
+
+    runtime = load_contract_bytecode(
+        CONTRACTS, f"eip8394_deposit_{variant}.bin"
+    )
+    install_deposit_contract(block_env, DEPOSIT, runtime)
+    set_deposit_inhibited(block_env, DEPOSIT, False)
+    proofs = json.loads(
+        load_contract_resource(CONTRACTS, "eip8394_deposit_proofs.json")
+    )
+    assert int(block_env.chain_id) == proofs["chain_id"]
+    block_output = BlockOutput()
+    expected = []
+    for vector in proofs["vectors"]:
+        tag = bytes([vector["operation"]])
+        record = bytes.fromhex(vector["configuration"]) + (
+            ONE_ETH // 10**9
+        ).to_bytes(8, "little")
+        calldata = tag + record + bytes.fromhex(vector["proof"])
+        if variant == "registry" and tag == b"\x07":
+            missing_grant = _send_deposit(block_env, calldata)
+            assert missing_grant.error is not None
+            assert not missing_grant.logs
+            grant = (
+                keccak256(b"setAuthority(address,bool)")[:4]
+                + DEPOSIT.rjust(32, b"\0")
+                + (1).to_bytes(32)
+            )
+            process_checked_system_transaction(block_env, REGISTRY, grant)
+
+        output = _send_deposit(block_env, calldata)
+        assert output.error is None
+        block_output.block_logs += output.logs
+        expected.append(tag + record)
+
+        repeated = _send_deposit(block_env, calldata)
+        if variant == "registry":
+            assert repeated.error is not None
+            assert not repeated.logs
+        else:
+            assert repeated.error is None
+            assert [
+                log for log in repeated.logs if log.address == DEPOSIT
+            ] == [log for log in output.logs if log.address == DEPOSIT]
+
+    assert collect_deposit_requests(block_output, DEPOSIT) == expected

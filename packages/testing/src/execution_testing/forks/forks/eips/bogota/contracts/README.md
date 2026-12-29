@@ -115,3 +115,23 @@ The fixtures retain the verifier address embedded in sys-asm #67, which
 differs from the EIP-8483 predeploy address above. The deposit hook tests
 exercise admission and reset without invoking the verifier. The runtime
 license is in `eip8394-deposit-LICENSE`.
+
+### System Registry integration fixture
+
+`eip8394_system_registry.bin` (191 bytes) decodes
+`bytecode/pq_registry/main.hex` from
+`ethereum/sys-asm#65` at `4f7bc49656fa55dab4c2ec8ef5dedada2159ebb6`.
+Its SHA-256 is `6ef0d8bff59875a6983eed5a9c416af6eff94a96ab1ce0e721581bfdb505a9b5`.
+The upstream license is in `eip8394-system-registry-LICENSE`.
+
+The registry test preallocates the runtime at the deposit runtime's
+provisional address `0x8395`, with the constructor's initial SYSTEM
+grant. SYSTEM uses `setAuthority(address,bool)` to authorize the
+deposit contract as a writer before the first successful deposit. The
+stateless test runs without a registry account.
+
+`eip8394_deposit_proofs.json` copies signed deposit vectors from
+`system-contracts` commit `9c0f4e1670d96e86e95159734b9b1fef4689a7e1`,
+path `tests/fixtures/izar_deposit_vectors.json`. The integration test
+installs the EIP-8483 verifier runtime at the legacy address embedded
+in the #67 binaries. This address alias is limited to the test fixture.
