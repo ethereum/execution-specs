@@ -351,15 +351,6 @@ class NethermindExceptionMapper(ExceptionMapper):
         TransactionException.INVALID_SIGNATURE_VRS: (
             "InvalidTxSignature: Signature is invalid."
         ),
-        TransactionException.TYPE_1_TX_PRE_FORK: (
-            "InvalidTxType: Transaction type in Custom is not supported"
-        ),
-        TransactionException.TYPE_2_TX_PRE_FORK: (
-            "InvalidTxType: Transaction type in Custom is not supported"
-        ),
-        TransactionException.TYPE_3_TX_PRE_FORK: (
-            "InvalidTxType: Transaction type in Custom is not supported"
-        ),
         TransactionException.TYPE_3_TX_ZERO_BLOBS: (
             "blob transaction must have at least 1 blob"
         ),
@@ -374,9 +365,6 @@ class NethermindExceptionMapper(ExceptionMapper):
         ),
         TransactionException.TYPE_4_TX_CONTRACT_CREATION: (
             "EIP-7702 transaction cannot be used to create contract"
-        ),
-        TransactionException.TYPE_4_TX_PRE_FORK: (
-            "InvalidTxType: Transaction type in Custom is not supported"
         ),
         BlockException.INCORRECT_BLOB_GAS_USED: (
             "HeaderBlobGasMismatch: "
@@ -454,6 +442,20 @@ class NethermindExceptionMapper(ExceptionMapper):
         TransactionException.NONCE_MISMATCH_TOO_HIGH: (r"nonce too high"),
         TransactionException.INVALID_CHAINID: (
             r"InvalidTxChainId|Signature is invalid."
+        ),
+        # The client names the active fork in this message. Builds up to 2.3.0
+        # print the placeholder "Custom" for a fork loaded from a genesis file.
+        TransactionException.TYPE_1_TX_PRE_FORK: (
+            r"InvalidTxType: Transaction type in .+ is not supported"
+        ),
+        TransactionException.TYPE_2_TX_PRE_FORK: (
+            r"InvalidTxType: Transaction type in .+ is not supported"
+        ),
+        TransactionException.TYPE_3_TX_PRE_FORK: (
+            r"InvalidTxType: Transaction type in .+ is not supported"
+        ),
+        TransactionException.TYPE_4_TX_PRE_FORK: (
+            r"InvalidTxType: Transaction type in .+ is not supported"
         ),
         # `Transaction \d+ is not valid: <cause>` is the wrapper the client
         # puts around any payload transaction that fails to RLP-decode, so
