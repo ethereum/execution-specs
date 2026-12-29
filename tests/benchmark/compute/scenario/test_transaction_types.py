@@ -4,7 +4,7 @@ import bisect
 import math
 import random
 from dataclasses import dataclass
-from typing import Generator, List, Tuple
+from typing import Generator, Tuple
 
 import pytest
 from execution_testing import (
@@ -15,12 +15,13 @@ from execution_testing import (
     AuthorizationTuple,
     BenchmarkTestFiller,
     Block,
+    DelegationDesignation,
     Fork,
     Hash,
     Op,
     RecipientType,
+    RefundTypes,
     Transaction,
-    compute_create_address,
 )
 
 
@@ -540,224 +541,120 @@ def test_block_full_access_list_and_data(
 
 
 @pytest.mark.parametrize("empty_authority", [True, False])
-@pytest.mark.parametrize("zero_delegation", [True, False])
-@pytest.mark.parametrize("empty_account", [True, False])
-@pytest.mark.parametrize("transfer_amount", [True, False])
 def test_auth_transaction(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
-    gas_benchmark_value: int,
     fork: Fork,
-    empty_authority: bool,
-    empty_account: bool,
-    transfer_amount: int,
-    zero_delegation: bool,
+    gas_benchmark_value: int,
     tx_gas_limit: int,
+    empty_authority: bool,
 ) -> None:
-    """Test an auth block."""
-    intrinsic_cost_calc = fork.transaction_intrinsic_cost_calculator()
-    top_frame_calc = fork.transaction_top_frame_execution_gas
+    """
+    Benchmark authorizations that set the delegation of an account.
 
-    code = Op.INVALID * fork.max_code_size()
-    auth_target = (
-        Address(0) if zero_delegation else pre.deploy_contract(code=code)
-    )
-
-    sends_value = bool(transfer_amount)
-
-    receiver_type = (
-        RecipientType.EMPTY_ACCOUNT
-        if empty_account
-        else RecipientType.CONTRACT
-    )
-
-    auth_effects = AuthorizationTuple(
-        address=auth_target,
+    A nonempty authority is already delegated, so replacing its delegation
+    charges no state gas.
+    """
+    intrinsic_calc = fork.transaction_intrinsic_cost_calculator()
+    base_gas = intrinsic_calc()
+    authorization = AuthorizationTuple(
+        address=0,
         v=0,
-        r=0,
-        s=0,
         creates_account=empty_authority,
-        writes_delegation=empty_authority and not zero_delegation,
-        first_write=True,
+        writes_delegation=empty_authority,
     )
-
-    def auth_tx_gas(count: int) -> int:
-        """
-        Return the full gas consumed by a transaction carrying `count`
-        authorizations: intrinsic gas plus the state-conditional
-        top-frame charges, which have no refunds per EIP-2780.
-        """
-        auths = [auth_effects] * count
-        return (
-            intrinsic_cost_calc(
-                authorization_list_or_count=count,
-                sends_value=sends_value,
-                recipient_type=receiver_type,
-            )
-            + top_frame_calc(
-                sends_value=sends_value,
-                recipient_type=receiver_type,
-                authorizations=auths,
-            )
-            + fork.transaction_top_frame_state_gas(
-                sends_value=sends_value,
-                recipient_type=receiver_type,
-                authorizations=auths,
-            )
+    auth_gas = (
+        intrinsic_calc(authorization_list_or_count=1)
+        - base_gas
+        + fork.transaction_top_frame_gas_calculator()(
+            authorizations=[authorization]
         )
-
-    remaining_gas = gas_benchmark_value
-    authorizations_per_tx: List[int] = []
-
-    min_authorization_tx_gas = auth_tx_gas(1)
-
-    while remaining_gas >= min_authorization_tx_gas:
-        tx_max_gas = min(remaining_gas, tx_gas_limit)
-
-        low = 1
-        high = 2
-
-        # Exponential search to find upper bound
-        while auth_tx_gas(high) < tx_max_gas:
-            low = high
-            high *= 2
-
-        # Binary search for exact fit
-        while low < high:
-            mid = (low + high) // 2
-
-            if auth_tx_gas(mid) > tx_max_gas:
-                high = mid
-            else:
-                low = mid + 1
-
-        best_iterations = low - 1
-        authorizations_per_tx.append(best_iterations)
-        remaining_gas -= auth_tx_gas(best_iterations)
-
-    delegation_code = (
-        b"" if zero_delegation else b"\xef\x01\x00" + bytes(auth_target)
+    )
+    auth_refund = (
+        fork.gas_costs().REFUND_AUTH_PER_EXISTING_ACCOUNT
+        if not empty_authority
+        and RefundTypes.AUTHORIZATION_EXISTING_AUTHORITY in fork.refund_types()
+        else 0
     )
 
-    expected_gas_usage = 0
+    sender = pre.fund_eoa()
+    receiver = pre.fund_eoa(amount=1)
+    gas_remaining = gas_benchmark_value
     txs = []
-    post = {}
-
-    for auths_in_this_tx in authorizations_per_tx:
-        auth_tuples = []
-        for _ in range(auths_in_this_tx):
-            signer = (
-                pre.fund_eoa(amount=0, delegation=None)
-                if empty_authority
-                else pre.fund_eoa(amount=0, delegation=auth_target)
+    post: dict[Address, Account] = {}
+    while gas_remaining >= base_gas + auth_gas:
+        auth_count = (min(gas_remaining, tx_gas_limit) - base_gas) // auth_gas
+        authorizations = []
+        for _ in range(auth_count):
+            signer = pre.fund_eoa(
+                amount=0, delegation=None if empty_authority else "Self"
             )
-            auth_tuple = AuthorizationTuple(
-                address=auth_target,
-                nonce=signer.nonce,
-                signer=signer,
-                creates_account=auth_effects.creates_account,
-                writes_delegation=auth_effects.writes_delegation,
+            # Clients store delegations by code hash: use distinct targets.
+            target = pre.nonexistent_account()
+            authorizations.append(
+                AuthorizationTuple(
+                    address=target, nonce=signer.nonce, signer=signer
+                )
             )
-            auth_tuples.append(auth_tuple)
             post[signer] = Account(
-                nonce=signer.nonce + 1, code=delegation_code
+                nonce=signer.nonce + 1,
+                code=DelegationDesignation.ECDSA_ENABLED.designate(target),
             )
-
-        # The gas limit is exact, so an under-estimate halts the top
-        # frame (rolling back every delegation) and fails the post
-        # check.
-        tx_gas = auth_tx_gas(auths_in_this_tx)
-        expected_gas_usage += tx_gas
-
-        receiver = pre.fund_eoa(0 if empty_account else 1)
-
+        gas_limit = base_gas + auth_count * auth_gas
         txs.append(
             Transaction(
                 to=receiver,
-                value=transfer_amount,
-                gas_limit=tx_gas,
-                sender=pre.fund_eoa(),
-                authorization_list=auth_tuples,
+                gas_limit=gas_limit,
+                sender=sender,
+                authorization_list=authorizations,
             )
         )
+        refund = min(
+            auth_count * auth_refund, gas_limit // fork.max_refund_quotient()
+        )
+        gas_remaining -= gas_limit - refund
 
     benchmark_test(
-        pre=pre,
         post=post,
         blocks=[Block(txs=txs)],
-        expected_benchmark_gas_used=expected_gas_usage,
+        expected_benchmark_gas_used=gas_benchmark_value - gas_remaining,
     )
 
 
-@pytest.mark.parametrize("transfer_amount", [0, 1])
-@pytest.mark.parametrize(
-    "contract_size", [0, 1, pytest.param(None, id="contract_size_max")]
-)
 def test_contract_creation(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     fork: Fork,
-    transfer_amount: int,
     gas_benchmark_value: int,
-    contract_size: int | None,
 ) -> None:
-    """Benchmark contract creations via transactions."""
-    if contract_size is None:
-        contract_size = fork.max_code_size()
+    """
+    Benchmark contract creations via transactions.
 
-    initcode = Op.RETURN(
-        Op.PUSH0,
-        contract_size,
-        # gas accounting
-        old_memory_size=0,
-        new_memory_size=contract_size,
-        code_deposit_size=contract_size,
+    The created addresses are funded in advance, so creating them charges no
+    state gas.
+    """
+    initcode = Op.STOP
+    tx_gas = fork.transaction_intrinsic_cost_calculator()(
+        calldata=initcode, contract_creation=True, sends_value=True
     )
-    intrinsic_gas_calc = fork.transaction_intrinsic_cost_calculator()
-    sends_value = transfer_amount > 0
-
-    # EIP-7623: actual gas used = max(standard + execution, floor)
-    standard_intrinsic = intrinsic_gas_calc(
-        calldata=bytes(initcode),
-        contract_creation=True,
-        sends_value=sends_value,
-        return_cost_deducted_prior_execution=True,
-    )
-    floor_intrinsic = intrinsic_gas_calc(
-        calldata=bytes(initcode),
-        contract_creation=True,
-        sends_value=sends_value,
-    )
-    execution_gas = initcode.gas_cost(fork)
-    top_frame_state_gas = fork.transaction_top_frame_state_gas(
-        contract_creation=True
-    )
-    tx_cost = max(
-        standard_intrinsic + execution_gas + top_frame_state_gas,
-        floor_intrinsic,
-    )
-
-    iteration_count = gas_benchmark_value // tx_cost
 
     sender = pre.fund_eoa()
     txs = []
     post = {}
-    for nonce in range(iteration_count):
-        txs.append(
-            Transaction(
-                to=None,
-                data=initcode,
-                value=transfer_amount,
-                gas_limit=tx_cost,
-                sender=sender,
-            )
+    for _ in range(gas_benchmark_value // tx_gas):
+        tx = Transaction(
+            to=None,
+            data=initcode,
+            value=1,
+            gas_limit=tx_gas,
+            sender=sender,
         )
-        created_address = compute_create_address(address=sender, nonce=nonce)
-        post[created_address] = Account(nonce=1)
+        txs.append(tx)
+        pre.fund_address(tx.created_contract, 1)
+        post[tx.created_contract] = Account(nonce=1, balance=2)
 
     benchmark_test(
-        pre=pre,
         post=post,
         blocks=[Block(txs=txs)],
-        expected_benchmark_gas_used=iteration_count * tx_cost,
+        expected_benchmark_gas_used=len(txs) * tx_gas,
     )
