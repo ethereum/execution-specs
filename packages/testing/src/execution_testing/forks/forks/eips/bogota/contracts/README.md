@@ -75,11 +75,9 @@ the salts for deployment through the EIP-7997 factory
 Changing the verifier salt or init code changes its address, which changes
 both queue runtimes, their init code, and their `CREATE2` addresses.
 
-The registration addresses and init code match
-[ethereum/EIPs#13058](https://github.com/ethereum/EIPs/pull/13058).
-Once it merges, update `ref_spec_8483` in
-`tests/bogota/eip8483_pq_material_registration/spec.py` and sync
-`ethpandaops/ethereum-genesis-generator`.
+Keep the predeploy addresses and bytecode in
+`ethpandaops/ethereum-genesis-generator` in sync with
+[EIP-8483](https://eips.ethereum.org/EIPS/eip-8483).
 
 ## Proofs of possession
 
