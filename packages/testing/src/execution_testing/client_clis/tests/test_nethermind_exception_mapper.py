@@ -1,4 +1,4 @@
-"""Tests for the frame transaction entries in NethermindExceptionMapper."""
+"""Tests for the transaction entries in NethermindExceptionMapper."""
 
 from typing import List, Set, Tuple
 
@@ -16,6 +16,12 @@ from execution_testing.exceptions import (
 FORMAT = TransactionException.TYPE_6_INVALID_FRAME_FORMAT
 EXECUTION = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
 TYPE_6 = {FORMAT, EXECUTION}
+TYPE_PRE_FORK = {
+    TransactionException.TYPE_1_TX_PRE_FORK,
+    TransactionException.TYPE_2_TX_PRE_FORK,
+    TransactionException.TYPE_3_TX_PRE_FORK,
+    TransactionException.TYPE_4_TX_PRE_FORK,
+}
 
 # One client wording per rule, verbatim from the client's own rejection
 # message constants.
@@ -129,3 +135,16 @@ def test_frame_message_maps_to_exactly_one_type_6_exception(
 def test_no_type_6_label_on_unrelated_messages(substring: str) -> None:
     """No frame label leaks onto a message belonging to another exception."""
     assert not matched(substring) & TYPE_6
+
+
+@pytest.mark.parametrize("fork_name", ["Custom", "Shanghai", "Cancun"])
+def test_pre_fork_message_maps_for_any_fork_name(fork_name: str) -> None:
+    """
+    The pre-fork rejection maps whichever fork name the client prints.
+
+    The message never names the transaction type, so all four labels match.
+    """
+    message = (
+        f"InvalidTxType: Transaction type in {fork_name} is not supported."
+    )
+    assert matched(message) == TYPE_PRE_FORK
