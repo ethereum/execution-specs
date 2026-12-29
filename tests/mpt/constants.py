@@ -188,7 +188,7 @@ SLOTS_UNDER_00: Final = (
 # --- addresses ----------------------------------------------------------
 
 # Same rules over 20-byte addresses. `pre.fund_address` raises if a mined
-# address already exists in the pre-alloc. From Bogota the EIP-8483 builder
+# address already exists in the pre-alloc. From Heze the EIP-8483 builder
 # predeploy (prefix 80) shares nibble 8 with TWO_ADDRS_EXT4 (prefix 8d31),
 # adding a branch at depth 1 and shortening the extension above this group.
 TWO_ADDRS_EXT4: Final = (65866, 65956)
@@ -213,7 +213,7 @@ SIXTEEN_ADDRS_BRANCH4: Final = (
 )
 
 # EXT_MERGE_TRIO's rule over addresses under nibble 7, which stays free of the
-# genesis, sender and coinbase accounts on every fork from Osaka (from Bogota
+# genesis, sender and coinbase accounts on every fork from Osaka (from Heze
 # the EIP-8483 predeploys occupy 8, a and b).
 ADDR_EXT_MERGE_TRIO: Final = (65888, 66716, 65550)
 
@@ -224,7 +224,7 @@ TWO_ADDRS_EXT4_SIBLING_DEPTH3: Final = 68252
 
 # EXT_ABOVE_DEEP_BRANCH's rule over addresses, with n restricted to 1 or
 # e: the first nibbles n and n + 1 must be free of the genesis, sender and
-# coinbase accounts on every fork from Osaka (from Bogota the EIP-8483
+# coinbase accounts on every fork from Osaka (from Heze the EIP-8483
 # predeploys occupy 8, a and b). Prefixes 10, 1f0, 1f8, 201b4 (x2), 201b0,
 # 201c; the sibling 200.
 ADDR_EXT_ABOVE_DEEP_BRANCH: Final = (

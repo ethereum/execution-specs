@@ -4,7 +4,7 @@ Request predeploy tests for
 
 The builder deposit and exit contracts reuse the queue design of the
 EIP-7002 withdrawal and EIP-7251 consolidation contracts, so every test
-here runs against all four predeploys, and from Bogota the non-fee tests
+here runs against all four predeploys, and from Heze the non-fee tests
 run against the two fee-less EIP-8483 registration predeploys too (fee-only
 tests filter to `FeeSystemContractRequest`). Plain requests live in the
 deposit and exit modules.

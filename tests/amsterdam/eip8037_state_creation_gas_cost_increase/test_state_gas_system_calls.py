@@ -38,8 +38,8 @@ pytestmark = [
     pytest.mark.pre_alloc_mutable,
 ]
 
-# The EIP-8483 predeploys are only called from Bogota.
-FROM_BOGOTA = pytest.mark.valid_from("Bogota")
+# The EIP-8483 predeploys are only called from Heze.
+FROM_HEZE = pytest.mark.valid_from("Heze")
 SYSTEM_CONTRACTS: List[
     Tuple[object, bool, str, Tuple[pytest.MarkDecorator, ...]]
 ] = [
@@ -63,13 +63,13 @@ SYSTEM_CONTRACTS: List[
         ValidatorPQRegistrationRequest.system_contract_address,
         True,
         "pq_validator_registration",
-        (FROM_BOGOTA,),
+        (FROM_HEZE,),
     ),
     (
         BuilderPQRegistrationRequest.system_contract_address,
         True,
         "pq_builder_registration",
-        (FROM_BOGOTA,),
+        (FROM_HEZE,),
     ),
 ]
 system_contract_cases = pytest.mark.parametrize(

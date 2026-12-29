@@ -99,6 +99,9 @@ jobs:
           - label: amsterdam
             from_fork: Amsterdam
             until_fork: Amsterdam
+          - label: heze
+            from_fork: Heze
+            until_fork: Heze
           - label: bogota
             from_fork: Bogota
             until_fork: Bogota
@@ -110,6 +113,14 @@ jobs:
           # fills check it for all.
           - label: state-tests-as-blocks
             from_fork: Amsterdam
+            until_fork: Heze
+            select: >-
+              -m "not slow and blockchain_test_from_state_test"
+              -k "eip7928 or eip8037"
+          # Bogota has its own job: each worker collects every fork in the
+          # range, and three forks at once exhaust the runner's memory.
+          - label: state-tests-as-blocks-bogota
+            from_fork: Bogota
             until_fork: Bogota
             select: >-
               -m "not slow and blockchain_test_from_state_test"

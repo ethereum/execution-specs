@@ -2,7 +2,7 @@
 
 ## Bytecode
 
-Bogota pre-allocates the runtime bytecode of the two EIP-8483 registration
+Heze pre-allocates the runtime bytecode of the two EIP-8483 registration
 predeploys and the standalone leanXMSS verifier they call via `STATICCALL`.
 The runtime and init code for all three contracts come from the
 [`main` branch of `ethereum/sys-asm`][sys-asm] at [`6eedcea1`][revision].
@@ -57,7 +57,7 @@ Builder requests carry 40 bytes of `pq_data` (40-byte leanXMSS public key,
 no zero-prefix restriction, and no `sweep_threshold`.
 
 The `*_factory_deploy.json` files under
-`tests/bogota/eip8483_pq_material_registration/` contain the init code
+`tests/heze/eip8483_pq_material_registration/` contain the init code
 (`ctor.hex` for each queue and `leanxmss_initcode.hex` for the verifier) and
 the salts for deployment through the EIP-7997 factory
 `0x4e59b44847b379578588920cA78FbF26c0B4956C`.
