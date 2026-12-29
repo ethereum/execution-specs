@@ -106,13 +106,24 @@ def test_recreate(
     blockchain_test(pre=pre, post=post, blocks=blocks)
 
 
+@pytest.mark.parametrize(
+    "destroy_in_creation_tx",
+    [
+        pytest.param(
+            False,
+            id="destroy_in_later_tx",
+            marks=pytest.mark.valid_before("EIP6780"),
+        ),
+        pytest.param(True, id="destroy_in_creation_tx"),
+    ],
+)
 @pytest.mark.with_all_call_opcodes
 @pytest.mark.valid_from("Constantinople")
-@pytest.mark.valid_before("EIP6780")
 def test_recreate_after_revival_between_code_reads(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
     call_opcode: Op,
+    destroy_in_creation_tx: bool,
 ) -> None:
     """
     Test that a transaction sees no code before a CREATE2 re-creation and the
@@ -129,7 +140,13 @@ def test_recreate_after_revival_between_code_reads(
         if_true=Op.MSTORE(0, marker) + Op.RETURN(0, 32),
         if_false=Op.SELFDESTRUCT(beneficiary),
     )
-    initcode = Initcode(deploy_code=deploy_code)
+    # Only the first creation, made without a balance, writes storage.
+    initcode = Initcode(
+        deploy_code=deploy_code,
+        initcode_prefix=Op.SSTORE(
+            Op.BALANCE(Op.ADDRESS), Op.ISZERO(Op.BALANCE(Op.ADDRESS))
+        ),
+    )
 
     # The creator CREATE2s its calldata as initcode and returns the address.
     creator_address = pre.deploy_contract(
@@ -174,15 +191,39 @@ def test_recreate_after_revival_between_code_reads(
     )
     reader_address = pre.deploy_contract(reader_code, storage=storage.canary())
 
-    revival_balance = 1
     txs = [
         # An unrelated transfer, so that the creation does not open the
         # block.
         Transaction(to=pre.fund_eoa(amount=0), value=1, sender=sender),
-        # Create the contract.
-        Transaction(to=creator_address, data=initcode, sender=sender),
-        # Without calldata, the contract self-destructs.
-        Transaction(to=created_address, sender=sender),
+    ]
+
+    # The wei sent to the contract before its destruction goes to the
+    # beneficiary, so a failed first creation leaves it in the account.
+    destroy_value = 1
+    if destroy_in_creation_tx:
+        # Create the contract and destroy it in one transaction, which
+        # deletes it after EIP-6780 too.
+        setup_address = pre.deploy_contract(
+            Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+            + Op.POP(
+                Op.CALL(address=creator_address, args_size=Op.CALLDATASIZE)
+            )
+            + Op.POP(Op.CALL(address=created_address, value=destroy_value)),
+            balance=destroy_value,
+        )
+        txs.append(Transaction(to=setup_address, data=initcode, sender=sender))
+    else:
+        txs += [
+            # Create the contract.
+            Transaction(to=creator_address, data=initcode, sender=sender),
+            # Without calldata, the contract self-destructs.
+            Transaction(
+                to=created_address, value=destroy_value, sender=sender
+            ),
+        ]
+
+    revival_balance = 1
+    txs += [
         # The transfer revives the address as an account without code.
         Transaction(to=created_address, value=revival_balance, sender=sender),
         # Call the contract, re-create it, and call it again.
@@ -196,6 +237,7 @@ def test_recreate_after_revival_between_code_reads(
             code=deploy_code,
             storage={},
         ),
+        beneficiary: Account(balance=destroy_value),
         reader_address: Account(storage=storage),
     }
 
