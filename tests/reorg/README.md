@@ -32,6 +32,21 @@ these are not peer-sync or backfill tests.
 | `test_canonical_ancestor_reorg_depth_default`: Rewind to a1 and clear higher canonical mappings. | Authored default-limit matrix, with the same six depth components as the side-chain row. Rewinds within 8 blocks must move the head; deeper ones may return `-38006`. | Related: geth [`TestForkchoiceUpdatedReorgDepthLimit`][geth-depth] tests canonical-ancestor rewinds with explicit limited/unlimited configurations, not this default-limit matrix. |
 | `test_side_chain_reorg_depth_tuned`: Request a higher depth limit before replacing a branch. | Adapted port of geth [`TestLargeReorgTrieGC`][geth-trie-gc]: execution across a state-retention horizon, via Engine API rather than internal inserts; no trie-GC/cache assertions. `[depth_64]` requires application; `[depth_129]` also allows disputed SYNCING for missing state. The fixture requests `HIVE_ENGINE_MAX_REORG_DEPTH`; wrapper support is not an assertion that tuning works on every client. | Inspiration: reth [`test_long_reorg`][reth-long-reorg] and [`test_reorg_through_backfill`][reth-backfill] use two-node sync; Besu [`BackwardSyncContextTest`][besu-backward-sync] uses mocked sync machinery. ethrex [`deep_reorg_beyond_legacy_128_cap_succeeds`][ethrex-depth] tests cap policy with mostly fake stored headers, not full EVM execution. |
 
+## `test_eip8252_reorg_retention.py`
+
+EIP-8252 at the client's own state retention. Finality stalls at a1 while the
+head advances, so every reorg forks between the last finalized block and the
+head and must be processed from local data: a `SYNCING` answer is followed by
+`awaitHead` with no peer to sync from. One ledger block above the fork point
+changes every kind of state a rollback must undo, one slot changes again 64
+blocks below the head and at the head, and the other blocks are empty. Filled
+for Osaka only.
+
+| Test | Source relationship and limitations | Related upstream tests |
+|---|---|---|
+| `test_reorg_to_sibling_within_retention`: Reorg onto a sibling that forks at the finalized block. | Adapted port of hive#1678 [`engine-reorg-to-sibling`][hive-retention-sibling]: prefilled blocks instead of CL-mock builds, the client's own retention instead of a configured `HIVE_REORG_RETENTION_WINDOW`, finality at a1 instead of genesis, reorg caps raised with `minReorgDepth`. `[depth_129]`, `[depth_513]`, `[depth_1025]`. Adds `assertState` on the reorged state and a client-built block on it. | No additional source. |
+| `test_rewind_within_retention`: Rewind to a block above the finalized one, then reorg from it. | Adapted port of hive#1678 [`reconstruct-in-window-state`][hive-retention-rewind]: the rewound state is read account by account instead of one balance. The case beyond a configured window is not ported. | No additional source. |
+
 ## `test_fork_boundary_reorg.py`
 
 Valid payloads and FCUs across timestamp 15000, for transitions from
@@ -173,6 +188,8 @@ reinjection is observed as client policy, not required as conformance.
 [hive-siblings]: https://github.com/ethereum/hive/blob/ece8bcb0a1236aa530a4f145cf8aa0d28c568ae6/simulators/ethereum/engine/suites/engine/payload_execution.go#L202
 [hive-sibling-orders]: https://github.com/ethereum/hive/blob/ece8bcb0a1236aa530a4f145cf8aa0d28c568ae6/simulators/ethereum/engine/suites/engine/tests.go#L147
 [hive-syncing-payload]: https://github.com/ethereum/hive/blob/ece8bcb0a1236aa530a4f145cf8aa0d28c568ae6/simulators/ethereum/engine/suites/engine/payload_execution.go#L300
+[hive-retention-rewind]: https://github.com/nerolation/hive/blob/1db4af39b3ed4051b4e2348ba4ef02af08095600/simulators/ethereum/reorg-retention/main.go#L538
+[hive-retention-sibling]: https://github.com/nerolation/hive/blob/1db4af39b3ed4051b4e2348ba4ef02af08095600/simulators/ethereum/reorg-retention/main.go#L659
 [hive-bad-hash]: https://github.com/ethereum/hive/blob/ece8bcb0a1236aa530a4f145cf8aa0d28c568ae6/simulators/ethereum/engine/suites/engine/bad_hash.go#L41
 [hive-self-parent]: https://github.com/ethereum/hive/blob/ece8bcb0a1236aa530a4f145cf8aa0d28c568ae6/simulators/ethereum/engine/suites/engine/bad_hash.go#L139
 [hive-invalid-field]: https://github.com/ethereum/hive/blob/ece8bcb0a1236aa530a4f145cf8aa0d28c568ae6/simulators/ethereum/engine/suites/engine/invalid_payload.go#L23

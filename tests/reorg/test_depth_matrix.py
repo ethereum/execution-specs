@@ -40,7 +40,8 @@ REFERENCE_SPEC_GIT_PATH = "src/engine/paris.md"
 REFERENCE_SPEC_VERSION = "execution-apis#786"
 
 DISPUTED_STATE_WINDOW = (
-    "execution-apis: no state retention depth is specified; go-ethereum "
+    "execution-apis: no state retention depth is specified (EIP-8252, a "
+    "Draft, proposes one; test_eip8252_reorg_retention.py); go-ethereum "
     "keeps 128 state layers and cannot execute a side chain forking off "
     "below them"
 )
