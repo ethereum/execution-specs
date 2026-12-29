@@ -2,6 +2,8 @@
 
 import pytest
 
+from execution_testing.vm import Op
+
 from ..helpers import ALL_FORKS, get_forks
 from ..requests import FeeSystemContractRequest, SystemContractRequest
 
@@ -72,3 +74,33 @@ def test_enqueue_fees_by_processing_mode(
         ]
     else:
         raise ValueError(request_class.excess_fee_processing)
+
+
+@pytest.mark.parametrize("request_class", QUEUED_REQUEST_CLASSES)
+def test_enqueue_state_gas_counts_the_record(
+    request_class: type[FeeSystemContractRequest],
+) -> None:
+    """
+    `enqueue_state_gas` charges every record slot when no calldata word
+    is zero, only the source slot when they all are, and two more for
+    the first request of a block.
+    """
+    fork = get_forks()[-1]
+    slot = Op.SSTORE(new_value=1).state_cost(fork)
+    assert slot > 0
+    full = request_class.from_index(1).copy(
+        calldata_modifier=lambda data: b"\xff" * len(data)
+    )
+    blank = request_class.from_index(1).copy(
+        calldata_modifier=lambda data: bytes(len(data))
+    )
+    records_source = "source_address" in request_class.model_fields
+    assert full.enqueue_state_gas(fork, first_in_block=False) == (
+        request_class.slots_per_request * slot
+    )
+    assert blank.enqueue_state_gas(fork, first_in_block=False) == (
+        slot if records_source else 0
+    )
+    assert full.enqueue_state_gas(fork, first_in_block=True) == (
+        (request_class.slots_per_request + 2) * slot
+    )

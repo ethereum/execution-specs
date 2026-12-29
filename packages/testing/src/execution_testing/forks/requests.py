@@ -11,9 +11,19 @@ request classes next to the EIP that introduces them.
 
 from abc import abstractmethod
 from collections import defaultdict
-from typing import Callable, ClassVar, Dict, List, Literal, Self, SupportsBytes
+from typing import (
+    Callable,
+    ClassVar,
+    Dict,
+    List,
+    Literal,
+    Self,
+    SupportsBytes,
+    Type,
+)
 
 from execution_testing.base_types import Address, Bytes, CamelModel
+from execution_testing.vm import ForkOpcodeInterface, Op
 
 from .forks.helpers import fake_exponential
 
@@ -186,6 +196,32 @@ class FeeSystemContractRequest(SystemContractRequest):
         """Return the slots of `count` queued records from `start_index` on."""
         first = cls.queue_offset + start_index * cls.slots_per_request
         return list(range(first, first + count * cls.slots_per_request))
+
+    def enqueue_state_gas(
+        self, fork: Type[ForkOpcodeInterface], *, first_in_block: bool
+    ) -> int:
+        """
+        Return the state gas the system contract's writes cost when it
+        queues this request into slots never written before.
+
+        The record holds the source address, for a request type that
+        records one, and each 32-byte word of the calldata (the last one
+        possibly shorter), each in its own fresh slot. With
+        `first_in_block`, the request also sets the count and the queue
+        tail, which assumes the queue was empty at the start of the block:
+        the previous block drained it. Only a slot set from zero to a
+        nonzero value is charged, so a zero word costs nothing.
+        """
+        calldata = self.calldata
+        fresh_slots = sum(
+            any(calldata[offset : offset + 32])
+            for offset in range(0, len(calldata), 32)
+        )
+        if "source_address" in type(self).model_fields:
+            fresh_slots += 1
+        if first_in_block:
+            fresh_slots += 2
+        return fresh_slots * Op.SSTORE(new_value=1).state_cost(fork)
 
 
 def requests_list_to_bytes(
