@@ -33,6 +33,21 @@ def test_frame_fee_overflow(field: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "fee, expected",
+    [
+        ("max", TransactionException.GASPRICE_OVERFLOW),
+        ("priority", TransactionException.PRIORITY_OVERFLOW),
+    ],
+)
+def test_frame_fee_above_128_bits(
+    fee: str, expected: TransactionException
+) -> None:
+    """Map each 128-bit fee rejection to its own overflow exception."""
+    message = f"frame transaction {fee} fee exceeds 128 bits"
+    assert ErigonExceptionMapper().message_to_exception(message) == [expected]
+
+
+@pytest.mark.parametrize(
     "message",
     [
         "rlp: input list has too many elements for types.FrameNonceKeys, "

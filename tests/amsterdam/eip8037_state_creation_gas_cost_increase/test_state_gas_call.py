@@ -2348,6 +2348,77 @@ def test_call_value_precompile_halt_refunds_new_account_state_gas(
     state_test(pre=pre, post=post, tx=tx)
 
 
+@pytest.mark.parametrize(
+    "reservoir_halves",
+    [
+        pytest.param(2, id="charge_from_reservoir"),
+        pytest.param(1, id="charge_partly_spills_from_gas_left"),
+        pytest.param(0, id="charge_spills_from_gas_left"),
+    ],
+)
+@pytest.mark.valid_from("EIP8037")
+def test_call_value_new_account_charge_reduces_child_gas(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    reservoir_halves: int,
+) -> None:
+    """Take a value CALL's 63/64 child share after its NEW_ACCOUNT charge."""
+    gas_limit_cap = fork.transaction_gas_limit_cap()
+    assert gas_limit_cap is not None
+
+    ecpairing = Address(0x08)
+    # `GAS` asks for more than the 63/64 share, so the share sets the
+    # child's gas. A one-byte input is not a whole number of pairs: the
+    # unfunded precompile halts and burns the whole share.
+    value_call = Op.CALL(
+        gas=Op.GAS,
+        address=ecpairing,
+        value=1,
+        args_size=1,
+        # gas accounting
+        address_warm=True,
+        new_memory_size=1,
+        value_transfer=True,
+        account_new=True,
+    )
+    contract = pre.deploy_contract(
+        code=CodeGasMeasure(code=value_call, extra_stack_items=1),
+        balance=1,
+    )
+
+    new_account_state_gas = value_call.state_cost(fork)
+    assert new_account_state_gas > 0
+    # The reservoir sits above the cap, so `gas_left` starts at the cap
+    # minus the intrinsic cost.
+    # The part of the charge the reservoir cannot cover spills from
+    # `gas_left`, and only that part thins the child's share. The CALL
+    # refills the whole charge where it came from when the child halts.
+    gas_at_charge = (
+        gas_limit_cap
+        - fork.transaction_intrinsic_cost_calculator()()
+        - (Op.GAS + value_call).execution_cost(fork)
+    )
+    reservoir = new_account_state_gas * reservoir_halves // 2
+    spilled = new_account_state_gas - reservoir
+    child_gas = fork.max_call_gas_forwarded(gas_at_charge - spilled)
+
+    tx = Transaction(
+        to=contract,
+        state_gas_reservoir=reservoir,
+        sender=pre.fund_eoa(),
+    )
+
+    post = {
+        contract: Account(
+            balance=1,
+            storage={0: value_call.execution_cost(fork) + child_gas},
+        ),
+        ecpairing: Account.NONEXISTENT,
+    }
+    state_test(pre=pre, post=post, tx=tx)
+
+
 @pytest.mark.parametrize("target_kind", ["new_account", "precompile"])
 @pytest.mark.parametrize("reservoir", ["in_cap", "over_cap"])
 @pytest.mark.valid_from("EIP8037")
