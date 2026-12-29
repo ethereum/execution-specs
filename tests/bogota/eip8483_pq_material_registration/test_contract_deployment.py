@@ -333,7 +333,7 @@ def least_factory_call_gas(
     return until_init_code.gas_cost(fork) + factory_gas
 
 
-@pytest.mark.valid_at_transition_to("Bogota")
+@pytest.mark.valid_at_transition_to("EIP8483")
 @pytest.mark.pre_alloc_mutable
 @with_each_contract
 @pytest.mark.parametrize(
@@ -451,7 +451,8 @@ def test_deployment_attempts(
     blockchain_test(pre=pre, blocks=blocks, post=post)
 
 
-@pytest.mark.valid_from("Bogota")
+@pytest.mark.valid_from("EIP8483")
+@pytest.mark.execute(pytest.mark.skip(reason="The proofs are for chain ID 1"))
 @with_each_contract
 def test_deployment_over_deployed_contract(
     blockchain_test: BlockchainTestFiller,

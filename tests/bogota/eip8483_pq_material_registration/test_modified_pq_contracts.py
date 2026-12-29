@@ -43,7 +43,7 @@ REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
 
 pytestmark = [
-    pytest.mark.valid_from("Bogota"),
+    pytest.mark.valid_from("EIP8483"),
     pytest.mark.pre_alloc_mutable,
 ]
 
@@ -215,6 +215,7 @@ def test_missing_leanxmss_verifier(
         "return_size_33_starting_with_one",
         "revert_with_word_one",
         "return_word_two",
+        "return_word_one_with_top_bit",
         "state_write_under_staticcall",
     ],
 )
@@ -229,7 +230,7 @@ def test_substituted_leanxmss_verifier(
     Isolate each STATICCALL check against the standalone leanXMSS verifier:
     canonical 2,596-byte role-domain ABI delegation succeeds even on a
     mutated proof, while wrong return length, revert carrying word 1,
-    non-canonical return word 2, and state writes under STATICCALL all revert
+    return words other than 1, and state writes under STATICCALL all revert
     cleanly.
     """
     predeploy = request_class.system_contract_address
@@ -271,6 +272,10 @@ def test_substituted_leanxmss_verifier(
     elif case == "return_word_two":
         # Isolates strict boolean == 1: call succeeds and returndatasize == 32.
         verifier_code = Op.MSTORE(0, 2) + Op.RETURN(0, 32)
+        accepted = False
+    elif case == "return_word_one_with_top_bit":
+        # Isolates the comparison of the whole word: its low bits are 1.
+        verifier_code = Op.MSTORE(0, 2**255 + 1) + Op.RETURN(0, 32)
         accepted = False
     elif case == "state_write_under_staticcall":
         # Isolates STATICCALL: SSTORE traps before the verifier can return 1.
