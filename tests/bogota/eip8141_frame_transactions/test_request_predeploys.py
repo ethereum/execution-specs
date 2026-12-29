@@ -47,7 +47,10 @@ REFERENCE_SPEC_VERSION = ref_spec_8141.version
 pytestmark = [
     pytest.mark.valid_from("Bogota"),
     pytest.mark.with_all_system_contract_request_types(
-        selector=lambda cls: "source_address" in cls.model_fields
+        selector=lambda cls: (
+            issubclass(cls, FeeSystemContractRequest)
+            and "source_address" in cls.model_fields
+        )
     ),
     # The tests expect the predeploys' queues to start empty, which
     # earlier transactions on a live network have already changed.
