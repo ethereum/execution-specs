@@ -4,12 +4,12 @@
 
 Bogota pre-allocates the runtime bytecode of the two EIP-8483 registration
 predeploys and the standalone leanXMSS verifier they call via `STATICCALL`.
-All three come from `ethereum/sys-asm#64` (`a20561b0`), with the verifier
-vendored verbatim from `ethereum/lean-xmss` `v0.2` (`85ea0cc2`), matching
-`ethereum/EIPs#12998` (`f0f4e775`, `hegota-devnet-2`). Once those PRs merge,
-re-pin the commits below, `ref_spec_8483` in
-`tests/bogota/eip8483_pq_material_registration/spec.py`, and
-`ethpandaops/ethereum-genesis-generator`:
+The runtime and init code for all three contracts come from the
+[`main` branch of `ethereum/sys-asm`][sys-asm] at [`6eedcea1`][revision].
+The verifier is a verbatim copy from `ethereum/lean-xmss` `v0.2` (`85ea0cc2`).
+
+[sys-asm]: https://github.com/ethereum/sys-asm/tree/main/bytecode
+[revision]: https://github.com/ethereum/sys-asm/tree/6eedcea154707b6e8405cd4eb0863e3fe9f7f1ba/bytecode
 
 | File | Contract | Source |
 | --- | --- | --- |
@@ -30,10 +30,12 @@ index (2,264-byte signature: 4-byte big-endian leaf index followed by
 `R || 80 chains || 32 siblings`), charge no fee and expose no fee getter
 (non-system calls require `msg.value == 0` and empty calldata reverts), use
 storage slot 0 solely as the inhibitor flag, and leave slot 1 unused so the
-queue starts at slot 2. Their constructors are non-payable and write no
-storage. A system call with non-empty calldata short-circuits before reading
-the queue, storing `INHIBITOR` in slot 0 and returning empty data without
-dequeuing or updating queue pointers.
+queue starts at slot 2. Their constructors write no storage and do not check
+`callvalue` (unlike the standalone verifier's non-payable constructor), so
+deployment transactions should send zero value to avoid trapping ETH. A system
+call with non-empty calldata short-circuits before reading the queue, storing
+`INHIBITOR` in slot 0 and returning empty data without dequeuing or updating
+queue pointers.
 
 Validator requests share a 5-slot queue layout (each record's first slot at
 `4 + 5 * i` packs `sweep_threshold (2 B BE) ++ 0x00 * 10 ++ source_address
@@ -54,24 +56,30 @@ Builder requests carry 40 bytes of `pq_data` (40-byte leanXMSS public key,
 108-byte records in 4 slots, 2,352-byte calldata) and have no consolidations,
 no zero-prefix restriction, and no `sweep_threshold`.
 
-The init code of each contract at the same commits (`ctor.hex` for the two
-queues, `leanxmss_initcode.hex` for the verifier) lives in
-`*_factory_deploy.json` under `tests/bogota/eip8483_pq_material_registration/`,
-deployed through the EIP-7997 factory
-`0x4e59b44847b379578588920cA78FbF26c0B4956C`:
+The `*_factory_deploy.json` files under
+`tests/bogota/eip8483_pq_material_registration/` contain the init code
+(`ctor.hex` for each queue and `leanxmss_initcode.hex` for the verifier) and
+the salts for deployment through the EIP-7997 factory
+`0x4e59b44847b379578588920cA78FbF26c0B4956C`.
 
 - Verifier: salt `8465200` (`0x...00812b30`) ->
   `0xF6CC809047689a1aDf3cee4F53D6F1aA980c8483` (ends in `0c8483`, hardcoded in
   sys-asm `src/common/pq_pop.eas`, trie nibble `a`).
-- Validator registrations: salt `79058036` (`0x...04b65474`) ->
-  `0x49712d0f0EB49256e45299F9b50F1Df6080A8483` (ends in `0a8483`, trie nibble
-  `d`).
-- Builder registrations: salt `58387999` (`0x...037aee1f`) ->
-  `0x6314E499445033fc9Cd5facdde35275e550B8483` (ends in `0b8483`, trie nibble
-  `5`).
+- Validator registrations: salt `2027595` (`0x...001ef04b`) ->
+  `0x8b60B223EedAaffD3d87794C0233a8cB540a8483` (ends in `0a8483`, trie nibble
+  `b`).
+- Builder registrations: salt `8768294` (`0x...0085cb26`) ->
+  `0xfdA7E1f25B9142e1E4E3e2B01cF8Be40620b8483` (ends in `0b8483`, trie nibble
+  `8`).
 
 Changing the verifier salt or init code changes its address, which changes
 both queue runtimes, their init code, and their `CREATE2` addresses.
+
+The registration addresses and init code match
+[ethereum/EIPs#13058](https://github.com/ethereum/EIPs/pull/13058).
+Once it merges, update `ref_spec_8483` in
+`tests/bogota/eip8483_pq_material_registration/spec.py` and sync
+`ethpandaops/ethereum-genesis-generator`.
 
 ## Proofs of possession
 
