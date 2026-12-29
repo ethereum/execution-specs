@@ -24,8 +24,6 @@ from execution_testing import (
     Block,
     BlockAccessListExpectation,
     BlockchainTestFiller,
-    BuilderDepositRequest,
-    BuilderExitRequest,
     Bytecode,
     ConsolidationRequest,
     Fork,
@@ -1006,24 +1004,15 @@ def test_bal_pre_execution_call_failure_keeps_read_drops_write(
 
 
 @pytest.mark.parametrize(
-    "phase,contracts",
+    "phase",
     [
         # EIP-2935 and EIP-4788 let a client write the storage without
         # running the code, so this only binds clients that make the call.
         pytest.param(
-            SystemCallPhase.BEFORE_TRANSACTIONS,
-            [BEACON_ROOTS_ADDRESS, HISTORY_STORAGE_ADDRESS],
-            id="before_transactions",
+            SystemCallPhase.BEFORE_TRANSACTIONS, id="before_transactions"
         ),
         pytest.param(
-            SystemCallPhase.AFTER_TRANSACTIONS,
-            [
-                WITHDRAWAL_REQUEST_ADDRESS,
-                CONSOLIDATION_REQUEST_ADDRESS,
-                BuilderDepositRequest.system_contract_address,
-                BuilderExitRequest.system_contract_address,
-            ],
-            id="after_transactions",
+            SystemCallPhase.AFTER_TRANSACTIONS, id="after_transactions"
         ),
     ],
 )
@@ -1036,16 +1025,28 @@ def test_bal_balance_passed_along_system_calls(
     blockchain_test: BlockchainTestFiller,
     fork: Fork,
     phase: SystemCallPhase,
-    contracts: list[Address],
 ) -> None:
     """
     All system actions of a phase settle as one unit, not one by one.
 
-    Each contract, listed in call order, hands its whole balance to the
+    Each contract, in call order, hands its whole balance to the
     next. A contract paid by one step and emptied by a later one ends where
     the index began, so it is listed without a balance change.
     """
-    assert sorted(contracts) == _system_contracts_called(fork, phase)
+    called = _system_contracts_called(fork, phase)
+    if phase == SystemCallPhase.AFTER_TRANSACTIONS:
+        # Requests are made in ascending request type.
+        contracts = [
+            request.system_contract_address
+            for request in sorted(
+                fork.system_contract_request_types(),
+                key=lambda request: request.type,
+            )
+            if request.system_contract_address in called
+        ]
+    else:
+        contracts = [BEACON_ROOTS_ADDRESS, HISTORY_STORAGE_ADDRESS]
+    assert sorted(contracts) == called
 
     amount = 10**9
     sink = pre.fund_eoa(amount=1)
