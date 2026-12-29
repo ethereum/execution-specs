@@ -582,13 +582,13 @@ def test_no_evm_execution(
             ],
             withdrawals=[
                 Withdrawal(
-                    index=0,
+                    index=2,
                     validator_index=0,
                     address=contracts[2],
                     amount=1,
                 ),
                 Withdrawal(
-                    index=1,
+                    index=3,
                     validator_index=1,
                     address=contracts[3],
                     amount=1,
