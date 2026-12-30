@@ -672,37 +672,23 @@ def test_fork_transition_excess_blob_gas_post_blob_genesis(
     )
 
 
-def max_blobs_before_the_fork(fork: TransitionFork) -> List[ParameterSet]:
-    """
-    Return the blobs per block before and after the fork, starting from
-    blocks that leave the fork block's parent with blob gas.
-    """
-    before = fork.transitions_from()
-    after = fork.transitions_to()
-    # The spec takes a parent header from the fork module right before its
-    # own, which a transition that skips unscheduled BPO forks is not.
-    marks = [] if before.bpo_fork() else [pytest.mark.eels_base_coverage]
-    return [
-        pytest.param(
-            before.max_blobs_per_block(),
-            after.max_blobs_per_block(),
-            id="max_blobs_before_and_after",
-            marks=marks,
-        ),
-        pytest.param(
-            before.max_blobs_per_block(),
-            0,
-            id="max_blobs_before_and_no_blobs_after",
-            marks=marks,
-        ),
-    ]
-
-
-@pytest.mark.valid_at_transition_to("Osaka", subsequent_forks=True)
+@pytest.mark.eels_base_coverage
+@pytest.mark.valid_at_transition_to("Heze", subsequent_forks=True)
 @pytest.mark.parametrize("post_fork_block_count", [2])
 @pytest.mark.parametrize_by_fork(
     "pre_fork_blobs_per_block,post_fork_blobs_per_block",
-    max_blobs_before_the_fork,
+    lambda fork: [
+        pytest.param(
+            fork.transitions_from().max_blobs_per_block(),
+            fork.transitions_to().max_blobs_per_block(),
+            id="max_blobs_before_and_after",
+        ),
+        pytest.param(
+            fork.transitions_from().max_blobs_per_block(),
+            0,
+            id="max_blobs_before_and_no_blobs_after",
+        ),
+    ],
 )
 @pytest.mark.parametrize_by_fork("reserve_price_case", reserve_price_cases)
 def test_fork_transition_keeps_excess_blob_gas(
