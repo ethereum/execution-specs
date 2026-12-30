@@ -346,6 +346,9 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
             r"'.*transactions' has no attribute 'SetCodeTransaction'|"
             r"transaction type 4 is not supported in .*"
         ),
+        TransactionException.TYPE_6_TX_PRE_FORK: (
+            r"transaction type 6 is not supported in .*"
+        ),
         # Frame-count violations are static frame transaction format
         # errors, but ExecutionSpecs raises them as a dedicated
         # exception class rather than InvalidFrameError.
@@ -355,5 +358,10 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         # schemes), which on a real client fail to decode.
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             r"FrameCountError|invalid frame (signature )?field"
+        ),
+        # The t8n transaction loader's message for an integer wider
+        # than the type of its field.
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"frame field too wide"
         ),
     }

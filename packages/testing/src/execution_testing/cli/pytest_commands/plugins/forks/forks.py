@@ -442,6 +442,15 @@ fork_covariant_decorators: List[Type[CovariantDecorator]] = [
         argnames=["protocol_verifier"],
     ),
     covariant_decorator(
+        marker_name="with_all_frame_modes",
+        description=(
+            "marks a test to be parametrized for all frame modes at "
+            "parameter named frame_mode of type FrameMode"
+        ),
+        fork_attribute_name="frame_modes",
+        argnames=["frame_mode"],
+    ),
+    covariant_decorator(
         marker_name="with_all_delegation_designations",
         description=(
             "marks a test to be parametrized for all delegation designations "

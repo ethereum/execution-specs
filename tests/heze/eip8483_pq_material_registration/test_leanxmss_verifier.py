@@ -30,7 +30,7 @@ from .spec import Spec, ref_spec_8483
 REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
 
-pytestmark = pytest.mark.valid_from("Heze")
+pytestmark = pytest.mark.valid_from("EIP8483")
 
 
 def test_leanxmss_verifier_direct_call(
@@ -177,10 +177,25 @@ def test_leanxmss_verifier_direct_call(
         (zero_sig_length, 0, 0xFF, 0, 0, 0xFF),
         (wrong_selector, 0, 0xFF, 0, 0, 0xFF),
         (valid_padded, 1, 0xFF, 0, 0, 0xFF),
-        # First byte of each ABI word, far end of each padding run.
+        # Equal to the right size in its low byte.
+        (valid_padded + bytes(256), 0, 0xFF, 0, 0, 0xFF),
+        # Last selector byte, first byte of each ABI word, far end of each
+        # padding run.
         *(
             (flip_byte(valid_padded, i), 0, 0xFF, 0, 0, 0xFF)
-            for i in (4, 0x24, 0x44, 0x64, 0xC4, 0x124, 0xC3, 0x123, 2588)
+            for i in (3, 4, 0x24, 0x44, 0x64, 0xC4, 0x124, 0xC3, 0x123, 2588)
+        ),
+        # Each offset with its last byte zero, below the canonical value.
+        *(
+            (
+                valid_padded[:i] + bytes(1) + valid_padded[i + 1 :],
+                0,
+                0xFF,
+                0,
+                0,
+                0xFF,
+            )
+            for i in (0x23, 0x43, 0x63)
         ),
     )
     code = Bytecode()

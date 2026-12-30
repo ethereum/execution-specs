@@ -513,7 +513,7 @@ CASES: dict[Opcodes, Case] = {
         discarded=True,
     ),
     Op.HASCLAIM: Case(
-        Op.HASCLAIM(verifier=0x0, key=0x0, msg=0x0),
+        Op.HASCLAIM(verifier=0x0, offset=0x0, length=0x0),
         terminates=True,
         discarded=True,
     ),

@@ -14,6 +14,7 @@ from ethereum_rlp import rlp
 
 from execution_testing.base_types import Address, Hash, to_json
 from execution_testing.client_clis import TransitionTool
+from execution_testing.exceptions import TransactionException
 from execution_testing.forks import (
     Fork,
     get_deployed_forks,
@@ -288,3 +289,50 @@ def test_rejected_tx_leaves_no_trace_in_roots(
     assert result.blob_gas_used == expected.blob_gas_used
     assert to_json(result.state_root) == to_json(expected.state_root)
     assert result.block_access_list == expected.block_access_list
+
+
+def _wide_state_gas_limit_frames() -> List[Frame]:
+    """Return a frame transfer whose state gas limit needs 65 bits."""
+    frames = _frames()
+    frames[-1] = frames[-1].copy(state_gas_limit=2**64)
+    return frames
+
+
+@pytest.mark.parametrize(
+    "fork",
+    [
+        pytest.param(fork, id=fork.name())
+        for fork in FORKS
+        if 6 in fork.tx_types()
+    ],
+)
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param(
+            {"frames": _frames(gas_limit=2**64)},
+            id="execution-gas-limit",
+        ),
+        pytest.param(
+            {"frames": _wide_state_gas_limit_frames()},
+            id="state-gas-limit",
+        ),
+        pytest.param({"nonce_keys": [2**256]}, id="nonce-key"),
+    ],
+)
+def test_frame_field_too_wide_is_labelled(
+    default_t8n: TransitionTool,
+    fork: Fork,
+    overrides: dict[str, Any],
+) -> None:
+    """
+    A frame transaction with an integer wider than the type of its field
+    is rejected as too wide. The consensus tests also accept the frame
+    format error for these fields, so only this test fails when the
+    loader stops telling the two apart.
+    """
+    output = _run(default_t8n, fork, [_tx(fork, 6, **overrides)])
+
+    [rejected] = output.result.rejected_transactions
+    assert rejected.index == 0
+    assert TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED in rejected.error

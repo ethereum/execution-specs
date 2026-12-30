@@ -50,10 +50,12 @@ class IntrinsicGasCost:
     calldata_floor: ExecutionGas
     """
     Minimum gas cost based on calldata size per [EIP-7623], including the
-    access list data surcharge per [EIP-7981].
+    access list data surcharge per [EIP-7981]. For a frame transaction,
+    it is based on the size of its encoded frames per [EIP-8141].
 
     [EIP-7623]: https://eips.ethereum.org/EIPS/eip-7623
     [EIP-7981]: https://eips.ethereum.org/EIPS/eip-7981
+    [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
     """
 
 
@@ -1162,8 +1164,8 @@ def get_transaction_hash(tx: Bytes | LegacyTransaction) -> Hash32:
     etc.).
 
     A `FrameTransaction` is the exception: its hash is not that of its
-    encoding, but binds its canonical signature hash to the digests of its
-    proofs (see [`compute_frame_transaction_hash`][cfth]).
+    encoding, but its canonical signature hash, which elides its proofs
+    (see [`compute_frame_transaction_hash`][cfth]).
 
     [cfth]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_transaction_hash
     """  # noqa: E501

@@ -1,5 +1,6 @@
 """Transaction-related types for Ethereum tests."""
 
+import hashlib
 import numbers
 from dataclasses import dataclass
 from enum import Enum, IntEnum, IntFlag, auto, unique
@@ -34,8 +35,6 @@ from spec256k1 import PrivateKey, PublicKey
 
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
-    PROOF_CLAIM_LENGTH,
     SECP256K1_VERIFIER,
     AccessList,
     Address,
@@ -49,13 +48,17 @@ from execution_testing.base_types import (
     Signer,
     TestAddress,
     TestPrivateKey,
+    claim_length,
+    encode_claim,
     encoded_prefixed_size,
     encoded_size,
 )
 from execution_testing.base_types.conversions import BytesConvertible
+from execution_testing.base_types.frame_types import FrameMode
 from execution_testing.exceptions import TransactionException
 from execution_testing.forks import Fork
 from execution_testing.forks.forks.eips.bogota.eip_8141 import (
+    ENTRY_POINT_ADDRESS,
     EXPIRY_VERIFIER_ADDRESS,
 )
 from execution_testing.logging import (
@@ -84,18 +87,6 @@ class TransactionType(IntEnum):
     FRAME = 6
 
 
-class FrameMode(IntEnum):
-    """
-    Mode of a frame in an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
-    frame transaction: who the frame executes as and when it runs.
-    """
-
-    DEFAULT = 0
-    VERIFY = 1
-    SENDER = 2
-    PROOF = 3
-
-
 class FrameFlag(IntFlag):
     """
     Flags of a frame in an [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
@@ -106,6 +97,9 @@ class FrameFlag(IntFlag):
     APPROVE_PAYMENT = 1
     APPROVE_EXECUTION = 2
     ATOMIC_BATCH = 4
+    # Marks a proof frame elided in a signature hash preimage. No mode
+    # admits it, so a transaction whose frame sets it is invalid.
+    ELIDED = 0x40
 
 
 class FrameStatus(IntEnum):
@@ -296,8 +290,7 @@ are gas-sensitive should set `gas_limit` explicitly.
 
 PROTOCOL_VERIFIER_GAS = {
     SECP256K1_VERIFIER: 3_000,
-    P256_VERIFIER: 6_900,
-    LEANSPHINCS_VERIFIER: 13_200,
+    LEANSPHINCS_VERIFIER: 23_500,
 }
 """The fixed cost of each protocol verifier."""
 
@@ -499,18 +492,27 @@ class Frame(FrameGeneric[HexNumber]):
         *,
         key: Optional[BytesConvertible] = None,
         msg: Optional[BytesConvertible] = None,
+        msg_length: Optional[int] = None,
         proof: Optional[BytesConvertible] = None,
         **overrides: Any,
     ) -> Self:
         """
-        Return a `PROOF` frame proving the claim `(target, key, msg)`.
+        Return a `PROOF` frame proving the claim of `key` and `msg` under
+        the verifier at `target`.
+
+        The frame's data is the claim `k || m || key || msg` followed by
+        the proof. A `key` shorter than 32 bytes, such as an address, is
+        left-padded to 32 bytes; a longer one is used as it is.
 
         With a `signer`, the verifier defaults to the signer's protocol
         verifier, the `key` to the signer's identifying bytes, and the
-        proof to the signer's signature of `msg`. A `msg` left unset
-        stands for the canonical signature hash, which the signer signs
-        when the transaction is signed; until then the proof is a
-        placeholder of the signature's length, which prices the same.
+        proof to the signer's signature of `msg`; a signer that no
+        protocol verifier checks needs its verifier given as `target`.
+        A `msg` left unset is `msg_length` zero bytes, by default the
+        signer's message length, or 32 without a signer. At 32 or 40 bytes
+        it stands for the signature hash of that length. The signer signs
+        that hash when the transaction is signed; until then the proof is
+        a placeholder of the signature's length, which prices the same.
         An explicit `msg`, which must not be zero, is signed right away.
         The execution budget defaults to exactly what a protocol verifier
         needs.
@@ -518,12 +520,23 @@ class Frame(FrameGeneric[HexNumber]):
         mode = overrides.setdefault("mode", FrameMode.PROOF)
         assert mode == FrameMode.PROOF, f"not a PROOF frame: mode {mode}"
         if signer is not None:
-            overrides.setdefault("target", signer.proof_verifier)
+            if "target" not in overrides:
+                assert signer.proof_verifier is not None, (
+                    "no protocol verifier checks this signer's signatures: "
+                    "pass the contract verifier as target"
+                )
+                overrides["target"] = signer.proof_verifier
             if key is None:
                 key = bytes(signer)
+            if msg_length is None:
+                msg_length = signer.message_length
+        if msg_length is None:
+            msg_length = 32
         assert key is not None, "a proof frame needs a key or a signer"
-        claim_key = Hash(key, left_padding=True)
-        claim_msg = Hash(bytes(32) if msg is None else msg)
+        claim_key = Bytes(key)
+        if len(claim_key) < 32:
+            claim_key = Bytes(Hash(claim_key, left_padding=True))
+        claim_msg = Bytes(bytes(msg_length) if msg is None else msg)
 
         sign_later = False
         if proof is None:
@@ -531,12 +544,16 @@ class Frame(FrameGeneric[HexNumber]):
                 "a proof frame needs a proof or a signer"
             )
             if msg is None:
+                assert msg_length == signer.message_length, (
+                    "a signer signs only the signature hash of its own "
+                    "message length: pass the proof explicitly"
+                )
                 proof = bytes(signer.signature_length)
                 sign_later = True
             else:
-                assert claim_msg != bytes(32), (
-                    "a zero msg stands for the canonical signature hash: "
-                    "leave msg unset, or pass the proof explicitly"
+                assert claim_msg != bytes(len(claim_msg)), (
+                    "a zero msg stands for a signature hash: leave msg "
+                    "unset, or pass the proof explicitly"
                 )
                 proof = signer.sign_message(claim_msg)
 
@@ -552,37 +569,78 @@ class Frame(FrameGeneric[HexNumber]):
                 PROTOCOL_VERIFIER_ENTRY_GAS
                 + PROTOCOL_VERIFIER_GAS[Address(target)]
             )
-        overrides["data"] = Bytes(claim_key + claim_msg + Bytes(proof))
+        overrides["data"] = Bytes(
+            encode_claim(claim_key, claim_msg) + Bytes(proof)
+        )
         if sign_later:
             overrides["signed_by"] = signer
         return cls(**overrides)
 
+    @classmethod
+    def batch(cls, *frames: Self) -> List[Self]:
+        """
+        Return `frames` as one atomic batch: flag every frame but the last,
+        and, if a frame reverts or halts, unroll the frames before it and
+        skip the frames after it.
+        """
+        assert len(frames) >= 2, "an atomic batch needs two frames or more"
+        assert not frames[-1].flags & FrameFlag.ATOMIC_BATCH, (
+            "the last frame of an atomic batch carries no batch flag"
+        )
+        assert all(
+            frame.outcome not in (FrameOutcome.UNROLLED, FrameOutcome.SKIPPED)
+            for frame in frames
+        ), "Frame.batch sets the unrolled and skipped outcomes itself"
+        failed = len(frames)
+        for index, frame in enumerate(frames):
+            if frame.outcome in (FrameOutcome.REVERT, FrameOutcome.HALT):
+                failed = index
+                break
+        batch = []
+        for index, frame in enumerate(frames):
+            assert frame.mode != FrameMode.VERIFY, "no VERIFY frame batches"
+            update: dict[str, Any] = {}
+            if index < len(frames) - 1:
+                update["flags"] = frame.flags | FrameFlag.ATOMIC_BATCH
+            if index < failed < len(frames):
+                update["outcome"] = FrameOutcome.UNROLLED
+            elif index > failed:
+                update["outcome"] = FrameOutcome.SKIPPED
+            batch.append(frame.model_copy(update=update))
+        return batch
+
     @property
     def proof_claim(self) -> Bytes:
-        """Return a proof frame's claim, `key || msg`."""
-        return Bytes(self.data[:PROOF_CLAIM_LENGTH])
+        """
+        Return a proof frame's claim, `k || m || key || msg`, as encoded.
+        """
+        return Bytes(self.data[: claim_length(self.data)])
 
     @property
     def proof_bytes(self) -> Bytes:
         """Return a proof frame's proof, the rest of its data."""
-        return Bytes(self.data[PROOF_CLAIM_LENGTH:])
+        return Bytes(self.data[claim_length(self.data) :])
 
     def signing_form(self) -> "Frame | List[Any]":
         """
         Return the frame as the canonical signature hash includes it: a
-        proof frame's `data` is replaced by its claim and its proof's
-        length.
+        proof frame's `data` becomes its claim followed by its proof's
+        length in four big-endian bytes, with `FrameFlag.ELIDED` set. A
+        frame already in that form is included as it is.
         """
-        if int(self.mode) != FrameMode.PROOF:
+        if int(self.mode) != FrameMode.PROOF or (
+            int(self.flags) & FrameFlag.ELIDED
+        ):
             return self
-        elided: List[Any] = [self.proof_claim, len(self.proof_bytes)]
+        proof_length = len(self.proof_bytes)
+        assert proof_length < 2**32, "a proof's length must fit four bytes"
         return [
             int(self.mode),
-            int(self.flags),
+            int(self.flags) | FrameFlag.ELIDED,
             self.target,
             [int(self.gas_limit), int(self.state_gas_limit)],
             int(self.value),
-            elided,
+            Bytes(self.proof_claim + proof_length.to_bytes(4, "big")),
         ]
 
     @classmethod
@@ -602,6 +660,16 @@ class Frame(FrameGeneric[HexNumber]):
         overrides.setdefault("state_gas_limit", 0)
         overrides.setdefault("data", (2**64 - 1).to_bytes(8, "big"))
         return cls(**overrides)
+
+    @staticmethod
+    def caller(mode: FrameMode, sender: Address) -> Address:
+        """
+        Return the `caller` of a frame in `mode`: `sender` in a `SENDER`
+        frame, the entry point otherwise.
+        """
+        if mode == FrameMode.SENDER:
+            return sender
+        return Address(ENTRY_POINT_ADDRESS)
 
     def entry_gas(self, fork: Fork) -> int:
         """Return the access the frame is charged at entry."""
@@ -624,6 +692,15 @@ class Frame(FrameGeneric[HexNumber]):
         if self.code is None:
             return 0
         return self.code.state_cost(fork)
+
+    def execution_refund(self, fork: Fork) -> int:
+        """
+        Return the execution refund the frame's code earns, kept only on
+        success.
+        """
+        if self.code is None or self.outcome != FrameOutcome.SUCCESS:
+            return 0
+        return self.code.execution_refund(fork)
 
     def resolve_budgets(self, fork: Fork) -> None:
         """
@@ -1266,12 +1343,12 @@ class Transaction(
         )
 
     def frame_settlement(
-        self, fork: Fork, *, refund: int = 0
+        self, fork: Fork, *, refund: int | None = None
     ) -> FrameSettlement:
         """
         Return how the frame transaction's gas settles under `fork`, from
         its frames' expected receipts and the `refund` its execution
-        earns before the cap.
+        earns before the cap, by default the frames' execution refund.
 
         The frames must already be resolved by `resolve_frames`, which
         deduces their warmth and resolves their budgets, and every frame's
@@ -1281,17 +1358,17 @@ class Transaction(
         assert all(frame.resolved for frame in self.frames), (
             "call `resolve_frames` before settling the transaction's gas"
         )
+        if refund is None:
+            refund = sum(frame.execution_refund(fork) for frame in self.frames)
         receipts = [frame.receipt(fork) for frame in self.frames]
         assert all(receipt.gas_used is not None for receipt in receipts), (
             "a frame's execution gas is unpinned, so the transaction's gas "
             "cannot be settled"
         )
-        anchors: Dict[str, Any] = dict(
+        intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
             frames=self.frames,
             sender=self.sender,
-        )
-        intrinsic = fork.frame_transaction_intrinsic_cost_calculator()(
-            return_cost_deducted_prior_execution=True, **anchors
+            return_cost_deducted_prior_execution=True,
         )
         execution_gas = intrinsic + sum(
             int(receipt.gas_used or 0) for receipt in receipts
@@ -1303,7 +1380,9 @@ class Transaction(
             execution_gas=execution_gas,
             state_gas=state_gas,
             calldata_floor=(
-                fork.frame_transaction_data_floor_cost_calculator()(**anchors)
+                fork.frame_transaction_data_floor_cost_calculator()(
+                    frames=self.frames
+                )
             ),
             effective_refund=min(
                 refund,
@@ -1316,7 +1395,7 @@ class Transaction(
         fork: Fork,
         *,
         payer: Address | None = None,
-        refund: int = 0,
+        refund: int | None = None,
         pin_total_gas: bool = True,
     ) -> Self:
         """
@@ -1330,8 +1409,9 @@ class Transaction(
         Encoding the transaction, a frame's receipt and the transaction's
         gas settlement all require the frames to be resolved first.
 
-        The receipt names `payer`, the sender by default, and pins the
-        gas the payer is charged, after `refund`. `pin_total_gas=False`
+        The receipt names `payer`, the sender by default, and pins the gas
+        the payer is charged, after `refund`, by default the frames'
+        execution refund. `pin_total_gas=False`
         leaves that total unpinned for a test that prices neither the
         refund nor the floor; so does any frame whose execution gas is
         unpinned, since the total follows from every receipt. A
@@ -1405,8 +1485,8 @@ class Transaction(
 
     def _sign_proof_frames(self) -> None:
         """
-        Fill in the proofs of the proof frames whose signer signs the
-        canonical signature hash.
+        Fill in the proofs of the proof frames whose signer signs a
+        signature hash, of the signer's message length.
 
         The hash commits only to the length of each proof, so the
         placeholders the proofs replace give the same hash.
@@ -1422,12 +1502,13 @@ class Transaction(
         unsigned = [f for f in self.frames if f.signed_by is not None]
         if not unsigned:
             return
-        sig_hash = self.rlp_signing_bytes().keccak256()
+        wide_sig_hash = self.signature_hash_40
         for frame in unsigned:
             signer = frame.signed_by
             assert signer is not None
             frame.data = Bytes(
-                frame.proof_claim + signer.sign_message(sig_hash)
+                frame.proof_claim
+                + signer.sign_message(wide_sig_hash[: signer.message_length])
             )
             # `signed_by` marks a frame still to be signed, so a later
             # `sign()` leaves this one alone.
@@ -1873,32 +1954,39 @@ class Transaction(
             return None
         return self.metadata.to_json()
 
+    @property
+    def signature_hash_40(self) -> Bytes:
+        """
+        Return the 40-byte signature hash of a frame transaction, the
+        SHAKE256 output of its signing bytes, whose first 32 bytes are its
+        canonical signature hash.
+        """
+        assert self.frames is not None, "not a frame transaction"
+        return Bytes(
+            hashlib.shake_256(bytes(self.rlp_signing_bytes())).digest(40)
+        )
+
+    @property
+    def signature_hash(self) -> Hash:
+        """
+        Return the canonical signature hash of a frame transaction, the
+        first 32 bytes of its 40-byte signature hash, which its proofs
+        sign and which identifies it.
+        """
+        return Hash(self.signature_hash_40[:32])
+
     @cached_property
     def hash(self) -> Hash:
         """
         Returns hash of the transaction.
 
         An EIP-8141 frame transaction is identified by its canonical
-        signature hash and the digest of each of its proofs, in frame
-        order, and not by the hash of its encoding.
+        signature hash, which elides its proofs, and not by the hash of
+        its encoding.
         """
         if self.frames is None:
             return self.rlp().keccak256()
-        # `self.rlp()` signs the transaction in the branch above. Nothing
-        # below encodes the whole transaction, so sign it here before
-        # reading the proofs.
-        self.sign()
-        proof_digests = b"".join(
-            keccak256(frame.proof_bytes)
-            for frame in self.frames
-            if int(frame.mode) == FrameMode.PROOF
-        )
-        signature_hash = self.rlp_signing_bytes().keccak256()
-        witness_hash = keccak256(proof_digests)
-        return Bytes(
-            self.get_rlp_prefix()
-            + eth_rlp.encode([signature_hash, witness_hash])
-        ).keccak256()
+        return self.signature_hash
 
     @cached_property
     def serializable_list(self) -> Any:

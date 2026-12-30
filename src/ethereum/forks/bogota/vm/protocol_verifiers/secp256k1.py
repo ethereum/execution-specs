@@ -21,25 +21,35 @@ SECP256K1_PROOF_LENGTH: Final[int] = 65
 Length of a `SECP256K1_VERIFIER` proof: `v || r || s`.
 """
 
+SECP256K1_CLAIM_LENGTHS: Final[Bytes] = Bytes([32, 32])
+"""
+The two length bytes leading every claim this verifier accepts: a key
+that is an address left-padded to 32 bytes, and a 32-byte message.
+"""
+
 
 def secp256k1_verifier(data: Bytes) -> bool:
     """
-    Check whether the proof in `data`, the input `key || msg || proof`, is
-    a secp256k1 signature of `msg` by the address `key`.
+    Check whether the proof in `data`, the input `k || m || key || msg ||
+    proof`, is a secp256k1 signature of `msg` by the address `key`.
 
-    The proof is `v || r || s`: `v` is the recovery id, 0 or 1, and `r`
-    and `s` must be canonical, with low `s` per [EIP-2], so each
-    signature has one encoding.
+    The verifier accepts only a 32-byte `key`, the address left-padded,
+    and a 32-byte `msg`. The proof is `v || r || s`: `v` is the recovery
+    id, 0 or 1, and `r` and `s` must be canonical, with low `s` per
+    [EIP-2], so each signature has one encoding.
 
     [EIP-2]: https://eips.ethereum.org/EIPS/eip-2
     """
-    if len(data) != 64 + SECP256K1_PROOF_LENGTH:
+    claim_end = len(SECP256K1_CLAIM_LENGTHS) + 64
+    if len(data) != claim_end + SECP256K1_PROOF_LENGTH:
         return False
-    key = data[0:32]
-    msg = Hash32(data[32:64])
-    v = U256(data[64])
-    r = U256.from_be_bytes(data[65:97])
-    s = U256.from_be_bytes(data[97:129])
+    if data[: len(SECP256K1_CLAIM_LENGTHS)] != SECP256K1_CLAIM_LENGTHS:
+        return False
+    key = data[2:34]
+    msg = Hash32(data[34:66])
+    v = U256(data[66])
+    r = U256.from_be_bytes(data[67:99])
+    s = U256.from_be_bytes(data[99:131])
 
     if v > U256(1):
         return False

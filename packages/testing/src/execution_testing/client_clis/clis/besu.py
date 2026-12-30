@@ -481,15 +481,23 @@ class BesuExceptionMapper(ExceptionMapper):
             r"nonce keys must be empty|"
             r"frame (?:state|execution) gas limit exceeds 2\^64-1"
         ),
+        # Besu decodes a frame's gas limits as 64-bit integers.
+        TransactionException.TYPE_6_FIELD_WIDTH_EXCEEDED: (
+            r"frame (?:state|execution) gas limit exceeds 2\^64-1"
+        ),
         TransactionException.TYPE_6_INVALID_FRAME_EXECUTION: (
             r"SENDER frame \d+ executed before execution approval|"
             r"VERIFY frame \d+ failed|"
             r"no frame approved payment for the transaction|"
             r"the claim of PROOF frame \d+ does not hold"
         ),
-        TransactionException.GASPRICE_OVERFLOW: (r"max fee exceeds 2\^256-1"),
+        TransactionException.GASPRICE_OVERFLOW: (
+            r"max fee exceeds 2\^256-1|"
+            r"max fee must be less than 2\^128"
+        ),
         TransactionException.PRIORITY_OVERFLOW: (
-            r"max priority fee per gas exceeds 2\^256-1"
+            r"max priority fee per gas exceeds 2\^256-1|"
+            r"max priority fee per gas must be less than 2\^128"
         ),
         TransactionException.NONCE_MISMATCH_TOO_LOW: (
             r"(?:transaction invalid )?transaction nonce \d+ "
@@ -501,12 +509,15 @@ class BesuExceptionMapper(ExceptionMapper):
         ),
         TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM: (
             r"(?:transaction invalid )?Transaction gas limit "
-            r"must be at most \d+"
+            r"must be at most \d+|"
+            # A single frame gas limit of 2^63 or more is over the cap too.
+            r"frame gas limits exceed 2\^63-1"
         ),
         TransactionException.INVALID_SIGNATURE_VRS: (
             r"Failed to decode transactions from block parameter|"
             r"(?:transaction invalid )?Signature s value should be less "
             r"than \d+, but got \d+|"
+            r"Signature v value encodes a chain id wider than 64 bits|"
             # In-range r that is not an x-coordinate on the curve.
             r"Cannot recover public key from signature|"
             r"(?:transaction invalid )?sender could not be extracted from "

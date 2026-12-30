@@ -155,8 +155,6 @@ class FakeGh:
             self.writes.append(call)
             return ""
         self.reads.append(call)
-        if path == "repos/o/r":
-            return json.dumps({"default_branch": "forks/bogota"})
         if path.startswith("repos/o/r/pulls?"):
             return "\n".join(json.dumps(pr) for pr in self.pulls)
         if path.endswith("/permission"):
@@ -376,11 +374,12 @@ def run_sweep(
     m.main()
 
 
-def test_sweep_closes_pr_into_another_branch(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("base", ["forks/bogota", "forks/amsterdam"])
+def test_sweep_closes_pr_into_any_branch(
+    monkeypatch: pytest.MonkeyPatch, base: str
 ) -> None:
-    """Close a recent outside pull request into any other branch."""
-    fake = FakeGh(pulls=[pull(11, "forks/amsterdam", 1)])
+    """Close a recent outside pull request, default branch or not."""
+    fake = FakeGh(pulls=[pull(11, base, 1)])
     run_sweep(monkeypatch, fake)
     assert fake.writes == closed(11, PR_MESSAGE)
 
@@ -388,19 +387,18 @@ def test_sweep_closes_pr_into_another_branch(
 @pytest.mark.parametrize(
     "pr,comments",
     [
-        (pull(11, "forks/bogota", 1), {}),
         (pull(11, "forks/amsterdam", m.SWEEP_HOURS + 1), {}),
         (pull(11, "forks/amsterdam", 1, association="COLLABORATOR"), {}),
         (pull(11, "forks/amsterdam", 1), {11: [f"Closed.\n\n{m.MARKER}"]}),
     ],
-    ids=["default-branch", "too-old", "collaborator", "reopened"],
+    ids=["too-old", "collaborator", "reopened"],
 )
 def test_sweep_leaves_others_alone(
     monkeypatch: pytest.MonkeyPatch,
     pr: dict[str, Any],
     comments: dict[int, list[str]],
 ) -> None:
-    """Skip the default branch, old pull requests, collaborators, reopens."""
+    """Skip old pull requests, collaborators and reopens."""
     fake = FakeGh(pulls=[pr], comments=comments)
     run_sweep(monkeypatch, fake)
     assert fake.writes == []

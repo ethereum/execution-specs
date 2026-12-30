@@ -30,6 +30,7 @@ from execution_testing import (
     Storage,
     SystemContractInteractionBase,
     SystemContractInteractionContract,
+    SystemContractInteractionMeasuredOutOfGasContract,
     SystemContractInteractionTransaction,
     Transaction,
     TransactionException,
@@ -62,7 +63,7 @@ REFERENCE_SPEC_GIT_PATH = ref_spec_8483.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8483.version
 
 pytestmark = [
-    pytest.mark.valid_from("Heze"),
+    pytest.mark.valid_from("EIP8483"),
     # The cases assume the predeploys at their genesis state: no balance,
     # an empty queue and the inhibitor cleared.
     pytest.mark.execute(
@@ -125,6 +126,14 @@ def registration_scenarios() -> list[ParameterSet]:
                 [from_eoa(cls, 0)],
                 [],
                 [from_contract(cls, 1, 2)],
+            ],
+            "caller_reverts": [
+                [
+                    SystemContractInteractionContract(
+                        requests=[cls.from_index(0).copy(valid=False)],
+                        extra_code=Op.REVERT(0, 0),
+                    )
+                ]
             ],
         }
         call_contexts = EIPChecklist.SystemContract.Test.CallContexts
@@ -1409,129 +1418,120 @@ def test_gas_boundary_consolidation_and_second_leaf(
     request_factory: Callable[[], QueuedSystemContractRequest],
 ) -> None:
     """
-    Measure exact runtime gas and test exact vs one-gas-short OOG on both the
-    PoP-less validator consolidation path and a second leanXMSS leaf index for
-    each role. Issuing the starved call last and asserting `record_storage`
-    for only the three accepted records proves the OOG call rolls back its
-    record writes.
+    Forward exactly the gas a request needs, then one gas less, on the
+    consolidation path that has no proof and on a second leaf index of each
+    role. `test_request_gas_boundary` covers the other registrations.
     """
+    # The predeploy ends with a warm SSTORE, which EIP-2200 rejects unless
+    # more than the call stipend remains.
     warm_sstore = Op.SSTORE(
         key_warm=True, original_value=0, current_value=1, new_value=2
     ).gas_cost(fork)
     sentry_margin = fork.call_value_stipend() - warm_sstore + 1
 
-    request = request_factory()
-    predeploy = request.system_contract_address
-    cd = request.calldata
-    measure_total_slot = max(0x400, (len(cd) + 31) // 32 * 32)
-    measure_overhead_slot = measure_total_slot + 32
-
-    def probe_call(gas_arg: Bytecode, dest_slot: int) -> Bytecode:
-        return (
-            Op.GAS
-            + Op.CALL(gas_arg, predeploy, 0, 0, len(cd), 0, 0)
-            + Op.POP
-            + Op.GAS
-            + Op.SWAP1
-            + Op.SUB
-            + Op.PUSH2(dest_slot)
-            + Op.MSTORE
-        )
-
-    required_gas = Op.ADD(
-        Op.SUB(Op.MLOAD(measure_total_slot), Op.MLOAD(measure_overhead_slot)),
-        sentry_margin,
-    )
-    storage = Storage()
-    code = (
-        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
-        # Pre-expand memory past both scratch slots so the two probes share
-        # identical memory cost.
-        + Op.MSTORE(measure_overhead_slot, 0)
-        # 1. Warmup call: initializes queue tail (0 -> 1) and warms predeploy.
-        + Op.POP(Op.CALL(Op.GAS, predeploy, 0, 0, len(cd), 0, 0))
-        # 2. Measure warm call total cost (queue tail 1 -> 2) and CALL
-        #    overhead with byte-identical PUSH4 opcodes.
-        + probe_call(Op.PUSH4[0xFFFFFFFF], measure_total_slot)
-        + probe_call(Op.PUSH4[0], measure_overhead_slot)
-        # 3. Exact-gas call succeeds (queue tail 2 -> 3).
-        + Op.SSTORE(
-            storage.store_next(1),
-            Op.CALL(required_gas, predeploy, 0, 0, len(cd), 0, 0),
-        )
-        # 4. Starved call runs last (1 gas short) so its rollback is verified
-        #    by the absence of queue index 3 in predeploy post-state.
-        + Op.SSTORE(
-            storage.store_next(0),
-            Op.CALL(Op.SUB(required_gas, 1), predeploy, 0, 0, len(cd), 0, 0),
-        )
-    )
-    relay_addr = pre.deploy_contract(code, storage=storage.canary())
-    accepted = [request.with_source_address(relay_addr) for _ in range(3)]
+    # The starved request is last: no later record overwrites its slots, so
+    # the predeploy's storage shows that its writes were rolled back.
+    requests = [request_factory() for _ in range(4)]
+    requests[3].valid = False
+    interaction = SystemContractInteractionMeasuredOutOfGasContract(
+        requests=requests,
+        exact_gas_indices=[2],
+        exact_gas_margin=sentry_margin,
+        record_call_results=True,
+    ).update_pre(pre)
+    relay_addr = interaction.request_source_address
+    assert relay_addr is not None
+    predeploy = requests[0].system_contract_address
+    accepted = [
+        request.with_source_address(relay_addr)
+        for request in requests
+        if request.valid
+    ]
     expected_storage = {
         slot: value
-        for index, rec in enumerate(accepted)
-        for slot, value in record_storage(rec, index).items()
+        for index, record in enumerate(accepted)
+        for slot, value in record_storage(record, index).items()
         if value != 0
     }
+    (tx,) = interaction.transactions()
+    tx.expected_receipt = TransactionReceipt(
+        logs=registration_logs(predeploy, *accepted)
+    )
 
     blockchain_test(
         pre=pre,
         blocks=[
             Block(
-                txs=[
-                    Transaction(
-                        sender=pre.fund_eoa(),
-                        to=relay_addr,
-                        data=cd,
-                        gas_limit=5_000_000,
-                        expected_receipt=TransactionReceipt(
-                            logs=registration_logs(predeploy, *accepted)
-                        ),
-                    )
-                ],
+                txs=[tx],
                 header_verify=Header(requests_hash=Requests(*accepted)),
             )
         ],
         post={
-            relay_addr: Account(balance=0, storage=storage),
+            relay_addr: Account(
+                balance=0, storage=interaction.expected_call_results
+            ),
             predeploy: Account(balance=0, storage=expected_storage),
         },
     )
 
 
 @with_both_registrations
-@pytest.mark.parametrize("percent", [40, 60, 80, 100])
+@pytest.mark.parametrize(
+    "percent,verifier_accessed,uses_all_gas",
+    [
+        # Out of gas at the call to the verifier.
+        pytest.param(20, False, True, id="percent_20"),
+        # The verifier runs out of gas, then the predeploy does.
+        pytest.param(33, True, True, id="percent_33"),
+        # The verifier runs out of gas and the predeploy reverts.
+        pytest.param(40, True, False, id="percent_40"),
+        pytest.param(60, True, False, id="percent_60"),
+        pytest.param(80, True, False, id="percent_80"),
+        pytest.param(100, True, False, id="percent_100"),
+    ],
+)
 def test_verifier_subcall_starved_out_of_gas(
     blockchain_test: BlockchainTestFiller,
     pre: Alloc,
+    fork: Fork,
     request_class: PQRequestClass,
     percent: int,
+    verifier_accessed: bool,
+    uses_all_gas: bool,
 ) -> None:
     """
-    Run the predeploy's call to `LEANXMSS_VERIFIER` out of gas at several
-    depths: the registration fails and queues nothing, and the same calldata
-    is accepted once it has enough gas.
+    Give a registration too little gas for its call to `LEANXMSS_VERIFIER`:
+    it runs out at the call, or the verifier runs out with or without gas
+    left for the predeploy to revert. The registration fails and queues
+    nothing, and the same calldata is accepted once it has enough gas.
     """
     predeploy = request_class.system_contract_address
     request = request_class.from_index(1)
     gas_slot = 0x100
     storage = Storage()
+    gas_given = Op.MLOAD(Op.CALLDATASIZE)
+    registration = Op.CALL(
+        gas_given, predeploy, 0, 0, Op.CALLDATASIZE, 0, 0, address_warm=False
+    )
     # The first call measures a cold verifier call, the same one that the
     # predeploy makes. The second gives the whole registration at most that
     # much gas, so the verifier cannot finish.
     code = Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE) + Conditional(
         condition=Op.SLOAD(gas_slot),
-        if_true=Op.SSTORE(
-            storage.store_next(0),
-            Op.CALL(
-                Op.DIV(Op.MUL(Op.SLOAD(gas_slot), percent), 100),
-                predeploy,
-                0,
-                0,
-                Op.CALLDATASIZE,
-                0,
-                0,
+        if_true=Op.MSTORE(
+            Op.CALLDATASIZE,
+            Op.DIV(Op.MUL(Op.SLOAD(gas_slot), percent), 100),
+        )
+        + Op.GAS
+        + registration
+        + Op.GAS
+        # Stack: gas after the call, the call's result, gas before the call.
+        + Op.SSTORE(storage.store_next(0), Op.SWAP1)
+        + Op.SSTORE(
+            storage.store_next(uses_all_gas),
+            Op.EQ(
+                Op.ADD(gas_given, (registration + Op.GAS).gas_cost(fork)),
+                Op.SWAP1 + Op.SUB,
             ),
         )
         + Op.SSTORE(storage.store_next(0), Op.RETURNDATASIZE)
@@ -1577,7 +1577,11 @@ def test_verifier_subcall_starved_out_of_gas(
                             balance_changes=[],
                             storage_changes=[],
                         ),
-                        Spec.LEANXMSS_VERIFIER: BalAccountExpectation.empty(),
+                        Spec.LEANXMSS_VERIFIER: (
+                            BalAccountExpectation.empty()
+                            if verifier_accessed
+                            else None
+                        ),
                     }
                 ),
             ),

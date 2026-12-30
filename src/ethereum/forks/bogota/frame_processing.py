@@ -161,7 +161,7 @@ def check_frame_transaction(
         top_level_context=None,
         frame_context=vm.FrameContext(
             tx=tx,
-            signature_hash=validation.signature_hash,
+            signature_hash_40=validation.signature_hash_40,
             standard_gas_limit=validation.standard_gas_limit,
             max_cost=max_cost,
             current_frame_index=Uint(0),

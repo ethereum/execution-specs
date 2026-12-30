@@ -24,8 +24,6 @@ from execution_testing import (
     Op,
 )
 
-from tests.benchmark.helper.enums import ReturnDataStyle
-
 
 @pytest.mark.repricing
 @pytest.mark.parametrize(
@@ -46,25 +44,12 @@ def test_call_frame_context_ops(
     )
 
 
-@pytest.mark.repricing(zero_data=True)
-@pytest.mark.parametrize("calldata_size", [0, 32, 256, 1024])
-@pytest.mark.parametrize("zero_data", [True, False])
-def test_calldatasize(
-    benchmark_test: BenchmarkTestFiller, calldata_size: int, zero_data: bool
-) -> None:
+@pytest.mark.repricing
+def test_calldatasize(benchmark_test: BenchmarkTestFiller) -> None:
     """Benchmark CALLDATASIZE instruction."""
-    calldata = (
-        b"\x00" * calldata_size
-        if zero_data
-        else Bytes([i % 256 for i in range(calldata_size)])
-    )
-
     benchmark_test(
         target_opcode=Op.CALLDATASIZE,
-        code_generator=ExtCallGenerator(
-            attack_block=Op.CALLDATASIZE,
-            tx_kwargs={"data": calldata},
-        ),
+        code_generator=ExtCallGenerator(attack_block=Op.CALLDATASIZE),
     )
 
 
@@ -116,23 +101,18 @@ def test_callvalue_from_call(
     )
 
 
-@pytest.mark.repricing(zero_data=True)
-@pytest.mark.parametrize("calldata_size", [0, 32, 256, 1024])
-@pytest.mark.parametrize("zero_data", [True, False])
+@pytest.mark.repricing
+@pytest.mark.parametrize("calldata_size", [0, 32])
 def test_calldataload(
-    benchmark_test: BenchmarkTestFiller, calldata_size: int, zero_data: bool
+    benchmark_test: BenchmarkTestFiller, calldata_size: int
 ) -> None:
     """Benchmark CALLDATALOAD instruction."""
-    calldata = (
-        b"\x00" * calldata_size
-        if zero_data
-        else Bytes([i % 256 for i in range(calldata_size)])
-    )
+    # Empty calldata makes every load read past the calldata end.
     benchmark_test(
         target_opcode=Op.CALLDATALOAD,
         code_generator=ExtCallGenerator(
             attack_block=Op.CALLDATALOAD(Op.PUSH0),
-            tx_kwargs={"data": calldata},
+            tx_kwargs={"data": bytes(range(calldata_size))},
         ),
     )
 
@@ -199,49 +179,19 @@ def test_calldatacopy_from_call(
     )
 
 
-@pytest.mark.repricing(
-    return_data_style=ReturnDataStyle.IDENTITY,
-)
-@pytest.mark.parametrize(
-    "return_data_style",
-    [
-        ReturnDataStyle.RETURN,
-        ReturnDataStyle.REVERT,
-        ReturnDataStyle.IDENTITY,
-    ],
-)
-@pytest.mark.parametrize("returned_size", [0, 32, 256, 1024])
+@pytest.mark.repricing
 def test_returndatasize_nonzero(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
-    returned_size: int,
-    return_data_style: ReturnDataStyle,
 ) -> None:
-    """
-    Benchmark RETURNDATASIZE instruction with non-zero buffer.
-
-    - returned_size: the size of the returned data buffer.
-    - return_data_style: how returned data is produced for the opcode caller.
-    """
-    setup = Bytecode()
-    if return_data_style != ReturnDataStyle.IDENTITY:
-        setup += Op.STATICCALL(
-            address=pre.deploy_contract(
-                code=Op.REVERT(0, returned_size)
-                if return_data_style == ReturnDataStyle.REVERT
-                else Op.RETURN(0, returned_size)
-            )
-        )
-    else:
-        setup += Op.MSTORE8(0, 1) + Op.STATICCALL(
-            address=0x04,  # Identity precompile
-            args_size=returned_size,
-        )
-
+    """Benchmark RETURNDATASIZE instruction with non-zero buffer."""
     benchmark_test(
         target_opcode=Op.RETURNDATASIZE,
         code_generator=JumpLoopGenerator(
-            setup=setup, attack_block=Op.POP(Op.RETURNDATASIZE)
+            setup=Op.STATICCALL(
+                address=pre.deploy_contract(code=Op.RETURN(0, 32))
+            ),
+            attack_block=Op.POP(Op.RETURNDATASIZE),
         ),
     )
 

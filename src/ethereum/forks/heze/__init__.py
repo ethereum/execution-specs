@@ -1,6 +1,6 @@
 """
-The Heze fork is a development fork after Amsterdam. It adds the
-post-quantum material registration contracts.
+The Heze fork follows Amsterdam and lets validators and builders register
+post-quantum material for the consensus layer.
 
 ### Changes
 

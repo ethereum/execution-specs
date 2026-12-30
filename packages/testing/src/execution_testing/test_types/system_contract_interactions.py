@@ -308,12 +308,11 @@ class SystemContractInteractionMeasuredOutOfGasContract(
            minimal gas so the callee runs out, isolating everything except the
            callee's own consumption. Subtracting it from (2) yields the gas
            that must be forwarded for the callee to succeed.
-        5. A call for each invalid request forwarding `(total - overhead) +
-           exact_gas_margin - 1` gas, one short of the requirement, so it runs
-           out of gas and is not enqueued.
-        6. A call for each request in `exact_gas_indices` forwarding exactly
-           `(total - overhead) + exact_gas_margin` gas, so it succeeds with
-           nothing to spare.
+        5. The boundary calls, in request order. Each request in
+           `exact_gas_indices` is forwarded exactly `(total - overhead) +
+           exact_gas_margin` gas, so it succeeds with nothing to spare. Each
+           invalid request is forwarded one gas less, so it runs out of gas
+           and is not enqueued.
 
         Because steps (2) and (4) use byte-identical op sequences (including a
         same-width gas `PUSH`), every base-opcode cost cancels in the
@@ -323,8 +322,8 @@ class SystemContractInteractionMeasuredOutOfGasContract(
         All requests must share the same calldata length and either all carry
         value or all carry zero value so the measured CALL overhead (and value
         stipend, if any) applies uniformly to each call, and the requests
-        issued in steps (5) and (6) must take the same execution path in the
-        system contract as the measured request in step (2).
+        issued in step (5) must take the same execution path in the system
+        contract as the measured request in step (2).
         """
         exact_indices = list(self.exact_gas_indices)
         assert exact_indices == sorted(set(exact_indices)), (
@@ -348,8 +347,9 @@ class SystemContractInteractionMeasuredOutOfGasContract(
         assert invalid_indices, (
             "measured_out_of_gas_relay_code needs at least one invalid request"
         )
-        # Exact-gas calls are issued last, so they must also be the last
-        # requests for the enqueue order to match the request order.
+        # Boundary calls are issued last, so the exact-gas ones must come after
+        # the other valid requests for the enqueue order to match the request
+        # order.
         assert all(i > max(valid_indices) for i in exact_indices), (
             "exact_gas_indices must come after every other valid request"
         )
@@ -434,16 +434,14 @@ class SystemContractInteractionMeasuredOutOfGasContract(
         )
         if self.exact_gas_margin:
             required_gas = Op.ADD(required_gas, self.exact_gas_margin)
-        for i in invalid_indices:
+        for i in sorted(invalid_indices + exact_indices):
             code += issue(
                 index=i,
-                gas_argument=Op.SUB(required_gas, 1),
-                result_slot=i if self.record_call_results else None,
-            )
-        for i in exact_indices:
-            code += issue(
-                index=i,
-                gas_argument=required_gas,
+                gas_argument=(
+                    required_gas
+                    if self.requests[i].valid
+                    else Op.SUB(required_gas, 1)
+                ),
                 result_slot=i if self.record_call_results else None,
             )
         return code + self.extra_code

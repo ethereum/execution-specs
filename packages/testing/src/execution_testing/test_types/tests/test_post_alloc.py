@@ -73,6 +73,26 @@ def alloc(request: pytest.FixtureRequest) -> Alloc:
             {"0x000000000000000000000000000000000000000A": {"code": "0x00"}},
             Alloc.UnexpectedAccountError,
         ),
+        # Account should not exist but is in alloc with nothing in it
+        (
+            {
+                "0x000000000000000000000000000000000000000a": (  # noqa: E501
+                    Account.NONEXISTENT
+                )
+            },
+            {"0x000000000000000000000000000000000000000A": {}},
+            Alloc.UnexpectedAccountError,
+        ),
+        # Account should not exist and is not in alloc
+        (
+            {
+                "0x000000000000000000000000000000000000000a": (  # noqa: E501
+                    Account.NONEXISTENT
+                )
+            },
+            {"0x000000000000000000000000000000000000000B": {}},
+            None,
+        ),
         # Account should exist but not in alloc
         (
             {"0x000000000000000000000000000000000000000A": Account()},

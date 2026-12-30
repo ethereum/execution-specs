@@ -3,15 +3,14 @@ Tests for the EIP-8141 fork transition.
 
 The expiry verifier is an ordinary contract that is part of the genesis
 allocation in every EIP-8141 test, so EIP-8141's activation writes no
-state. These tests cover what the first post-fork block accepts: a
-frame transaction carrying an expiry frame executes in the block that
-activates the fork, and the protocol verifier addresses become
-claim-only in that block.
+state. These tests cover the boundary itself: a frame transaction is
+rejected in the last block before the fork, one carrying an expiry
+frame executes in the block that activates it, and the protocol
+verifier addresses become claim-only in that block.
 
-The pre-fork blocks run under the `amsterdam` spec module, which has no
-frame transactions, and the post-fork blocks under `bogota`, so the
-transition tool applies each side's own rules. A frame transaction being
-rejected before the fork is not covered here yet.
+The pre-fork blocks run under the `heze` spec module, which has no frame
+transactions, and the post-fork blocks under `bogota`, so the transition
+tool applies each side's own rules.
 """
 
 from typing import List
@@ -30,6 +29,7 @@ from execution_testing import (
     Frame,
     Op,
     Transaction,
+    TransactionException,
     keccak256,
 )
 
@@ -37,7 +37,7 @@ from .helpers import (
     CALL_VALUE,
     expiry_verifier_gas,
 )
-from .proof_helpers import DIGEST, protocol_verifier_proof
+from .proof_helpers import protocol_verifier_proof, signed_digest
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -69,6 +69,48 @@ VERIFIER_WITHOUT_CODE_CHANGE = BlockAccessListExpectation(
 The verifier is in the block access list, reached by a transaction, and
 records no code change.
 """
+
+
+@pytest.mark.exception_test
+def test_frame_transaction_before_the_fork(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+    fork: Fork,
+) -> None:
+    """
+    Reject a frame transaction in the last block before the fork, and
+    accept the same transaction in the block that activates it.
+    """
+    sender = pre.fund_eoa()
+    target_code = Op.SSTORE(SLOT_EXECUTED, 1) + Op.STOP
+    target = pre.deploy_contract(code=target_code)
+    error = TransactionException.TYPE_6_TX_PRE_FORK
+    # A frame transaction cannot be copied, so build it once per block.
+    rejected, accepted = (
+        Transaction(
+            sender=sender,
+            nonce=sender.nonce,
+            frames=[
+                Frame.verify(),
+                Frame.sender(target=target, code=target_code),
+            ],
+            error=tx_error,
+        ).resolve_frames(fork.transitions_to())
+        for tx_error in (error, None)
+    )
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                timestamp=FORK_TIMESTAMP - 1,
+                txs=[rejected],
+                exception=error,
+            ),
+            Block(timestamp=FORK_TIMESTAMP, txs=[accepted]),
+        ],
+        post={target: Account(storage={SLOT_EXECUTED: 1})},
+    )
 
 
 def test_expiry_frame_in_first_post_fork_block(
@@ -159,7 +201,9 @@ def test_protocol_verifier_address_across_the_fork(
         sender=sender,
         frames=[
             Frame.proof(sender),
-            protocol_verifier_proof(protocol_verifier, sender, msg=DIGEST),
+            protocol_verifier_proof(
+                protocol_verifier, sender, msg=signed_digest(protocol_verifier)
+            ),
             Frame.verify(),
             Frame.sender(target=target, code=target_code),
         ],

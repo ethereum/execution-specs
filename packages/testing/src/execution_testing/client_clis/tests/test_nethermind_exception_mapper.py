@@ -1,4 +1,4 @@
-"""Tests for the frame transaction entries in NethermindExceptionMapper."""
+"""Tests for the transaction entries in NethermindExceptionMapper."""
 
 from typing import List, Set, Tuple
 
@@ -16,6 +16,13 @@ from execution_testing.exceptions import (
 FORMAT = TransactionException.TYPE_6_INVALID_FRAME_FORMAT
 EXECUTION = TransactionException.TYPE_6_INVALID_FRAME_EXECUTION
 TYPE_6 = {FORMAT, EXECUTION}
+TYPE_PRE_FORK = {
+    TransactionException.TYPE_1_TX_PRE_FORK,
+    TransactionException.TYPE_2_TX_PRE_FORK,
+    TransactionException.TYPE_3_TX_PRE_FORK,
+    TransactionException.TYPE_4_TX_PRE_FORK,
+    TransactionException.TYPE_6_TX_PRE_FORK,
+}
 
 # One client wording per rule, verbatim from the client's own rejection
 # message constants.
@@ -28,6 +35,7 @@ FRAME_MESSAGES: List[Tuple[str, TransactionException]] = [
     ),
     ("POST_TX frames must form a trailing suffix of the frame list", FORMAT),
     ("POST_TX frames are not enabled", FORMAT),
+    ("ASSERT frames are not enabled", FORMAT),
     ("frame flags must not use reserved bits", FORMAT),
     ("frame value is only allowed in SENDER mode", FORMAT),
     ("frames allowed to approve execution must target the sender", FORMAT),
@@ -50,6 +58,11 @@ FRAME_MESSAGES: List[Tuple[str, TransactionException]] = [
     ("PROOF frames must precede every other frame", FORMAT),
     ("PROOF frames must have a zero state gas limit", FORMAT),
     ("PROOF frame data must start with a 64-byte claim", FORMAT),
+    (
+        "PROOF frame data must start with a claim whose key and msg lengths "
+        "are 32 to 64",
+        FORMAT,
+    ),
     ("PROOF frame key must not be zero", FORMAT),
     ("a committed PROOF frame must name an explicit msg", FORMAT),
     ("unknown signature scheme", FORMAT),
@@ -123,3 +136,16 @@ def test_frame_message_maps_to_exactly_one_type_6_exception(
 def test_no_type_6_label_on_unrelated_messages(substring: str) -> None:
     """No frame label leaks onto a message belonging to another exception."""
     assert not matched(substring) & TYPE_6
+
+
+@pytest.mark.parametrize("fork_name", ["Custom", "Shanghai", "Cancun"])
+def test_pre_fork_message_maps_for_any_fork_name(fork_name: str) -> None:
+    """
+    The pre-fork rejection maps whichever fork name the client prints.
+
+    The message never names the transaction type, so all five labels match.
+    """
+    message = (
+        f"InvalidTxType: Transaction type in {fork_name} is not supported."
+    )
+    assert matched(message) == TYPE_PRE_FORK

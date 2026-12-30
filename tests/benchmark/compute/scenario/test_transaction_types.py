@@ -157,6 +157,21 @@ def ether_transfer_case(
     ],
 )
 @pytest.mark.parametrize("warm_access", [False, True])
+@pytest.mark.filter_combinations(
+    lambda case_id, receiver_account_type, **_: (
+        case_id != "a_to_a" or receiver_account_type.balance > 0
+    ),
+    reason="sending to self has no receiver account",
+)
+@pytest.mark.filter_combinations(
+    lambda case_id, transfer_amount, receiver_account_type, **_: not (
+        case_id == "a_to_b"
+        and transfer_amount > 0
+        and receiver_account_type.balance == 0
+        and not receiver_account_type.delegated
+    ),
+    reason="only the first transfer creates the single receiver",
+)
 def test_ether_transfers(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
@@ -279,20 +294,20 @@ def test_ether_transfers(
 
 
 @pytest.mark.with_all_precompiles
-@pytest.mark.parametrize("transfer_amount", [0, 1])
 def test_ether_transfers_to_precompile(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     precompile: int,
     fork: Fork,
     gas_benchmark_value: int,
-    transfer_amount: int,
 ) -> None:
     """Test a block full of ether transfers to a precompile address."""
-    # A precompile already exists, so a value transfer pays the EIP-2780
-    # value-transfer charge but never the new-account state gas.
+    # Fund the precompile so it exists, as on mainnet, and a value transfer
+    # pays the EIP-2780 value-transfer charge but never the new-account
+    # state gas.
+    pre.fund_address(Address(precompile), 1, minimum_balance=True)
     iteration_cost = fork.transaction_intrinsic_cost_calculator()(
-        sends_value=transfer_amount > 0,
+        sends_value=True,
         recipient_type=RecipientType.PRECOMPILE,
     )
     iteration_count = gas_benchmark_value // iteration_cost
@@ -301,7 +316,7 @@ def test_ether_transfers_to_precompile(
         txs.append(
             Transaction(
                 to=Address(precompile),
-                value=transfer_amount,
+                value=1,
                 gas_limit=iteration_cost,
                 sender=pre.fund_eoa(),
             )

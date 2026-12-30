@@ -11,9 +11,9 @@ from pydantic import BaseModel
 
 from execution_testing.base_types import (
     LEANSPHINCS_VERIFIER,
-    P256_VERIFIER,
     SECP256K1_VERIFIER,
     BlobSchedule,
+    FrameMode,
 )
 from execution_testing.vm import Opcodes
 
@@ -426,13 +426,20 @@ def test_protocol_verifiers() -> None:
     The protocol verifiers arrive with EIP-8141, and none of them is a
     precompile.
     """
-    assert Amsterdam.protocol_verifiers() == []
+    assert Heze.protocol_verifiers() == []
     assert Bogota.protocol_verifiers() == [
         SECP256K1_VERIFIER,
-        P256_VERIFIER,
         LEANSPHINCS_VERIFIER,
     ]
     assert not set(Bogota.protocol_verifiers()) & set(Bogota.precompiles())
+
+
+def test_frame_modes() -> None:
+    """
+    The frame modes arrive with EIP-8141, which defines all four.
+    """
+    assert Heze.frame_modes() == []
+    assert Bogota.frame_modes() == list(FrameMode)
 
 
 def test_protocol_verifier_addresses() -> None:
@@ -1043,6 +1050,9 @@ def test_method_versions() -> None:  # noqa: D103
     assert Amsterdam.engine_get_payload_version() == 6
     assert Amsterdam.engine_new_payload_version() == 5
 
+    assert Heze.engine_get_payload_version() == 6
+    assert Heze.engine_new_payload_version() == 5
+
     assert Bogota.engine_get_payload_version() == 6
     assert Bogota.engine_new_payload_version() == 5
 
@@ -1246,7 +1256,7 @@ def test_every_fork_from_amsterdam_has_bpo_scenarios() -> None:
         for fork in ALL_FORKS
         if fork >= Amsterdam and fork not in BPO_SCENARIO_FORKS
     }
-    assert {Amsterdam, Bogota} <= set(BPO_SCENARIOS)
+    assert {Amsterdam, Heze, Bogota} <= set(BPO_SCENARIOS)
 
 
 @pytest.mark.parametrize(
@@ -1331,7 +1341,7 @@ def test_bpo_scenarios_follow_a_new_bpo_fork() -> None:
         Amsterdam._children.discard(NewBPO)
 
 
-@pytest.mark.parametrize("forks_until", [Amsterdam, Bogota])
+@pytest.mark.parametrize("forks_until", [Amsterdam, Heze, Bogota])
 def test_bpo_scenarios_are_selected_with_their_fork(
     forks_until: Type[BaseFork],
 ) -> None:

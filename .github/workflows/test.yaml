@@ -116,7 +116,8 @@ jobs:
             until_fork: Bogota
             select: >-
               -m "not slow and blockchain_test_from_state_test"
-              -k "eip7928 or eip8037"
+              tests/amsterdam/eip7928_block_level_access_lists
+              tests/amsterdam/eip8037_state_creation_gas_cost_increase
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/setup-uv

@@ -10,28 +10,29 @@ receives the tip per gas on the gas used, capped by what the escrow still
 holds.
 """
 
-from typing import List
-
 import pytest
 from execution_testing import (
     Account,
     Alloc,
+    Bytes,
+    Conditional,
     Environment,
     Fork,
     Frame,
-    Hash,
     Op,
     StateTestFiller,
     Transaction,
     TransactionException,
-    add_kzg_version,
+    create_op,
 )
 
 from ...cancun.eip4844_blobs.spec import SpecHelpers as BlobSpecHelpers
 from .helpers import (
+    APPROVE_ALL,
     BASE_FEE,
     PRIORITY_FEE,
     as_sent,
+    blob_versioned_hashes,
     fee_budget,
 )
 from .spec import Spec, ref_spec_8141
@@ -51,9 +52,8 @@ PROBE_STATE_GAS = 1_000_000
 """State budget of a probe frame, covering the slot it creates."""
 
 
-def blob_versioned_hashes(count: int) -> List[Hash]:
-    """Return `count` versioned hashes for the transaction to carry."""
-    return add_kzg_version(list(range(1, count + 1)), 1)
+FLOOR_ANCHOR_DATA_LENGTH = 4096
+"""Frame data whose calldata floor outweighs the frames' default budgets."""
 
 
 @pytest.mark.parametrize(
@@ -74,26 +74,41 @@ def blob_versioned_hashes(count: int) -> List[Hash]:
         pytest.param(1, id="one_blob"),
     ],
 )
+@pytest.mark.parametrize("anchor", ["standard", "floor"])
 def test_max_fee_boundary(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
     blob_count: int,
+    anchor: str,
     budget_delta: int,
 ) -> None:
     """
     Admit a transaction whose `max_fee` covers exactly its worst case,
-    blob gas included, and reject one a wei short of it.
+    blob gas included, and reject one a wei short of it. The worst case
+    is `max_gas`, set by the frames' budgets or by the calldata floor
+    plus the state budgets.
     """
     sender = pre.fund_eoa(amount=FUNDS)
     target = pre.deploy_contract(code=Op.STOP)
+    if anchor == "standard":
+        data = b""
+    elif anchor == "floor":
+        data = bytes(FLOOR_ANCHOR_DATA_LENGTH)
+    else:
+        raise ValueError(f"unknown anchor: {anchor}")
     frames = [
         Frame.verify(state_gas_limit=0),
-        Frame.default(target=target),
+        Frame.default(target=target, data=data),
     ]
-    required_max_fee = fee_budget(
-        fork, sender, frames, blob_count=blob_count
-    ).required_max_fee
+    budget = fee_budget(fork, sender, frames, blob_count=blob_count)
+    required_max_fee = budget.required_max_fee
+    sent = as_sent(sender, frames)
+    floor_anchor = fork.frame_transaction_data_floor_cost_calculator()(
+        frames=sent
+    ) + sum(int(frame.state_gas_limit) for frame in sent)
+    # The premise of each case: which anchor sets `max_gas`.
+    assert (budget.max_gas == floor_anchor) == (anchor == "floor")
 
     tx = Transaction(
         sender=sender,
@@ -409,4 +424,195 @@ def test_gasprice(
         pre=pre,
         tx=tx,
         post={probe: Account(storage={0: gas_price})},
+    )
+
+
+@pytest.mark.parametrize(
+    "wrapping_product",
+    [
+        # 2**127 times even gas is 0 mod 2**w, w <= 128: catches truncation.
+        pytest.param("both_products", id="both_products"),
+        pytest.param("max_gas_product", id="max_gas_product"),
+        pytest.param("gas_used_product", id="gas_used_product"),
+    ],
+)
+def test_tip_products_beyond_128_bits(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    wrapping_product: str,
+) -> None:
+    """Cap tip products past 128 bits by budget and escrow, never wrap them."""
+    sender = pre.fund_eoa(amount=FUNDS)
+    # Store the sender's escrow (the sender starts warm) and `GASPRICE`.
+    probe_code = (
+        Op.SSTORE(
+            0,
+            Op.SUB(
+                FUNDS,
+                Op.BALANCE(Op.TXPARAM(Spec.TXPARAM_SENDER), address_warm=True),
+            ),
+        )
+        + Op.SSTORE(1, Op.GASPRICE)
+        + Op.STOP
+    )
+    probe = pre.deploy_contract(code=probe_code)
+
+    def build(max_fee: int, priority_fee: int) -> Transaction:
+        return Transaction(
+            sender=sender,
+            # Pinned, since each build would take the sender's next nonce.
+            nonce=0,
+            max_fee=max_fee,
+            max_priority_fee_per_gas=priority_fee,
+            frames=[
+                # Its unused budget lets each product wrap below its cap alone.
+                Frame.verify(state_gas_limit=0),
+                Frame.default(
+                    target=probe,
+                    code=probe_code,
+                    gas_limit_delta=0,
+                    state_gas_limit_delta=0,
+                ),
+            ],
+        ).resolve_frames(fork)
+
+    # Fees change neither the frames' budgets nor the gas they use.
+    resolved = build(max_fee=0, priority_fee=0)
+    assert resolved.frames is not None
+    fees = fee_budget(fork, sender, resolved.frames)
+    max_gas, required_max_fee = fees.max_gas, fees.required_max_fee
+    gas_used = resolved.frame_settlement(fork).payer_gas_used()
+    # A single case takes the least tip per gas lifting its product to 2**128.
+    if wrapping_product == "both_products":
+        # `2**127` times an even gas amount is 0 mod `2**128`.
+        assert max_gas % 2 == 0 and gas_used % 2 == 0
+        priority_fee = 2**127
+    elif wrapping_product == "max_gas_product":
+        priority_fee = -(-(2**128) // max_gas)
+    elif wrapping_product == "gas_used_product":
+        priority_fee = -(-(2**128) // gas_used)
+    else:
+        raise ValueError(f"unknown wrapping_product: {wrapping_product}")
+    max_fee = required_max_fee + PRIORITY_FEE * max_gas
+    max_cost = fee_budget(
+        fork,
+        sender,
+        resolved.frames,
+        max_priority_fee_per_gas=priority_fee,
+        max_fee=max_fee,
+    ).max_cost
+    base_fee_paid = gas_used * BASE_FEE
+    # Both caps bind, so the tip is all of `max_fee` left after the burn.
+    tip = max_fee - base_fee_paid
+    # The `max_gas` product passes the budget left, so `max_fee` is escrowed.
+    assert max_cost == max_fee
+    # The gas-used product reaches what is left, so the tip is capped.
+    assert priority_fee * gas_used >= tip
+    # Premise: each case's named products wrap below their caps.
+    assert (
+        (priority_fee * max_gas) % 2**128 < max_fee - required_max_fee
+    ) == (wrapping_product in ("both_products", "max_gas_product"))
+    assert ((priority_fee * gas_used) % 2**128 < tip) == (
+        wrapping_product in ("both_products", "gas_used_product")
+    )
+
+    tx = build(max_fee=max_fee, priority_fee=priority_fee)
+
+    env = Environment(base_fee_per_gas=BASE_FEE)
+    state_test(
+        env=env,
+        pre=pre,
+        tx=tx,
+        post={
+            probe: Account(
+                storage={
+                    0: max_cost,
+                    # Budget past worst case: `PRIORITY_FEE` per `max_gas`.
+                    1: BASE_FEE + PRIORITY_FEE,
+                }
+            ),
+            sender: Account(nonce=1, balance=FUNDS - base_fee_paid - tip),
+            env.fee_recipient: Account(balance=tip),
+        },
+    )
+
+
+@pytest.mark.with_all_create_opcodes
+def test_gasprice_is_the_same_in_every_frame(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    create_opcode: Op,
+) -> None:
+    """
+    Test that `GASPRICE` returns `base_fee_per_gas + max_priority_fee //
+    max_gas` in a `VERIFY`, a `SENDER` and a `DEFAULT` frame, in a call
+    nested in a frame and in initcode a frame creates.
+    """
+    # The budget pays half the full tip, so `GASPRICE` is neither the
+    # base fee nor the base fee plus `max_priority_fee_per_gas`.
+    half_tip_per_gas = PRIORITY_FEE // 2
+    assert 0 < half_tip_per_gas < PRIORITY_FEE
+    gas_price = BASE_FEE + half_tip_per_gas
+    # Each position checks `GASPRICE` where it runs. A mismatch reverts up
+    # to the frame, so its receipt no longer matches, or, in the sender's
+    # `VERIFY` frame, the transaction is invalid.
+    check = Conditional(
+        condition=Op.EQ(Op.GASPRICE, gas_price),
+        if_true=Op.STOP,
+        if_false=Op.REVERT(0, 0),
+    )
+    checker = pre.deploy_contract(code=check)
+    caller = pre.deploy_contract(
+        code=Conditional(
+            condition=Op.CALL(gas=Op.GAS, address=checker),
+            if_true=Op.STOP,
+            if_false=Op.REVERT(0, 0),
+        )
+    )
+    # The frame's data holds the initcode.
+    factory_code = Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE) + Conditional(
+        condition=create_op(create_opcode, size=Op.CALLDATASIZE),
+        if_true=Op.STOP,
+        if_false=Op.REVERT(0, 0),
+    )
+    factory = pre.deploy_contract(code=factory_code)
+    sender_code = Conditional(
+        condition=Op.EQ(Op.GASPRICE, gas_price),
+        if_true=APPROVE_ALL,
+        if_false=Op.REVERT(0, 0),
+    )
+    sender = pre.deploy_contract(code=sender_code, balance=FUNDS)
+
+    frames = [
+        Frame.verify(pin_gas=False),
+        Frame.sender(target=checker, pin_gas=False),
+        Frame.default(target=checker, pin_gas=False),
+        Frame.default(target=caller, pin_gas=False),
+        Frame.default(
+            target=factory,
+            data=Bytes(bytes(check)),
+            pin_gas=False,
+            # The creation's new account.
+            state_gas_used=factory_code.state_cost(fork),
+        ),
+    ]
+    fees = fee_budget(fork, sender, frames)
+    max_gas, required_max_fee = fees.max_gas, fees.required_max_fee
+    max_fee = required_max_fee + PRIORITY_FEE * max_gas // 2
+
+    tx = Transaction(
+        sender=sender,
+        nonce=1,
+        max_fee=max_fee,
+        max_priority_fee_per_gas=PRIORITY_FEE,
+        frames=frames,
+    ).resolve_frames(fork)
+
+    state_test(
+        env=Environment(base_fee_per_gas=BASE_FEE),
+        pre=pre,
+        tx=tx,
+        post={sender: Account(nonce_change=1)},
     )

@@ -20,7 +20,7 @@ from execution_testing.base_types.base_types import (
     FixedSizeBytes,
 )
 
-from .helpers import ModExpInput, ModExpOutput
+from .helpers import ModExpInput, ModExpOutput, saturated_word_case
 
 REFERENCE_SPEC_GIT_PATH = "EIPS/eip-198.md"
 REFERENCE_SPEC_VERSION = "5c8f066acb210c704ef80c1033a941aa5374aac5"
@@ -455,6 +455,36 @@ REFERENCE_SPEC_VERSION = "5c8f066acb210c704ef80c1033a941aa5374aac5"
             ),
             ModExpOutput(returned_data="0x" + "00" * 127 + "09"),
             id="modexp_9_37111_37111_1000000",
+        ),
+        # Odd moduli of mostly all-ones 64-bit words, for the rare carries of
+        # multi-word multiplication: 1 to 3 words, then at least two word
+        # counts for each nonzero remainder mod 4.
+        *[
+            pytest.param(
+                *saturated_word_case(shape, words),
+                id=f"{shape}-{words}-words",
+            )
+            for shape, word_counts in (
+                ("base-mod-minus-one", (1, 2, 3, 5, 6, 11, 13, 34, 63)),
+                ("mod-all-ones", (1, 10, 65)),
+            )
+            for words in word_counts
+        ],
+        # In a multiplication of 8 words in blocks of 4, the carries of the
+        # second block's rows add to a nonzero word above them.
+        pytest.param(
+            ModExpInput(
+                base="ff" * 40 + "7f" + "ff" * 23,
+                exponent="ff" * 8,
+                modulus="ff" * 63 + "fd",
+            ),
+            ModExpOutput(
+                returned_data="0xaba6e8af2f8b996cf880cba00122b0e9"
+                "771f104c0cf4844c9d45967e5d0860f7"
+                "48dadfc7f7ce30b155949587f7b5cd1f"
+                "2abcd1fc4f9f287a72a29b6d32883fcc"
+            ),
+            id="mod-all-ones-minus-two-8-words",
         ),
     ],
     ids=lambda param: param.__repr__(),  # only required to remove parameter

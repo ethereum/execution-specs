@@ -132,8 +132,8 @@ class PriorityFeeGreaterThanMaxFeeError(InvalidTransaction):
 
 class FeeOverflowError(InvalidTransaction):
     """
-    A fee field of the transaction exceeds the largest representable
-    256-bit value.
+    A fee field of the transaction exceeds the largest value it may
+    hold.
     """
 
 
