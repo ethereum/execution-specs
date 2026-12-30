@@ -19,8 +19,8 @@ from ethereum.forks.bogota.block_access_lists import (
 )
 from ethereum.forks.bogota.deposits import (
     collect_deposit_requests,
+    deposit_registry_values,
     install_deposit_contract,
-    install_system_registry,
     reset_deposit_counters,
     set_deposit_inhibited,
 )
@@ -40,6 +40,7 @@ from ethereum.forks.bogota.state_tracker import (
     set_code,
     set_storage,
 )
+from ethereum.forks.bogota.system_registry import install_system_registry
 from ethereum.forks.bogota.vm import (
     BlockEnvironment,
     BlockOutput,
@@ -92,7 +93,7 @@ def test_system_registry_predeployment(
     pre_state: State, block_env: BlockEnvironment
 ) -> None:
     """Commit migrated markers to the pre-state without writing the BAL."""
-    runtime = load_contract_bytecode(CONTRACTS, "eip8394_system_registry.bin")
+    runtime = load_contract_bytecode(CONTRACTS, "system_registry.bin")
     key = bytes(range(40))
     stale_grant = keccak256(
         DEPOSITOR.rjust(32, b"\0") + (1).to_bytes(32, "big")
@@ -103,13 +104,18 @@ def test_system_registry_predeployment(
     )
     initial_root = state_root(pre_state)
     with pytest.raises(InvalidBlock, match="Empty system registry runtime"):
-        install_system_registry(pre_state, REGISTRY, b"", (), ())
+        install_system_registry(pre_state, REGISTRY, b"", {})
     with pytest.raises(InvalidBlock, match="Invalid migrated XMSS key size"):
-        install_system_registry(pre_state, REGISTRY, runtime, (key,), (b"",))
+        deposit_registry_values((key,), (b"",))
     assert state_root(pre_state) == initial_root
     assert pre_state.get_storage(REGISTRY, stale_grant) == U256(1)
 
-    install_system_registry(pre_state, REGISTRY, runtime, (key,), (key,))
+    values = deposit_registry_values((key,), (key,))
+    unrelated_key = Bytes32(b"\x42" * 32)
+    values[unrelated_key] = U256(123)
+    install_system_registry(pre_state, REGISTRY, runtime, values)
+    unrelated_slot = keccak256(unrelated_key + bytes(32))
+    assert pre_state.get_storage(REGISTRY, unrelated_slot) == U256(123)
     account = pre_state.get_account_optional(REGISTRY)
     assert account is not None
     assert account.nonce == Uint(1)
@@ -128,7 +134,7 @@ def test_system_registry_predeployment(
         block_env.block_access_list_builder, block_env.state
     )
     with pytest.raises(InvalidBlock, match="already occupied"):
-        install_system_registry(pre_state, REGISTRY, runtime, (), ())
+        install_system_registry(pre_state, REGISTRY, runtime, {})
 
 
 def test_deposit_allocation_and_system_call_framing(
@@ -275,9 +281,8 @@ def test_signed_deposits_and_registry_admission(
     install_system_registry(
         pre_state,
         REGISTRY,
-        load_contract_bytecode(CONTRACTS, "eip8394_system_registry.bin"),
-        (),
-        (),
+        load_contract_bytecode(CONTRACTS, "system_registry.bin"),
+        {},
     )
     prestate = TransactionState(parent=block_env.state)
     set_account_balance(prestate, DEPOSITOR, U256(10 * ONE_ETH))

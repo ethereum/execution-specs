@@ -126,21 +126,7 @@ differs from the EIP-8483 predeploy address above. The deposit hook tests
 exercise admission and reset without invoking the verifier. The runtime
 license is in `eip8394-deposit-LICENSE`.
 
-### System Registry integration fixture
-
-`eip8394_system_registry.bin` (191 bytes) decodes
-`bytecode/pq_registry/main.hex` from
-`ethereum/sys-asm#65` at `4f7bc49656fa55dab4c2ec8ef5dedada2159ebb6`.
-Its SHA-256 is `6ef0d8bff59875a6983eed5a9c416af6eff94a96ab1ce0e721581bfdb505a9b5`.
-The upstream license is in `eip8394-system-registry-LICENSE`.
-
-The Bogota draft installer allocates the registry in the fork pre-state
-at the deposit runtime's provisional registry address, `0x8395`. It
-seeds the constructor's initial SYSTEM grant and the occupied markers
-for the validator and builder keys supplied from the finalized snapshot
-after preregistration dequeuing ends. This changes the state root before
-block execution, so the allocation itself adds no BAL entries.
-SYSTEM authorizes the deposit contract as a writer separately.
+### Deposit signing fixtures
 
 `eip8394_deposit_proofs.json` copies the current local `system-contracts`
 `tests/fixtures/izar_deposit_vectors.json` with fresh test keys and the
@@ -148,3 +134,22 @@ Izar `v1` signing labels. The integration test
 installs the EIP-8483 verifier runtime at the legacy address embedded
 in this deposit runtime, inherited from sys-asm #67. This address alias is
 limited to the test fixture.
+
+## Draft System Registry runtime
+
+The [System Registry draft](https://github.com/ethereum/EIPs/pull/13053)
+defines a standalone predeploy used by the deposit contract.
+`system_registry.bin` (191 bytes) decodes
+`bytecode/pq_registry/main.hex` from
+`ethereum/sys-asm#65` at `4f7bc49656fa55dab4c2ec8ef5dedada2159ebb6`.
+Its SHA-256 is `6ef0d8bff59875a6983eed5a9c416af6eff94a96ab1ce0e721581bfdb505a9b5`.
+The upstream license is in `system-registry-LICENSE`.
+
+The Bogota registry installer allocates the runtime in the fork
+pre-state, seeds the initial SYSTEM grant, and installs the initial
+application values. The allocation adds no BAL entries.
+
+For EIP-8394, the deposit spec derives the occupied values from the
+validator and builder keys in the finalized post-dequeue snapshot.
+The integration fixture uses `0x8395` as the registry address and
+grants writer access to the deposit contract separately.

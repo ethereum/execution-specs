@@ -1,22 +1,21 @@
 """
 Draft deposit deployment, block hooks and request encoding.
 
-The caller supplies both runtimes and their provisional addresses.
-A future fork can allocate the registry and deposit contracts, reset the
-deposit counters before user transactions and append the receipt batches.
+The caller supplies the deposit runtime and its provisional address.
+This module derives deposit occupancy values for the standalone System
+Registry and defines the deposit hooks and receipt batches.
 """
 
 from collections.abc import Sequence
 
 from ethereum_types.bytes import Bytes, Bytes32
-from ethereum_types.numeric import U256, Uint
+from ethereum_types.numeric import U256
 
 from ethereum.crypto.hash import keccak256
 from ethereum.exceptions import InvalidBlock
-from ethereum.state import Account, Address, BlockDiff
-from ethereum.state_mpt import State, apply_changes_to_state
+from ethereum.state import Address
 
-from .fork import SYSTEM_ADDRESS, process_checked_system_transaction
+from .fork import process_checked_system_transaction
 from .state_tracker import (
     TransactionState,
     get_account_optional,
@@ -29,8 +28,8 @@ from .vm import BlockEnvironment, BlockOutput
 
 __all__ = (
     "collect_deposit_requests",
+    "deposit_registry_values",
     "install_deposit_contract",
-    "install_system_registry",
     "reset_deposit_counters",
     "set_deposit_inhibited",
 )
@@ -49,35 +48,21 @@ MAX_BUILDER_XMSS_DEPOSIT_REQUESTS_PER_PAYLOAD = 64
 
 INHIBITOR_SLOT = Bytes32(bytes(32))
 SET_INHIBITED_TAG = b"\x80"
-REGISTRY_AUTHORITY_DOMAIN = (1).to_bytes(32, "big")
-REGISTRY_VALUE_DOMAIN = bytes(32)
 VALIDATOR_KEY_DOMAIN = keccak256(b"PQ validator key occupancy")
 BUILDER_KEY_DOMAIN = keccak256(b"PQ builder key occupancy")
 XMSS_PUBKEY_SIZE = 40
 
 
-def install_system_registry(
-    state: State,
-    address: Address,
-    runtime: Bytes,
+def deposit_registry_values(
     validator_pubkeys: Sequence[Bytes],
     builder_pubkeys: Sequence[Bytes],
-) -> None:
+) -> dict[Bytes32, U256]:
     """
-    Install the populated registry in the fork pre-state.
+    Return occupied application values for migrated deposit keys.
 
-    Supply the migrated keys from the finalized checkpoint after
-    preregistration dequeuing ends. Preserve the constructor's SYSTEM
-    grant. Apply the allocation before the first block is executed;
-    the installed slots are part of the pre-state, outside its BAL.
+    Use the key set derived from the finalized EIP-8483 checkpoint.
     """
-    if not runtime:
-        raise InvalidBlock("Empty system registry runtime")
-    if state.get_account_optional(address) is not None:
-        raise InvalidBlock("System registry address already occupied")
-
-    authority_key = SYSTEM_ADDRESS.rjust(32, b"\0") + REGISTRY_AUTHORITY_DOMAIN
-    storage: dict[Bytes32, U256] = {keccak256(authority_key): U256(1)}
+    values: dict[Bytes32, U256] = {}
     for domain, pubkeys in (
         (VALIDATOR_KEY_DOMAIN, validator_pubkeys),
         (BUILDER_KEY_DOMAIN, builder_pubkeys),
@@ -85,21 +70,8 @@ def install_system_registry(
         for pubkey in pubkeys:
             if len(pubkey) != XMSS_PUBKEY_SIZE:
                 raise InvalidBlock("Invalid migrated XMSS key size")
-            key = keccak256(domain + pubkey)
-            storage[keccak256(key + REGISTRY_VALUE_DOMAIN)] = U256(1)
-
-    code_hash = keccak256(runtime)
-    apply_changes_to_state(
-        state,
-        BlockDiff(
-            account_changes={
-                address: Account(Uint(1), U256(0), code_hash),
-            },
-            storage_changes={address: storage},
-            storage_clears={address},
-            code_changes={code_hash: runtime},
-        ),
-    )
+            values[keccak256(domain + pubkey)] = U256(1)
+    return values
 
 
 def install_deposit_contract(
