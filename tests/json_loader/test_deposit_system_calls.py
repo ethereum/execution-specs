@@ -94,7 +94,8 @@ def test_system_registry_predeployment(
 ) -> None:
     """Commit migrated markers to the pre-state without writing the BAL."""
     runtime = load_contract_bytecode(CONTRACTS, "system_registry.bin")
-    key = bytes(range(40))
+    validator_key = bytes(range(40))
+    builder_key = bytes(range(40, 80))
     stale_grant = keccak256(
         DEPOSITOR.rjust(32, b"\0") + (1).to_bytes(32, "big")
     )
@@ -106,11 +107,11 @@ def test_system_registry_predeployment(
     with pytest.raises(InvalidBlock, match="Empty system registry runtime"):
         install_system_registry(pre_state, REGISTRY, b"", {})
     with pytest.raises(InvalidBlock, match="Invalid migrated XMSS key size"):
-        deposit_registry_values((key,), (b"",))
+        deposit_registry_values((validator_key,), (b"",))
     assert state_root(pre_state) == initial_root
     assert pre_state.get_storage(REGISTRY, stale_grant) == U256(1)
 
-    values = deposit_registry_values((key,), (key,))
+    values = deposit_registry_values((validator_key,), (builder_key,))
     unrelated_key = Bytes32(b"\x42" * 32)
     values[unrelated_key] = U256(123)
     install_system_registry(pre_state, REGISTRY, runtime, values)
@@ -124,15 +125,24 @@ def test_system_registry_predeployment(
     assert pre_state.get_storage(REGISTRY, stale_grant) == U256(0)
     authority = SYSTEM_ADDRESS.rjust(32, b"\0") + (1).to_bytes(32, "big")
     assert pre_state.get_storage(REGISTRY, keccak256(authority)) == U256(1)
-    for role in (b"validator", b"builder"):
-        domain = keccak256(b"PQ " + role + b" key occupancy")
-        registry_key = keccak256(domain + key)
-        slot = keccak256(registry_key + bytes(32))
-        assert pre_state.get_storage(REGISTRY, slot) == U256(1)
-
     assert not build_block_access_list(
         block_env.block_access_list_builder, block_env.state
     )
+    get_value = keccak256(b"getValue(bytes32)")[:4]
+    for role, key, expected in (
+        (b"validator", validator_key, 1),
+        (b"builder", builder_key, 1),
+        (b"validator", builder_key, 0),
+        (b"builder", validator_key, 0),
+    ):
+        domain = keccak256(b"PQ " + role + b" key occupancy")
+        registry_key = keccak256(domain + key)
+        slot = keccak256(registry_key + bytes(32))
+        assert pre_state.get_storage(REGISTRY, slot) == U256(expected)
+        result = process_checked_system_transaction(
+            block_env, REGISTRY, get_value + registry_key
+        )
+        assert result.return_data == expected.to_bytes(32, "big")
     with pytest.raises(InvalidBlock, match="already occupied"):
         install_system_registry(pre_state, REGISTRY, runtime, {})
 
