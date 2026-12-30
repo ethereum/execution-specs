@@ -97,6 +97,9 @@ class GethExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_4_TX_PRE_FORK: (
             "transaction type not supported"
         ),
+        TransactionException.TYPE_6_TX_PRE_FORK: (
+            "transaction type not supported"
+        ),
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
             "invalid frame tx format"
         ),

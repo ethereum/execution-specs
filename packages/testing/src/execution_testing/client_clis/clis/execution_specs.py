@@ -346,6 +346,9 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
             r"'.*transactions' has no attribute 'SetCodeTransaction'|"
             r"transaction type 4 is not supported in .*"
         ),
+        TransactionException.TYPE_6_TX_PRE_FORK: (
+            r"transaction type 6 is not supported in .*"
+        ),
         # Frame-count violations are static frame transaction format
         # errors, but ExecutionSpecs raises them as a dedicated
         # exception class rather than InvalidFrameError.
