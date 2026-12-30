@@ -96,6 +96,7 @@ def install_system_registry(
                 address: Account(Uint(1), U256(0), code_hash),
             },
             storage_changes={address: storage},
+            storage_clears={address},
             code_changes={code_hash: runtime},
         ),
     )

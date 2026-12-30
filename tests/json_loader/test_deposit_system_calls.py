@@ -50,8 +50,8 @@ from ethereum.forks.bogota.vm.interpreter import (
     TransactionOutput,
     process_top_level,
 )
-from ethereum.state import Address
-from ethereum.state_mpt import State, state_root
+from ethereum.state import Address, BlockDiff
+from ethereum.state_mpt import State, apply_changes_to_state, state_root
 
 DEPOSIT = Address(bytes.fromhex("00" * 18 + "8394"))
 ZERO = Bytes32(bytes(32))
@@ -94,12 +94,20 @@ def test_system_registry_predeployment(
     """Commit migrated markers to the pre-state without writing the BAL."""
     runtime = load_contract_bytecode(CONTRACTS, "eip8394_system_registry.bin")
     key = bytes(range(40))
+    stale_grant = keccak256(
+        DEPOSITOR.rjust(32, b"\0") + (1).to_bytes(32, "big")
+    )
+    apply_changes_to_state(
+        pre_state,
+        BlockDiff(storage_changes={REGISTRY: {stale_grant: U256(1)}}),
+    )
     initial_root = state_root(pre_state)
     with pytest.raises(InvalidBlock, match="Empty system registry runtime"):
         install_system_registry(pre_state, REGISTRY, b"", (), ())
     with pytest.raises(InvalidBlock, match="Invalid migrated XMSS key size"):
         install_system_registry(pre_state, REGISTRY, runtime, (key,), (b"",))
     assert state_root(pre_state) == initial_root
+    assert pre_state.get_storage(REGISTRY, stale_grant) == U256(1)
 
     install_system_registry(pre_state, REGISTRY, runtime, (key,), (key,))
     account = pre_state.get_account_optional(REGISTRY)
@@ -107,6 +115,7 @@ def test_system_registry_predeployment(
     assert account.nonce == Uint(1)
     assert pre_state.get_code(account.code_hash) == runtime
     assert state_root(pre_state) != initial_root
+    assert pre_state.get_storage(REGISTRY, stale_grant) == U256(0)
     authority = SYSTEM_ADDRESS.rjust(32, b"\0") + (1).to_bytes(32, "big")
     assert pre_state.get_storage(REGISTRY, keccak256(authority)) == U256(1)
     for role in (b"validator", b"builder"):
