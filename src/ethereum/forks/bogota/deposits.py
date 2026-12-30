@@ -48,8 +48,8 @@ MAX_BUILDER_XMSS_DEPOSIT_REQUESTS_PER_PAYLOAD = 64
 
 INHIBITOR_SLOT = Bytes32(bytes(32))
 SET_INHIBITED_TAG = b"\x80"
-VALIDATOR_KEY_DOMAIN = keccak256(b"PQ validator key occupancy")
-BUILDER_KEY_DOMAIN = keccak256(b"PQ builder key occupancy")
+VALIDATOR_KEY_DOMAIN = keccak256(b"PQ validator key occupancy v1")
+BUILDER_KEY_DOMAIN = keccak256(b"PQ builder key occupancy v1")
 XMSS_PUBKEY_SIZE = 40
 
 

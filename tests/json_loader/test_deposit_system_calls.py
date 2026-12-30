@@ -135,7 +135,7 @@ def test_system_registry_predeployment(
         (b"validator", builder_key, 0),
         (b"builder", validator_key, 0),
     ):
-        domain = keccak256(b"PQ " + role + b" key occupancy")
+        domain = keccak256(b"PQ " + role + b" key occupancy v1")
         registry_key = keccak256(domain + key)
         slot = keccak256(registry_key + bytes(32))
         assert pre_state.get_storage(REGISTRY, slot) == U256(expected)

@@ -113,13 +113,13 @@ The top-up methods share capacity with deposits in their role. Validator
 and builder top-up logs use tags 0x09 and 0x0a and contain an XMSS public
 key and a little-endian Gwei amount.
 
-These test fixtures decode the runtime hex from
-the current local registry-only sys-asm draft. Its source is a working-tree
-candidate based on `e129b2066b3f9399c5bff78889026a22f2a1eccd`.
-The final source commit must be pinned before publication.
+The [EIP-8394 draft](https://github.com/ethereum/EIPs/pull/12968)
+defines the request encodings. The fixture decodes the runtime built by
+[sys-asm PR #67](https://github.com/ethereum/sys-asm/pull/67) at
+`bfc4d0fad901027ef829bdcd86a3a2c6a1305571`.
 
 - `eip8394_deposit_registry.bin` from `bytecode/deposit/main.hex` (2700 bytes),
-  SHA-256 `d9f05c42870ed6f97976cd68fb3f9e86dd42e44df0300e38869713a9ad349a51`.
+  SHA-256 `077080ea6689a16650490d6d96f38cc70c8fd7858fdddc0b1a8a34577b96e4f0`.
 
 The fixtures retain the verifier address embedded in sys-asm #67, which
 differs from the EIP-8483 predeploy address above. The deposit hook tests
@@ -140,8 +140,9 @@ limited to the test fixture.
 The [System Registry draft](https://github.com/ethereum/EIPs/pull/13053)
 defines a standalone predeploy used by the deposit contract.
 `system_registry.bin` (191 bytes) decodes
-`bytecode/pq_registry/main.hex` from
-`ethereum/sys-asm#65` at `4f7bc49656fa55dab4c2ec8ef5dedada2159ebb6`.
+`bytecode/registry/main.hex` from
+[sys-asm PR #67](https://github.com/ethereum/sys-asm/pull/67) at
+`bfc4d0fad901027ef829bdcd86a3a2c6a1305571`.
 Its SHA-256 is `6ef0d8bff59875a6983eed5a9c416af6eff94a96ab1ce0e721581bfdb505a9b5`.
 The upstream license is in `system-registry-LICENSE`.
 
