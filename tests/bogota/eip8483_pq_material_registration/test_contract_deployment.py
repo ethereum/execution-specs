@@ -14,6 +14,7 @@ from execution_testing import (
     Address,
     Alloc,
     BalAccountExpectation,
+    BalBalanceChange,
     BalCodeChange,
     BalNonceChange,
     Block,
@@ -125,7 +126,6 @@ def registration_block(
     factory_json_path=factory_deployment_path(ValidatorPQRegistrationRequest),
     expected_deploy_address=ValidatorPQRegistrationRequest.system_contract_address,
     fail_on_empty_code=True,
-    non_payable_constructor=True,
 )
 def test_pq_validator_registration_contract_deployment(
     *,
@@ -147,7 +147,6 @@ def test_pq_validator_registration_contract_deployment(
         BuilderPQRegistrationRequest.system_contract_address
     ),
     fail_on_empty_code=True,
-    non_payable_constructor=True,
 )
 def test_pq_builder_registration_contract_deployment(
     *,
@@ -235,6 +234,7 @@ def deploy_factory_caller(
     storage = Storage()
     caller_code = Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
     for call in calls:
+        assert not (call.reverted and call.deploys)
         deployed = deployed or call.deploys
         factory_call = Op.CALL(
             gas=Op.GAS if call.gas is None else call.gas,
@@ -267,16 +267,21 @@ def deploy_factory_caller(
             storage.store_next(keccak256(code) if deployed else 0),
             Op.EXTCODEHASH(contract),
         )
+    spent = sum(call.value for call in calls if call.deploys)
     caller = pre.deploy_contract(
         caller_code,
         balance=sum(call.value for call in calls),
         storage=storage.canary(),
     )
-    return caller, Account(storage=storage, balance_change=0)
+    return caller, Account(storage=storage, balance_change=-spent)
 
 
 def least_factory_call_gas(
-    fork: Fork, deployment: FactoryDeployment, *, code_deposit: bool
+    fork: Fork,
+    deployment: FactoryDeployment,
+    *,
+    code_deposit: bool,
+    non_payable: bool,
 ) -> int:
     """
     Return the least gas with which a zero-value factory call runs the init
@@ -305,11 +310,10 @@ def least_factory_call_gas(
     factory_code = genesis_account(fork, deployment.factory).code
     assert factory_code.startswith(bytes(until_init_code))
 
-    constructor_size = 0x12
+    constructor_size = 0x12 if non_payable else 0x0A
     code_size = init_code_size - constructor_size
-    until_code_deposit = (
-        Op.JUMPI(0x0E, Op.CALLVALUE)
-        + Op.PUSH2[code_size]
+    copy_code = (
+        Op.PUSH2[code_size]
         + Op.DUP1
         + Op.PUSH1[constructor_size]
         + Op.PUSH0
@@ -317,8 +321,13 @@ def least_factory_call_gas(
         + Op.PUSH0
     )
     deposit = Op.RETURN(code_deposit_size=code_size)
-    rejected_value = Op.JUMPDEST + Op.REVERT(Op.PUSH0, Op.PUSH0)
-    constructor = bytes(until_code_deposit + deposit + rejected_value)
+    if non_payable:
+        until_code_deposit = Op.JUMPI(0x0E, Op.CALLVALUE) + copy_code
+        rejected_value = Op.JUMPDEST + Op.REVERT(Op.PUSH0, Op.PUSH0)
+        constructor = bytes(until_code_deposit + deposit + rejected_value)
+    else:
+        until_code_deposit = copy_code
+        constructor = bytes(until_code_deposit + deposit)
     assert len(constructor) == constructor_size
     assert deployment.initcode.startswith(constructor)
 
@@ -358,33 +367,48 @@ def test_deployment_attempts(
     separate_blocks: bool,
 ) -> None:
     """
-    A factory call that has value or too little gas, or that is reverted
-    by its caller, leaves nothing at the contract's address, so the call
-    after it deploys the contract. A call after the one that deploys
-    fails. Both queues then take a registration.
+    Verify which factory call deploys each contract and that a follow-up call
+    fails.
+
+    A factory call that has too little gas or is reverted by its caller leaves
+    nothing at the contract's address, as does a call with value for the
+    non-payable verifier, so the next call deploys it. The registration
+    constructors do not check `callvalue`, so a factory call with value deploys
+    them and leaves that value in their balance. Both queues then take a
+    registration.
     """
     code = genesis_account(fork.transitions_to(), contract).code
     del pre[contract]
     deployment = factory_deployment(contract)
     before_fork = fork.transitions_from()
+    non_payable = contract == Spec.LEANXMSS_VERIFIER
 
     if attempt == "value":
-        first = FactoryCall(deploys=False, value=1)
+        first = FactoryCall(deploys=not non_payable, value=1)
     elif attempt == "out_of_gas_in_init_code":
         least_gas = least_factory_call_gas(
-            before_fork, deployment, code_deposit=False
+            before_fork,
+            deployment,
+            code_deposit=False,
+            non_payable=non_payable,
         )
         first = FactoryCall(deploys=False, gas=least_gas - 1)
     elif attempt == "out_of_gas_in_code_deposit":
         least_gas = least_factory_call_gas(
-            before_fork, deployment, code_deposit=True
+            before_fork,
+            deployment,
+            code_deposit=True,
+            non_payable=non_payable,
         )
         first = FactoryCall(deploys=False, gas=least_gas - 1)
     elif attempt == "reverted":
         first = FactoryCall(deploys=False, reverted=True)
     elif attempt == "least_gas":
         least_gas = least_factory_call_gas(
-            before_fork, deployment, code_deposit=True
+            before_fork,
+            deployment,
+            code_deposit=True,
+            non_payable=non_payable,
         )
         first = FactoryCall(deploys=True, gas=least_gas)
     else:
@@ -404,11 +428,18 @@ def test_deployment_attempts(
             code=code,
             deployed=deployed,
         )
+        deployed_value = sum(
+            call.value for call in transaction_calls if call.deploys
+        )
         if any(call.deploys for call in transaction_calls):
             deployed = True
             contract_changes = BalAccountExpectation(
                 nonce_changes=[BalNonceChange(post_nonce=1)],
-                balance_changes=[],
+                balance_changes=(
+                    [BalBalanceChange(post_balance=deployed_value)]
+                    if deployed_value
+                    else []
+                ),
                 code_changes=[BalCodeChange(new_code=code)],
                 storage_changes=[],
             )
@@ -443,7 +474,7 @@ def test_deployment_attempts(
     post[contract] = Account(
         code=code,
         nonce=1,
-        balance=0,
+        balance=sum(call.value for call in calls if call.deploys),
         storage=first_record_storage(records, contract),
     )
     post[deployment.factory] = Account(nonce_change=1, balance_change=0)
