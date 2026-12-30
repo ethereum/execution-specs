@@ -8,9 +8,9 @@ frame transaction carrying an expiry frame executes in the block that
 activates the fork, and the protocol verifier addresses become
 claim-only in that block.
 
-The pre-fork blocks run under the `amsterdam` spec module, which has no
-frame transactions, and the post-fork blocks under `bogota`, so the
-transition tool applies each side's own rules. A frame transaction being
+The pre-fork blocks run under the `heze` spec module, which has no frame
+transactions, and the post-fork blocks under `bogota`, so the transition
+tool applies each side's own rules. A frame transaction being
 rejected before the fork is not covered here yet.
 """
 

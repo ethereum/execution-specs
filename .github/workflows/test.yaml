@@ -113,18 +113,11 @@ jobs:
           # fills check it for all.
           - label: state-tests-as-blocks
             from_fork: Amsterdam
-            until_fork: Heze
-            select: >-
-              -m "not slow and blockchain_test_from_state_test"
-              -k "eip7928 or eip8037"
-          # Bogota has its own job: each worker collects every fork in the
-          # range, and three forks at once exhaust the runner's memory.
-          - label: state-tests-as-blocks-bogota
-            from_fork: Bogota
             until_fork: Bogota
             select: >-
               -m "not slow and blockchain_test_from_state_test"
-              -k "eip7928 or eip8037"
+              tests/amsterdam/eip7928_block_level_access_lists
+              tests/amsterdam/eip8037_state_creation_gas_cost_increase
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/setup-uv
