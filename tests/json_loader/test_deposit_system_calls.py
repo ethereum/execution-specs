@@ -13,7 +13,10 @@ from execution_testing.forks.bytecode import (
 
 from ethereum.crypto.hash import keccak256
 from ethereum.exceptions import InvalidBlock
-from ethereum.forks.bogota.block_access_lists import BlockAccessListBuilder
+from ethereum.forks.bogota.block_access_lists import (
+    BlockAccessListBuilder,
+    build_block_access_list,
+)
 from ethereum.forks.bogota.deposits import (
     collect_deposit_requests,
     install_deposit_contract,
@@ -48,7 +51,7 @@ from ethereum.forks.bogota.vm.interpreter import (
     process_top_level,
 )
 from ethereum.state import Address
-from ethereum.state_mpt import State
+from ethereum.state_mpt import State, state_root
 
 DEPOSIT = Address(bytes.fromhex("00" * 18 + "8394"))
 ZERO = Bytes32(bytes(32))
@@ -60,11 +63,17 @@ ONE_ETH = 10**18
 
 
 @pytest.fixture
-def block_env() -> BlockEnvironment:
+def pre_state() -> State:
+    """Return the pre-execution state for the block."""
+    return State()
+
+
+@pytest.fixture
+def block_env(pre_state: State) -> BlockEnvironment:
     """Start an empty block with the default system call access index."""
     return BlockEnvironment(
         chain_id=U64(1),
-        state=BlockState(State()),
+        state=BlockState(pre_state),
         block_gas_limit=Uint(30_000_000),
         block_hashes=[ZERO],
         coinbase=Address(bytes(20)),
@@ -79,21 +88,38 @@ def block_env() -> BlockEnvironment:
     )
 
 
-def test_system_registry_allocation(block_env: BlockEnvironment) -> None:
-    """Allocate the runtime with the constructor's SYSTEM writer grant."""
+def test_system_registry_predeployment(
+    pre_state: State, block_env: BlockEnvironment
+) -> None:
+    """Commit migrated markers to the pre-state without writing the BAL."""
     runtime = load_contract_bytecode(CONTRACTS, "eip8394_system_registry.bin")
+    key = bytes(range(40))
+    initial_root = state_root(pre_state)
     with pytest.raises(InvalidBlock, match="Empty system registry runtime"):
-        install_system_registry(block_env, REGISTRY, b"")
-    install_system_registry(block_env, REGISTRY, runtime)
+        install_system_registry(pre_state, REGISTRY, b"", (), ())
+    with pytest.raises(InvalidBlock, match="Invalid migrated XMSS key size"):
+        install_system_registry(pre_state, REGISTRY, runtime, (key,), (b"",))
+    assert state_root(pre_state) == initial_root
 
-    state = TransactionState(parent=block_env.state)
-    account = get_account(state, REGISTRY)
+    install_system_registry(pre_state, REGISTRY, runtime, (key,), (key,))
+    account = pre_state.get_account_optional(REGISTRY)
+    assert account is not None
     assert account.nonce == Uint(1)
-    assert get_code(state, account.code_hash) == runtime
-    authority_key = SYSTEM_ADDRESS.rjust(32, b"\0") + (1).to_bytes(32, "big")
-    assert get_storage(state, REGISTRY, keccak256(authority_key)) == U256(1)
+    assert pre_state.get_code(account.code_hash) == runtime
+    assert state_root(pre_state) != initial_root
+    authority = SYSTEM_ADDRESS.rjust(32, b"\0") + (1).to_bytes(32, "big")
+    assert pre_state.get_storage(REGISTRY, keccak256(authority)) == U256(1)
+    for role in (b"validator", b"builder"):
+        domain = keccak256(b"PQ " + role + b" key occupancy")
+        registry_key = keccak256(domain + key)
+        slot = keccak256(registry_key + bytes(32))
+        assert pre_state.get_storage(REGISTRY, slot) == U256(1)
+
+    assert not build_block_access_list(
+        block_env.block_access_list_builder, block_env.state
+    )
     with pytest.raises(InvalidBlock, match="already occupied"):
-        install_system_registry(block_env, REGISTRY, runtime)
+        install_system_registry(pre_state, REGISTRY, runtime, (), ())
 
 
 def test_deposit_allocation_and_system_call_framing(
@@ -233,9 +259,17 @@ def _send_deposit(
 
 
 def test_signed_deposits_and_registry_admission(
+    pre_state: State,
     block_env: BlockEnvironment,
 ) -> None:
     """Execute validator finalization, a builder deposit, and both top-ups."""
+    install_system_registry(
+        pre_state,
+        REGISTRY,
+        load_contract_bytecode(CONTRACTS, "eip8394_system_registry.bin"),
+        (),
+        (),
+    )
     prestate = TransactionState(parent=block_env.state)
     set_account_balance(prestate, DEPOSITOR, U256(10 * ONE_ETH))
     set_code(
@@ -244,11 +278,6 @@ def test_signed_deposits_and_registry_admission(
         load_contract_bytecode(CONTRACTS, "leanxmss_verifier.bin"),
     )
     incorporate_tx_into_block(prestate, block_env.block_access_list_builder)
-    install_system_registry(
-        block_env,
-        REGISTRY,
-        load_contract_bytecode(CONTRACTS, "eip8394_system_registry.bin"),
-    )
 
     runtime = load_contract_bytecode(CONTRACTS, "eip8394_deposit_registry.bin")
     install_deposit_contract(block_env, DEPOSIT, runtime)

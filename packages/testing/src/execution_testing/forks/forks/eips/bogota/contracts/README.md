@@ -134,10 +134,13 @@ license is in `eip8394-deposit-LICENSE`.
 Its SHA-256 is `6ef0d8bff59875a6983eed5a9c416af6eff94a96ab1ce0e721581bfdb505a9b5`.
 The upstream license is in `eip8394-system-registry-LICENSE`.
 
-The Bogota draft installer allocates the registry at the deposit runtime's
-provisional address `0x8395`, with the constructor's initial SYSTEM
-grant. SYSTEM uses `setAuthority(address,bool)` to authorize the
-deposit contract as a writer before the first successful deposit.
+The Bogota draft installer allocates the registry in the fork pre-state
+at the deposit runtime's provisional registry address, `0x8395`. It
+seeds the constructor's initial SYSTEM grant and the occupied markers
+for the validator and builder keys supplied from the finalized snapshot
+after preregistration dequeuing ends. This changes the state root before
+block execution, so the allocation itself adds no BAL entries.
+SYSTEM authorizes the deposit contract as a writer separately.
 
 `eip8394_deposit_proofs.json` copies the current local `system-contracts`
 `tests/fixtures/izar_deposit_vectors.json` with fresh test keys and the
