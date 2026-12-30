@@ -3,12 +3,13 @@ Request predeploy tests for
 [EIP-8141: Frame Transaction](https://eips.ethereum.org/EIPS/eip-8141).
 
 The EIP-7002 withdrawal, EIP-7251 consolidation and EIP-8282 builder
-exit request contracts queue each request in their storage, recording
-the account that called them as its source, and the system call at the
-end of the block reads the queue into the block's requests. A frame
-transaction reaches them through its frames, so a request is in the
-block exactly when its frame's state changes survive. Every request
-here pays the minimum fee, since no excess is stored.
+deposit and exit request contracts queue each request in their storage,
+all but the builder deposit contract recording the account that called
+them as its source, and the system call at the end of the block reads
+the queue into the block's requests. A frame transaction reaches them
+through its frames, so a request is in the block exactly when its
+frame's state changes survive. Every request here pays the minimum
+fee, since no excess is stored.
 
 The frame's mode decides who calls the contract (§Behavior): "If mode
 is `SENDER`: ... Set `caller` to `tx.sender`. If mode is `DEFAULT`,
@@ -47,10 +48,7 @@ REFERENCE_SPEC_VERSION = ref_spec_8141.version
 pytestmark = [
     pytest.mark.valid_from("Bogota"),
     pytest.mark.with_all_system_contract_request_types(
-        selector=lambda cls: (
-            issubclass(cls, FeeSystemContractRequest)
-            and "source_address" in cls.model_fields
-        )
+        selector=lambda cls: issubclass(cls, FeeSystemContractRequest)
     ),
     # The tests expect the predeploys' queues to start empty, which
     # earlier transactions on a live network have already changed.
@@ -74,7 +72,8 @@ def test_requests_from_sender_and_default_frames(
     as its value, so the request records the sender as its source. A
     `DEFAULT` frame calls as the entry point and carries no value, so
     it reaches the contract through a relay that pays the fee, and the
-    request records the relay.
+    request records the relay. A contract that records no source, such
+    as the builder deposit contract, records neither.
     """
     sender = pre.fund_eoa()
     sender_request = request_class.from_index(0).copy(
@@ -147,7 +146,8 @@ def test_sponsored_request_records_sender(
 ) -> None:
     """
     Queue a request from a sponsored transaction: the payer pays the
-    gas, the sender pays the fee, and the request records the sender.
+    gas, the sender pays the fee, and the request records the sender,
+    where the contract records a source.
     """
     sender = pre.fund_eoa()
     payer = pre.fund_eoa()
@@ -494,7 +494,8 @@ def test_frame_and_regular_transactions(
     """
     Queue a request from a frame transaction and one from a regular
     transaction in the same block: the requests follow transaction
-    order, each recording its own transaction's sender.
+    order, each recording its own transaction's sender where the
+    contract records a source.
     """
     frame_sender = pre.fund_eoa()
     regular_sender = pre.fund_eoa()
