@@ -144,6 +144,7 @@ def check_frame_transaction(
     check_nonce(tx, sender_account.nonce)
 
     return vm.TransactionEnvironment(
+        sender=tx.sender,
         origin=tx.sender,
         gas_limit=validation.max_gas,
         effective_gas_price=effective_gas_price,

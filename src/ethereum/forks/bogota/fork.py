@@ -623,6 +623,7 @@ def check_transaction(
         accounts_with_paid_writes.add(recipient)
 
     return vm.TransactionEnvironment(
+        sender=sender,
         origin=sender,
         gas_limit=tx.gas,
         effective_gas_price=effective_gas_price,
@@ -770,6 +771,7 @@ def process_unchecked_system_transaction(
     system_tx_state = TransactionState(parent=block_env.state)
 
     tx_env = vm.TransactionEnvironment(
+        sender=SYSTEM_ADDRESS,
         origin=SYSTEM_ADDRESS,
         gas_limit=SYSTEM_TRANSACTION_GAS,
         effective_gas_price=block_env.base_fee_per_gas,

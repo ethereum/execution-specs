@@ -799,8 +799,12 @@ def selfdestruct(evm: Evm) -> None:
     if beneficiary != originator:
         emit_transfer_log(evm, originator, beneficiary, originator_balance)
 
-    # Register account for deletion iff created in same transaction
-    if originator in tx_state.created_accounts:
+    # Register account for deletion iff created in same transaction and
+    # not its sender, whose nonce binds the transaction to one inclusion
+    if (
+        originator in tx_state.created_accounts
+        and originator != evm.tx_env.sender
+    ):
         evm.accounts_to_delete.add(originator)
 
     # HALT the execution

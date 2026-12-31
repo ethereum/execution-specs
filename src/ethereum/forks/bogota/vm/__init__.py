@@ -276,6 +276,12 @@ class TransactionEnvironment:
     system transaction, `frame_context` for a frame transaction.
     """
 
+    sender: Address
+    """
+    The account whose nonce the transaction uses. It is fixed for the
+    whole transaction, whereas `origin` follows the frame being executed.
+    """
+
     origin: Address
     gas_limit: Uint
     effective_gas_price: Uint
