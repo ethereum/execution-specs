@@ -197,8 +197,12 @@ class TransactionException(ExceptionBase):
     TYPE_6_INVALID_FRAME_FORMAT = auto()
     """
     Transaction is type 6, but violates a static frame transaction
-    constraint (frame count, mode, flags, value, proof frame shape,
-    expiry verifier frame shape, blob fields, etc.).
+    constraint (frame count, mode, flags, value, nonce keys, proof frame
+    shape, expiry verifier frame shape, etc.). The transaction is
+    rejected for the violation before any frame runs.
+
+    A static rule shared with other transaction types, such as a blob
+    field or the gas limit cap, raises that rule's own exception.
     """
     TYPE_6_FIELD_WIDTH_EXCEEDED = auto()
     """
@@ -211,6 +215,12 @@ class TransactionException(ExceptionBase):
     frame's claim did not hold, a SENDER frame ran before execution
     approval, a VERIFY frame reverted or halted exceptionally, or no
     frame approved gas payment).
+
+    A claim does not hold whatever the cause: its verifier rejects the
+    claim or proof, however malformed the proof after the claim; its
+    budget is short of the entry access or verifier cost, or execution
+    halts in the pure context; or its verifier is a precompile, has no
+    code or is delegated.
     """
     LOG_MISMATCH = auto()
     """Transaction receipt logs do not match expected logs."""

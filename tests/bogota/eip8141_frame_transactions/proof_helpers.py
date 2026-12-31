@@ -19,7 +19,7 @@ from execution_testing import (
 )
 from execution_testing.base_types import CamelModel
 from pydantic import TypeAdapter
-from spec256k1 import PrivateKey
+from spec256k1 import PrivateKey, PublicKey
 
 from tests.osaka.eip7951_p256verify_precompiles.spec import Spec as Spec7951
 
@@ -150,6 +150,18 @@ SECP256K1_NON_RESIDUE_R = next(
 """
 The least `r` that is no point's x-coordinate on secp256k1, since
 `r^3 + 7` is not a square: no public key recovers from it.
+"""
+
+SECP256K1_OVERFLOW_R = next(
+    x
+    for x in count(1)
+    if x + SECP256K1N < SECP256K1P
+    and pow((x + SECP256K1N) ** 3 + 7, (SECP256K1P - 1) // 2, SECP256K1P) == 1
+)
+"""
+The least `r` for which `r + N` is a point's x-coordinate on secp256k1:
+a signature with it recovers through that point, with recovery id 2 or
+3.
 """
 
 P256_SIGNER = P256Signer(1)
@@ -292,35 +304,78 @@ def p256_key(proof: bytes) -> Bytes:
     return Bytes(bytes(keccak256(proof[64:128])[12:]).rjust(32, b"\x00"))
 
 
-def _half_order_private_key(r: int, k: int, order: int) -> int:
+def _private_key_for_s(r: int, k: int, s: int, order: int) -> int:
     """
     Return the private key whose ECDSA signature of `DIGEST` with nonce
-    `k` and nonce point x-coordinate `r` has `s = order // 2`, the
-    highest `s` the low-`s` rule admits.
+    `k` and nonce point x-coordinate `r` has the given `s`.
     """
     z = int.from_bytes(DIGEST, "big")
-    return ((order // 2) * k - z) * pow(r, -1, order) % order
+    return (s * k - z) * pow(r, -1, order) % order
 
 
-def secp256k1_half_order_proof() -> Tuple[Bytes, Bytes]:
+def secp256k1_recovered_key(v: int, r: int, s: int) -> Bytes | None:
+    """
+    Return the claim `key` that the signature `(v, r, s)` of `DIGEST`
+    recovers, for any recovery id `v` from 0 to 3, or `None` if no public
+    key recovers from it.
+    """
+    signature = r.to_bytes(32, "big") + s.to_bytes(32, "big") + bytes([v])
+    try:
+        public_key = PublicKey.from_signature_and_message(
+            signature, bytes(DIGEST)
+        )
+    except ValueError:
+        return None
+    address = keccak256(public_key.format(compressed=False)[1:])[12:]
+    return Bytes(bytes(address).rjust(32, b"\x00"))
+
+
+def secp256k1_proof_with_s(s: int) -> Tuple[Bytes, Bytes]:
     """
     Return a claim `key` and a valid secp256k1 proof of `DIGEST` under it
-    whose `s` is `N // 2`.
+    whose `s` is the given one, which the low-`s` rule must admit.
     """
+    assert 0 < s <= SECP256K1N // 2
     k = 2
     nonce_point = PrivateKey(k.to_bytes(32, "big")).public_key
     compressed = nonce_point.format(compressed=True)
     r = int.from_bytes(compressed[1:], "big")
     v = compressed[0] - 2
-    d = _half_order_private_key(r, k, SECP256K1N)
+    d = _private_key_for_s(r, k, s, SECP256K1N)
     public_key = PrivateKey(d.to_bytes(32, "big")).public_key
     address = keccak256(public_key.format(compressed=False)[1:])[12:]
-    proof = (
-        bytes([v])
-        + r.to_bytes(32, "big")
-        + (SECP256K1N // 2).to_bytes(32, "big")
+    key = Bytes(bytes(address).rjust(32, b"\x00"))
+    assert secp256k1_recovered_key(v, r, s) == key
+    proof = bytes([v]) + r.to_bytes(32, "big") + s.to_bytes(32, "big")
+    return key, Bytes(proof)
+
+
+def secp256k1_recovered_proof(v: int, r: int, s: int) -> Tuple[Bytes, Bytes]:
+    """
+    Return the claim `key` that the signature `(v, r, s)` of `DIGEST`
+    recovers and its encoded proof `v || r || s`.
+    """
+    key = secp256k1_recovered_key(v, r, s)
+    assert key is not None
+    proof = bytes([v]) + r.to_bytes(32, "big") + s.to_bytes(32, "big")
+    return key, Bytes(proof)
+
+
+def secp256k1_proof_with_recovery_id_2() -> Tuple[Bytes, Bytes]:
+    """
+    Return a claim `key` and a proof `v || r || s` of `DIGEST` that
+    recovers `key` with recovery id 2 and with no other: its nonce
+    point's x-coordinate is `r + N`. Only the recovery id is out of
+    range.
+    """
+    r, s = SECP256K1_OVERFLOW_R, 1
+    key, proof = secp256k1_recovered_proof(2, r, s)
+    assert all(
+        secp256k1_recovered_key(other, r, s) != key
+        for other in range(4)
+        if other != 2
     )
-    return Bytes(bytes(address).rjust(32, b"\x00")), Bytes(proof)
+    return key, proof
 
 
 def signed_digest(verifier: Address) -> Bytes:

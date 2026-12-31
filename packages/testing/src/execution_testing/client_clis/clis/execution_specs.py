@@ -349,12 +349,12 @@ class ExecutionSpecsExceptionMapper(ExceptionMapper):
         # Frame-count violations are static frame transaction format
         # errors, but ExecutionSpecs raises them as a dedicated
         # exception class rather than InvalidFrameError.
-        # The "invalid frame ... field" messages come from the t8n
+        # The "invalid frame field" message comes from the t8n
         # transaction loader for field values the transaction types
-        # reject as they are constructed (undefined modes, flags, or
-        # schemes), which on a real client fail to decode.
+        # reject as they are constructed (undefined modes or reserved
+        # flags), which on a real client fail to decode.
         TransactionException.TYPE_6_INVALID_FRAME_FORMAT: (
-            r"FrameCountError|invalid frame (signature )?field"
+            r"FrameCountError|invalid frame field"
         ),
         # The t8n transaction loader's message for an integer wider
         # than the type of its field.
