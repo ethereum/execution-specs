@@ -6,7 +6,7 @@ from .forks.eips.amsterdam.eip_8282 import (
     BuilderDepositRequest,
     BuilderExitRequest,
 )
-from .forks.eips.bogota.eip_8483 import (
+from .forks.eips.heze.eip_8483 import (
     LEANXMSS_VERIFIER_PREDEPLOY_ADDRESS,
     BuilderPQRegistrationRequest,
     ValidatorPQRegistrationRequest,
@@ -34,6 +34,7 @@ from .forks.forks import (
     ConstantinopleFix,
     Frontier,
     GrayGlacier,
+    Heze,
     Homestead,
     Istanbul,
     London,
@@ -46,13 +47,14 @@ from .forks.forks import (
     TangerineWhistle,
 )
 from .forks.transition import (
-    AmsterdamToBogotaAtTime15k,
+    AmsterdamToHezeAtTime15k,
     BerlinToLondonAt5,
     BPO1ToBPO2AtTime15k,
     BPO2ToAmsterdamAtTime15k,
     BPO2ToBPO3AtTime15k,
     BPO3ToBPO4AtTime15k,
     CancunToPragueAtTime15k,
+    HezeToBogotaAtTime15k,
     OsakaToBPO1AtTime15k,
     ParisToShanghaiAtTime15k,
     PragueToOsakaAtTime15k,
@@ -137,7 +139,8 @@ __all__ = [
     "GasDimension",
     "RefundTypes",
     "Amsterdam",
-    "AmsterdamToBogotaAtTime15k",
+    "AmsterdamToHezeAtTime15k",
+    "HezeToBogotaAtTime15k",
     "ArrowGlacier",
     "Berlin",
     "BerlinToLondonAt5",
@@ -169,6 +172,7 @@ __all__ = [
     "BPO2",
     "BPO2ToBPO3AtTime15k",
     "BPO2ToAmsterdamAtTime15k",
+    "Heze",
     "Bogota",
     "BPO3",
     "BPO3ToBPO4AtTime15k",

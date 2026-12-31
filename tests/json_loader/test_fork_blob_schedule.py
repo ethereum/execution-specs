@@ -73,6 +73,8 @@ def test_every_bpo_fork_is_known_to_both_sides() -> None:
         ("Amsterdam", "Amsterdam"),
         ("AmsterdamBPOIncrease", "Amsterdam"),
         ("AmsterdamBPODecrease", "Amsterdam"),
+        ("HezeBPOIncrease", "Heze"),
+        ("HezeBPODecrease", "Heze"),
         ("BogotaBPOIncrease", "Bogota"),
         ("BogotaBPODecrease", "Bogota"),
     ],

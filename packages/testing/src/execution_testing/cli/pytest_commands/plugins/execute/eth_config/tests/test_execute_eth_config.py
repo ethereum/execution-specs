@@ -381,10 +381,10 @@ EXPECTED_AMSTERDAM = json.loads("""
 }
 """)
 EXPECTED_AMSTERDAM_FORK_ID = ForkHash("0x9d7b6bfb")
-# Bogota (EIP-8483) adds the two registration queues to the `systemContracts`
+# Heze (EIP-8483) adds the two registration queues to the `systemContracts`
 # reported by `eth_config`. The leanXMSS verifier is not one of them, because
 # the queues call it and the client never does.
-EXPECTED_BOGOTA = json.loads("""
+EXPECTED_HEZE = json.loads("""
 {
     "activationTime": 1753674216,
     "blobSchedule": {
@@ -433,7 +433,7 @@ EXPECTED_BOGOTA = json.loads("""
   }
 }
 """)
-EXPECTED_BOGOTA_FORK_ID = ForkHash("0xbebdd3a1")
+EXPECTED_HEZE_FORK_ID = ForkHash("0xbebdd3a1")
 
 CURRENT_FILE = Path(realpath(__file__))
 CURRENT_FOLDER = CURRENT_FILE.parent
@@ -596,7 +596,7 @@ HoodiWithAmsterdam:
       max: 12
       baseFeeUpdateFraction: 5007716
 
-HoodiWithBogota:
+HoodiWithHeze:
   chainId:              0x88BB0
   genesisHash:          0xbbe312868b376a3001692a646dd2d7d1e4406380dfd86b98aa8a34d1557c971b
   forkActivationTimes:
@@ -604,7 +604,7 @@ HoodiWithBogota:
     Prague:             1742999832
     Osaka:              1753477608
     Amsterdam:          1753575912
-    Bogota:             1753674216
+    Heze:             1753674216
   blobSchedule:
     Cancun:
       target: 3
@@ -622,7 +622,7 @@ HoodiWithBogota:
       target: 9
       max: 12
       baseFeeUpdateFraction: 5007716
-    Bogota:
+    Heze:
       target: 9
       max: 12
       baseFeeUpdateFraction: 5007716
@@ -747,22 +747,22 @@ def eth_config(network: NetworkConfig, current_time: int) -> EthConfigResponse:
             id="Hoodi_amsterdam",
         ),
         pytest.param(
-            "HoodiWithBogota",
+            "HoodiWithHeze",
             1753575912,
             EthConfigResponse(
                 current=EXPECTED_AMSTERDAM,
-                next=EXPECTED_BOGOTA,
-                last=EXPECTED_BOGOTA,
+                next=EXPECTED_HEZE,
+                last=EXPECTED_HEZE,
             ),
-            id="Hoodi_amsterdam_next_bogota",
+            id="Hoodi_amsterdam_next_heze",
         ),
         pytest.param(
-            "HoodiWithBogota",
+            "HoodiWithHeze",
             1753674216,
             EthConfigResponse(
-                current=EXPECTED_BOGOTA,
+                current=EXPECTED_HEZE,
             ),
-            id="Hoodi_bogota",
+            id="Hoodi_heze",
         ),
     ],
     indirect=["network"],

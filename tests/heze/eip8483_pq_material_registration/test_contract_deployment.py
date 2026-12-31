@@ -36,7 +36,7 @@ from execution_testing import (
     generate_system_contract_deploy_test,
     keccak256,
 )
-from execution_testing.forks import Bogota
+from execution_testing.forks import Heze
 
 from .helpers import (
     PQ_REQUEST_CLASSES,
@@ -122,7 +122,7 @@ def registration_block(
 @EIPChecklist.SystemContract.Test.Deployment.Address()
 @EIPChecklist.SystemContract.Test.Deployment.Missing()
 @generate_system_contract_deploy_test(
-    fork=Bogota,
+    fork=Heze,
     factory_json_path=factory_deployment_path(ValidatorPQRegistrationRequest),
     expected_deploy_address=ValidatorPQRegistrationRequest.system_contract_address,
     fail_on_empty_code=True,
@@ -141,7 +141,7 @@ def test_pq_validator_registration_contract_deployment(
 @EIPChecklist.SystemContract.Test.Deployment.Address()
 @EIPChecklist.SystemContract.Test.Deployment.Missing()
 @generate_system_contract_deploy_test(
-    fork=Bogota,
+    fork=Heze,
     factory_json_path=factory_deployment_path(BuilderPQRegistrationRequest),
     expected_deploy_address=(
         BuilderPQRegistrationRequest.system_contract_address
@@ -161,7 +161,7 @@ def test_pq_builder_registration_contract_deployment(
 @EIPChecklist.SystemContract.Test.Deployment.Address()
 @EIPChecklist.SystemContract.Test.Deployment.Missing()
 @generate_system_contract_deploy_test(
-    fork=Bogota,
+    fork=Heze,
     factory_json_path=leanxmss_verifier_factory_deployment_path(),
     expected_deploy_address=Spec.LEANXMSS_VERIFIER,
     fail_on_empty_code=False,

@@ -672,6 +672,50 @@ def test_fork_transition_excess_blob_gas_post_blob_genesis(
     )
 
 
+@pytest.mark.eels_base_coverage
+@pytest.mark.valid_at_transition_to("Heze", subsequent_forks=True)
+@pytest.mark.parametrize("post_fork_block_count", [2])
+@pytest.mark.parametrize_by_fork(
+    "pre_fork_blobs_per_block,post_fork_blobs_per_block",
+    lambda fork: [
+        pytest.param(
+            fork.transitions_from().max_blobs_per_block(),
+            fork.transitions_to().max_blobs_per_block(),
+            id="max_blobs_before_and_after",
+        ),
+        pytest.param(
+            fork.transitions_from().max_blobs_per_block(),
+            0,
+            id="max_blobs_before_and_no_blobs_after",
+        ),
+    ],
+)
+@pytest.mark.parametrize_by_fork("reserve_price_case", reserve_price_cases)
+def test_fork_transition_keeps_excess_blob_gas(
+    blockchain_test: BlockchainTestFiller,
+    genesis_environment: Environment,
+    pre: Alloc,
+    pre_fork_blocks: List[Block],
+    post_fork_blocks: List[Block],
+    fork_block_excess_blob_gas: int,
+    post: Mapping[Address, Account],
+) -> None:
+    """
+    Test that the fork block derives `excessBlobGas` from its parent when a
+    named fork leaves the blob parameters unchanged.
+
+    `test_fork_transition_excess_blob_gas_post_blob_genesis` only runs where
+    the parameters change.
+    """
+    assert fork_block_excess_blob_gas > 0
+    blockchain_test(
+        pre=pre,
+        post=post,
+        blocks=pre_fork_blocks + post_fork_blocks,
+        genesis_environment=genesis_environment,
+    )
+
+
 @pytest.mark.valid_for_bpo_forks
 @pytest.mark.valid_at_transition_to("Prague", subsequent_forks=True)
 @pytest.mark.exception_test

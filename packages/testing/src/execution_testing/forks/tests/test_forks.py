@@ -31,6 +31,7 @@ from ..forks.forks import (
     Bogota,
     Cancun,
     Frontier,
+    Heze,
     Homestead,
     Istanbul,
     London,
@@ -43,13 +44,14 @@ from ..forks.forks import (
     first_free_bpo_slot,
 )
 from ..forks.transition import (
-    AmsterdamToBogotaAtTime15k,
+    AmsterdamToHezeAtTime15k,
     BerlinToLondonAt5,
     BPO1ToBPO2AtTime15k,
     BPO2ToAmsterdamAtTime15k,
     BPO2ToBPO3AtTime15k,
     BPO3ToBPO4AtTime15k,
     CancunToPragueAtTime15k,
+    HezeToBogotaAtTime15k,
     OsakaToBPO1AtTime15k,
     ParisToShanghaiAtTime15k,
     PragueToOsakaAtTime15k,
@@ -77,7 +79,7 @@ from ..transition_base_fork import TransitionBaseClass, transition_fork
 FIRST_DEPLOYED = Frontier
 LAST_DEPLOYED = Osaka
 LAST_DEVELOPMENT = Bogota
-DEVELOPMENT_FORKS = [Amsterdam, Bogota]
+DEVELOPMENT_FORKS = [Amsterdam, Heze, Bogota]
 
 
 def test_transition_forks() -> None:
@@ -85,10 +87,8 @@ def test_transition_forks() -> None:
     assert transition_fork_from_to(Berlin, London) == BerlinToLondonAt5
     assert transition_fork_from_to(Berlin, Paris) is None
     assert transition_fork_to(Shanghai) == {ParisToShanghaiAtTime15k}
-    assert (
-        transition_fork_from_to(Amsterdam, Bogota)
-        == AmsterdamToBogotaAtTime15k
-    )
+    assert transition_fork_from_to(Amsterdam, Heze) == AmsterdamToHezeAtTime15k
+    assert transition_fork_from_to(Heze, Bogota) == HezeToBogotaAtTime15k
     assert transition_fork_from_to(BPO2, Amsterdam) == BPO2ToAmsterdamAtTime15k
     assert transition_fork_to(BPO3) == {BPO2ToBPO3AtTime15k}
     assert transition_fork_to(BPO4) == {BPO3ToBPO4AtTime15k}
@@ -426,7 +426,7 @@ def test_protocol_verifiers() -> None:
     The protocol verifiers arrive with EIP-8141, and none of them is a
     precompile.
     """
-    assert Amsterdam.protocol_verifiers() == []
+    assert Heze.protocol_verifiers() == []
     assert Bogota.protocol_verifiers() == [
         SECP256K1_VERIFIER,
         LEANSPHINCS_VERIFIER,
@@ -438,7 +438,7 @@ def test_frame_modes() -> None:
     """
     The frame modes arrive with EIP-8141, which defines all four.
     """
-    assert Amsterdam.frame_modes() == []
+    assert Heze.frame_modes() == []
     assert Bogota.frame_modes() == list(FrameMode)
 
 
@@ -1050,6 +1050,9 @@ def test_method_versions() -> None:  # noqa: D103
     assert Amsterdam.engine_get_payload_version() == 6
     assert Amsterdam.engine_new_payload_version() == 5
 
+    assert Heze.engine_get_payload_version() == 6
+    assert Heze.engine_new_payload_version() == 5
+
     assert Bogota.engine_get_payload_version() == 6
     assert Bogota.engine_new_payload_version() == 5
 
@@ -1253,7 +1256,7 @@ def test_every_fork_from_amsterdam_has_bpo_scenarios() -> None:
         for fork in ALL_FORKS
         if fork >= Amsterdam and fork not in BPO_SCENARIO_FORKS
     }
-    assert {Amsterdam, Bogota} <= set(BPO_SCENARIOS)
+    assert {Amsterdam, Heze, Bogota} <= set(BPO_SCENARIOS)
 
 
 @pytest.mark.parametrize(
@@ -1338,7 +1341,7 @@ def test_bpo_scenarios_follow_a_new_bpo_fork() -> None:
         Amsterdam._children.discard(NewBPO)
 
 
-@pytest.mark.parametrize("forks_until", [Amsterdam, Bogota])
+@pytest.mark.parametrize("forks_until", [Amsterdam, Heze, Bogota])
 def test_bpo_scenarios_are_selected_with_their_fork(
     forks_until: Type[BaseFork],
 ) -> None:
@@ -1425,12 +1428,12 @@ def test_min_gas_for_call_forward(fork: Type[BaseFork], gas: int) -> None:
 
 def test_block_access_list_item_limit() -> None:
     """
-    Test that Bogota allows a fixed number of items on top of those the gas
+    Test that Heze allows a fixed number of items on top of those the gas
     limit pays for, so an empty block no longer sets the minimum gas limit.
     """
     assert Amsterdam.block_access_list_item_limit(60_000) == 30
-    assert Bogota.block_access_list_item_limit(60_000) == 12_030
+    assert Heze.block_access_list_item_limit(60_000) == 12_030
     assert Amsterdam.minimum_block_gas_limit() == (
         Amsterdam.empty_block_bal_item_count() * 2000
     )
-    assert Bogota.minimum_block_gas_limit() == Osaka.minimum_block_gas_limit()
+    assert Heze.minimum_block_gas_limit() == Osaka.minimum_block_gas_limit()

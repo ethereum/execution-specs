@@ -21,6 +21,7 @@ TYPE_PRE_FORK = {
     TransactionException.TYPE_2_TX_PRE_FORK,
     TransactionException.TYPE_3_TX_PRE_FORK,
     TransactionException.TYPE_4_TX_PRE_FORK,
+    TransactionException.TYPE_6_TX_PRE_FORK,
 }
 
 # One client wording per rule, verbatim from the client's own rejection
@@ -142,7 +143,7 @@ def test_pre_fork_message_maps_for_any_fork_name(fork_name: str) -> None:
     """
     The pre-fork rejection maps whichever fork name the client prints.
 
-    The message never names the transaction type, so all four labels match.
+    The message never names the transaction type, so all five labels match.
     """
     message = (
         f"InvalidTxType: Transaction type in {fork_name} is not supported."

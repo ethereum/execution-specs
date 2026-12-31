@@ -458,6 +458,9 @@ class NethermindExceptionMapper(ExceptionMapper):
         TransactionException.TYPE_4_TX_PRE_FORK: (
             r"InvalidTxType: Transaction type in .+ is not supported"
         ),
+        TransactionException.TYPE_6_TX_PRE_FORK: (
+            r"InvalidTxType: Transaction type in .+ is not supported"
+        ),
         # `Transaction \d+ is not valid: <cause>` is the wrapper the client
         # puts around any payload transaction that fails to RLP-decode, so
         # this entry alone cannot tell one decode failure from another. It is

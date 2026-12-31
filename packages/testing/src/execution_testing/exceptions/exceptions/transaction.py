@@ -194,6 +194,8 @@ class TransactionException(ExceptionBase):
     """
     TYPE_4_TX_PRE_FORK = auto()
     """Transaction type 4 included before activation fork."""
+    TYPE_6_TX_PRE_FORK = auto()
+    """Transaction type 6 included before activation fork."""
     TYPE_6_INVALID_FRAME_FORMAT = auto()
     """
     Transaction is type 6, but violates a static frame transaction

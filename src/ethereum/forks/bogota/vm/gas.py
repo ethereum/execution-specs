@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Final, List, Optional, Tuple, final
 from ethereum_types.numeric import U64, U256, Uint, ulen
 
 from ethereum.exceptions import GasUsedExceedsLimitError
-from ethereum.forks.amsterdam.blocks import Header as PreviousHeader
+from ethereum.forks.heze.blocks import Header as PreviousHeader
 from ethereum.trace import GasAndRefund, StateGasAndRefund, evm_trace
 from ethereum.utils.numeric import ceil32, taylor_exponential
 

@@ -152,6 +152,13 @@ checklist *args:
 # Fill the consensus tests using EELS (with Python)
 [group('consensus tests')]
 fill *args: (_tmp-logs "fill")
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Fill the whole tree unless an argument names a path in it.
+    path=tests
+    for arg in "$@"; do
+        if [[ "$arg" == tests/* ]]; then path=""; fi
+    done
     uv run fill \
         -m "not slow" \
         -n {{ xdist_workers }} --dist=loadgroup \
@@ -169,7 +176,7 @@ fill *args: (_tmp-logs "fill")
         --until "{{ latest_fork }}" \
         --durations=50 \
         "$@" \
-        tests
+        $path
 
 # Run blockchain_tests fixtures through EELS block validation with coverage
 [group('consensus tests')]

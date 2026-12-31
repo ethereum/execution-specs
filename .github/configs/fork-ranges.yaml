@@ -16,6 +16,9 @@
 - label: amsterdam
   from: Amsterdam
   until: Amsterdam
+- label: heze
+  from: Heze
+  until: Heze
 - label: bogota
   from: Bogota
   until: Bogota
