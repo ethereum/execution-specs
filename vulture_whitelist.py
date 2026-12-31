@@ -10,6 +10,9 @@ from ethereum.cancun.blocks import Withdrawal
 
 from ethereum.ethash import *
 from ethereum.fork_criteria import Unscheduled
+from ethereum.forks.bogota.registry_backfill import (
+    apply_registry_backfill_batch,
+)
 from ethereum.forks.bogota.system_registry import install_system_registry
 from ethereum.forks.bogota.transactions.frame_transaction import (
     FrameMode,
@@ -159,6 +162,7 @@ RemoveDocstringCommand
 # Bogota registry predeployment is exercised by JSON-loader tests until
 # the fork activation inputs are specified.
 install_system_registry
+apply_registry_backfill_batch
 
 # enginex/conftest.py - pytest fixtures (not direct calls)
 _configure_client_manager  # autouse fixture

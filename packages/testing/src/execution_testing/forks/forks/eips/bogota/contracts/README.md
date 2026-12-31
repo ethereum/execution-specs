@@ -154,3 +154,22 @@ For EIP-8394, the deposit spec derives the occupied values from the
 validator and builder keys in the finalized post-dequeue snapshot.
 The integration fixture uses `0x8395` as the registry address and
 grants writer access to the deposit contract separately.
+
+### Experimental Merkle-authenticated registry backfill
+
+`registry_backfill.bin` (1544 bytes) is the deployed runtime from
+`RegistryBackfill.sol`. Build with Solidity 0.8.34, EVM version Prague,
+optimizer enabled with 200 runs, no bytecode hash and no CBOR metadata.
+SHA-256 `7cd246350e36dbba30b2b8e2d4054b7349275862a020ea94fd82fa79685de231`.
+
+The pre-state seeds the registry address, snapshot root and batch count
+in slots 0, 1 and 2. Slot 3 tracks the next batch. Each entry is a role
+byte (0 for validator, 1 for builder) followed by a 40-byte public key.
+A leaf hashes byte 0, the big-endian uint64 batch index and the packed
+entries. An internal node hashes byte 1 followed by its left and right
+child hashes. Pad the leaf level to a power of two with zero hashes.
+
+One required system call applies up to 1,024 entries. The test allocates
+the migrator and grants it registry write permission. The migration
+snapshot source, fork scheduling, installation and final deposit
+activation remain fork-integration inputs.

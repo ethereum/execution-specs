@@ -688,6 +688,8 @@ def process_checked_system_transaction(
     block_env: vm.BlockEnvironment,
     target_address: Address,
     data: Bytes,
+    *,
+    max_storage_writes: Uint = SYSTEM_MAX_SSTORES_PER_CALL,
 ) -> TransactionOutput:
     """
     Process a system transaction and raise an error if the contract does not
@@ -701,6 +703,9 @@ def process_checked_system_transaction(
         Address of the contract to call.
     data :
         Data to pass to the contract.
+
+    max_storage_writes : Uint
+        Storage writes used to size the system call's state gas reservoir.
 
     Returns
     -------
@@ -732,6 +737,7 @@ def process_checked_system_transaction(
         block_env,
         target_address,
         data,
+        max_storage_writes=max_storage_writes,
     )
 
     if system_tx_output.error:
@@ -747,6 +753,8 @@ def process_unchecked_system_transaction(
     block_env: vm.BlockEnvironment,
     target_address: Address,
     data: Bytes,
+    *,
+    max_storage_writes: Uint = SYSTEM_MAX_SSTORES_PER_CALL,
 ) -> TransactionOutput:
     """
     Process a system transaction without checking if the contract contains
@@ -760,6 +768,9 @@ def process_unchecked_system_transaction(
         Address of the contract to call.
     data :
         Data to pass to the contract.
+
+    max_storage_writes : Uint
+        Storage writes used to size the system call's state gas reservoir.
 
     Returns
     -------
@@ -775,7 +786,7 @@ def process_unchecked_system_transaction(
         effective_gas_price=block_env.base_fee_per_gas,
         execution_gas_grant=SYSTEM_TRANSACTION_GAS,
         state_gas_reservoir=StateGas(
-            StateGasCosts.STORAGE_SET * SYSTEM_MAX_SSTORES_PER_CALL
+            StateGasCosts.STORAGE_SET * max_storage_writes
         ),
         calldata_floor=Uint(0),
         access_list_addresses=set(),
