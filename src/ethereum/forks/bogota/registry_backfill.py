@@ -16,7 +16,7 @@ def apply_registry_backfill_batch(
     block_env: BlockEnvironment, migrator: Address, calldata: Bytes
 ) -> None:
     """
-    Apply a batch with a budget for occupancy writes and the cursor.
+    Apply a batch with a budget for registry writes and the cursor.
 
     The fork supplies one batch and proof before processing user
     transactions. The migrator authenticates the batch against its
