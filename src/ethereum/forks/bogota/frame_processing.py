@@ -281,7 +281,8 @@ def process_frame_transaction(
     Execute a frame transaction against the provided environment.
 
     Admit the transaction, execute its frames in order, settle the gas,
-    disburse the fees, and write the frame transaction receipt.
+    disburse the fees, write the frame transaction receipt, and clear the
+    accounts marked for deletion, except the sender.
     """
     tx_env = check_frame_transaction(block_env, block_output, tx, index)
 
@@ -328,7 +329,8 @@ def process_frame_transaction(
 
     block_output.block_logs += tx_output.logs
 
-    for address in tx_output.accounts_to_delete:
+    # The sender's nonce binds the transaction to one inclusion.
+    for address in tx_output.accounts_to_delete - {tx.sender}:
         clear_account_preserving_balance(tx_env.state, address)
 
     incorporate_tx_into_block(
