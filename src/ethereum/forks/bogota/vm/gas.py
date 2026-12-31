@@ -166,16 +166,21 @@ class GasCosts:
         + Uint(2) * WARM_ACCESS
     )
 
-    TX_FRAME_INTRINSIC: Final[ExecutionGas] = ExecutionGas(Uint(12000))
+    TX_FRAME_INTRINSIC: Final[ExecutionGas] = ExecutionGas(
+        TX_BASE - PRECOMPILE_ECRECOVER
+    )
     """
-    Base gas cost for [`FrameTransaction`][ftx]s, equal to [`TX_BASE`][tb].
+    Base gas cost for [`FrameTransaction`][ftx]s: [`TX_BASE`][tb] less the
+    [`PRECOMPILE_ECRECOVER`][ecr] cost of the one signature recovery it
+    prices.
 
     Frame transactions pay for verifying their proofs in their proof
-    frames, so the recovery component of the base cost instead covers
-    payer settlement, which regular transactions do not price separately.
+    frames, so the base cost keeps only the sender's account access and
+    write and the inclusion of the transaction's bytes in a block.
 
     [ftx]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameTransaction
     [tb]: ref:ethereum.forks.bogota.vm.gas.GasCosts.TX_BASE
+    [ecr]: ref:ethereum.forks.bogota.vm.gas.GasCosts.PRECOMPILE_ECRECOVER
     """  # noqa: E501
 
     TX_PER_FRAME: Final[ExecutionGas] = ExecutionGas(Uint(475))
