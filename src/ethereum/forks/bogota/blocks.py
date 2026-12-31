@@ -10,15 +10,16 @@ chain.
 """
 
 from dataclasses import dataclass
-from typing import Tuple, final
+from typing import Final, Tuple, final
 
 from ethereum_rlp import rlp
 from ethereum_types.bytes import Bytes, Bytes8, Bytes32
 from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U64, U256, Uint
 
-from ethereum.crypto.hash import Hash32
+from ethereum.crypto.hash import Hash32, Hash40
 from ethereum.state import Address, Root
+from ethereum.utils import ssz
 
 from .fork_types import Bloom
 from .transactions import (
@@ -329,6 +330,15 @@ class Block:
     """
 
 
+MAX_TOPICS_PER_LOG: Final[int] = 4
+"""
+Maximum number of topics of a [`Log`][l], those of [`LOG4`].
+
+[l]: ref:ethereum.forks.bogota.blocks.Log
+[`LOG4`]: ref:ethereum.forks.bogota.vm.instructions.log.log4
+"""
+
+
 @final
 @slotted_freezable
 @dataclass
@@ -456,12 +466,14 @@ class FrameReceipt:
 @dataclass
 class FrameTransactionReceipt:
     """
-    Result of a frame transaction's execution. Frame transaction
-    receipts are included in the receipts trie.
+    Result of a frame transaction's execution. The receipts trie holds
+    its [root][ftrr].
 
     Unlike `Receipt`, there is no transaction-level status and no
     bloom filter: outcomes are reported per frame, and the logs of all
     frames contribute to the block's log bloom in frame order.
+
+    [ftrr]: ref:ethereum.forks.bogota.blocks.frame_transaction_receipt_root
     """
 
     cumulative_gas_used: Uint
@@ -479,6 +491,62 @@ class FrameTransactionReceipt:
     """
     A tuple of per-frame receipts, in frame order.
     """
+
+
+def log_root(log: Log) -> Hash40:
+    """
+    Compute the SSZ root of a log.
+    """
+    return ssz.container_root(
+        [
+            ssz.to_chunk(log.address),
+            ssz.list_root(
+                [ssz.to_chunk(topic) for topic in log.topics],
+                MAX_TOPICS_PER_LOG,
+            ),
+            ssz.progressive_byte_list_root(log.data),
+        ]
+    )
+
+
+def frame_receipt_root(receipt: FrameReceipt) -> Hash40:
+    """
+    Compute the SSZ root of a single frame's receipt.
+    """
+    gas_used_root = ssz.progressive_container_root(
+        [
+            ssz.uint_root(receipt.gas_used.execution, 8),
+            ssz.uint_root(receipt.gas_used.state, 8),
+        ]
+    )
+    basic_receipt_root = ssz.progressive_container_root(
+        [
+            ssz.uint_root(receipt.status, 1),
+            gas_used_root,
+            ssz.progressive_list_root([log_root(log) for log in receipt.logs]),
+        ]
+    )
+    return ssz.compatible_union_root(1, basic_receipt_root)
+
+
+def frame_transaction_receipt_root(receipt: FrameTransactionReceipt) -> Hash40:
+    """
+    Compute the SSZ root of a frame transaction's receipt, which the
+    receipts trie holds.
+    """
+    receipt_root = ssz.progressive_container_root(
+        [
+            ssz.uint_root(receipt.cumulative_gas_used, 8),
+            ssz.to_chunk(receipt.payer),
+            ssz.progressive_list_root(
+                [
+                    frame_receipt_root(frame_receipt)
+                    for frame_receipt in receipt.frame_receipts
+                ]
+            ),
+        ]
+    )
+    return ssz.compatible_union_root(1, receipt_root)
 
 
 def encode_receipt(

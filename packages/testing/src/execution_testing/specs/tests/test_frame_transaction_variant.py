@@ -151,7 +151,7 @@ def test_frame_transaction_variant_frames(call: Dict[str, Any]) -> None:
     assert proof.target == SECP256K1_VERIFIER
     assert proof.signed_by == variant.tx.sender
     assert verify.mode == FrameMode.VERIFY
-    assert verify.target is None
+    assert verify.target == variant.tx.sender
     assert verify.data == Bytes(b"")
     assert verify.flags == (
         FrameFlag.APPROVE_EXECUTION | FrameFlag.APPROVE_PAYMENT

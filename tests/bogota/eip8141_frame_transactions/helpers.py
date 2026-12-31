@@ -204,30 +204,20 @@ def fee_budget(
     return FeeBudget(max_gas, required_max_fee, max_cost)
 
 
-class TransactionHashVectorProof(CamelModel):
-    """A vector's proof frame as its signature hash includes it."""
-
-    elided_data: Bytes
-
-
 class TransactionHashVector(CamelModel):
-    """
-    One of the EIP's transaction hash vectors. An entry that is not a
-    valid transaction gives the hashes it projects to, if any.
-    """
+    """One of the EIP's transaction hash vectors."""
 
     name: str
     raw_transaction: Bytes
-    signing_preimage: Optional[Bytes] = None
-    sig_hash: Optional[Hash] = None
-    wide_sig_hash: Optional[Bytes] = None
-    tx_hash: Optional[Hash] = None
-    payload_hash: Optional[Hash] = None
-    proofs: List[TransactionHashVectorProof] = []
+    signing_preimage: Bytes
+    sig_hash: Hash
+    wide_sig_hash: Bytes
+    tx_hash: Hash
+    payload_hash: Hash
+    proof_roots: List[Bytes]
+    proofs_root: Bytes
+    tx_root: Bytes
     resolved_claims: Optional[List[Bytes]] = None
-    valid_transaction: bool = True
-    complete_form: Optional[str] = None
-    note: Optional[str] = None
 
 
 TRANSACTION_HASH_VECTORS_PATH = (

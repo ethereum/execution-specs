@@ -14,7 +14,6 @@ effects of the `APPROVE` instruction, during execution.
 from typing import Tuple
 
 from ethereum_rlp import rlp
-from ethereum_types.bytes import Bytes
 from ethereum_types.numeric import U256, Uint
 
 from ethereum.merkle_patricia_trie import trie_set
@@ -24,8 +23,7 @@ from . import vm
 from .blocks import (
     FrameReceipt,
     FrameTransactionReceipt,
-    Receipt,
-    encode_receipt,
+    frame_transaction_receipt_root,
 )
 from .exceptions import InsufficientMaxFeeError
 from .fork_types import ExecutionGas, StateGas
@@ -39,6 +37,7 @@ from .state_tracker import (
 from .transactions import check_nonce, encode_transaction, get_transaction_hash
 from .transactions.frame_transaction import (
     FrameTransaction,
+    frame_transaction_root,
     validate_frame_transaction,
 )
 from .vm.frame_interpreter import process_frames
@@ -250,11 +249,10 @@ def disburse_frame_gas_fees(
 
 
 def make_frame_receipt(
-    tx: FrameTransaction,
     payer: Address,
     cumulative_gas_used: Uint,
     frame_receipts: Tuple[FrameReceipt, ...],
-) -> Bytes | Receipt:
+) -> FrameTransactionReceipt:
     """
     Make the receipt for a frame transaction that was executed.
 
@@ -262,13 +260,11 @@ def make_frame_receipt(
     no bloom filter: outcomes are reported per frame, and the frames'
     logs reach the block's log bloom through the block accumulator.
     """
-    receipt = FrameTransactionReceipt(
+    return FrameTransactionReceipt(
         cumulative_gas_used=cumulative_gas_used,
         payer=payer,
         frame_receipts=frame_receipts,
     )
-
-    return encode_receipt(tx, receipt)
 
 
 def process_frame_transaction(
@@ -282,8 +278,18 @@ def process_frame_transaction(
 
     Admit the transaction, execute its frames in order, settle the gas,
     disburse the fees, and write the frame transaction receipt.
+
+    The transactions and receipts tries hold the transaction's type
+    followed by the SSZ root of the transaction and of its receipt, where
+    they hold the whole encoding for any other transaction type.
     """
     tx_env = check_frame_transaction(block_env, block_output, tx, index)
+
+    trie_set(
+        block_output.transactions_trie,
+        rlp.encode(index),
+        b"\x06" + frame_transaction_root(tx),
+    )
 
     tx_output = process_frames(block_env, tx_env)
 
@@ -311,7 +317,6 @@ def process_frame_transaction(
 
     block_output.cumulative_gas_used += settlement.gas_used
     receipt = make_frame_receipt(
-        tx,
         payer,
         block_output.cumulative_gas_used,
         tuple(frame_context.frame_receipts),
@@ -323,8 +328,9 @@ def process_frame_transaction(
     trie_set(
         block_output.receipts_trie,
         receipt_key,
-        receipt,
+        b"\x06" + frame_transaction_receipt_root(receipt),
     )
+    block_output.frame_receipts[receipt_key] = receipt
 
     block_output.block_logs += tx_output.logs
 

@@ -20,6 +20,7 @@ from execution_testing.base_types import (
     SignableRLPSerializable,
     ZeroPaddedHexNumber,
 )
+from execution_testing.test_types import frame_hashes
 from execution_testing.test_types.account_types import Address
 from execution_testing.test_types.receipt_types import (
     ReceiptDelegation,
@@ -211,6 +212,16 @@ class FixtureTransactionReceipt(CamelModel, RLPSerializable):
     def rlp_field(self) -> Bytes:
         """Return the RLP."""
         return self.rlp()
+
+    def trie_value(self) -> Bytes:
+        """
+        Return the receipt's value in the receipts trie: its encoding, or
+        the type and the tree hash of a frame transaction's receipt.
+        """
+        if self.payer is None:
+            return self.rlp()
+        root = frame_hashes.receipt_root(self.to_list(signing=False))
+        return Bytes(self.get_rlp_prefix() + root)
 
     def get_rlp_prefix(self) -> bytes:
         """

@@ -38,12 +38,13 @@ from tests.amsterdam.eip7708_eth_transfer_logs.spec import transfer_log
 
 from .helpers import (
     APPROVE_ALL,
+    as_sent,
     blob_versioned_hashes,
     floor_binding_padding,
     floor_boundary_tx,
     floor_padding_code,
 )
-from .proof_helpers import DIGEST, protocol_verifier_proof, signed_digest
+from .proof_helpers import protocol_verifier_proof, signed_digest
 from .spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -117,9 +118,31 @@ def test_calldata_floor_with_state_gas(
     write = Op.SSTORE(
         SLOT_CREATED, 1, key_warm=False, original_value=0, new_value=1
     )
-    # Pad execution so the proof frame's bytes alone never bind the
-    # floor. The sender seeds the warm set, so its balance reads are warm.
-    padding = Op.POP(Op.BALANCE(address=sender, address_warm=True)) * 100
+
+    def frames(
+        worker: Address, worker_code: Bytecode, data_length: int
+    ) -> List[Frame]:
+        # Each frame is budgeted exactly what it spends, so the execution
+        # dimension is known to the byte.
+        return [
+            Frame.verify(
+                code=verify_code,
+                gas_limit_delta=0,
+                state_gas_limit_delta=0,
+            ),
+            Frame.default(
+                target=worker,
+                code=worker_code,
+                gas_limit_delta=0,
+                state_gas_limit_delta=0,
+                data=bytes(data_length),
+            ),
+        ]
+
+    # Any address stands in for the worker: the floor prices all alike.
+    padding = floor_padding_code(
+        fork, as_sent(sender, frames(sender, Bytecode(), 0))
+    )
     worker_code = (
         padding + (write if with_state_write else Bytecode()) + Op.STOP
     )
@@ -130,22 +153,7 @@ def test_calldata_floor_with_state_gas(
         return Transaction(
             sender=sender,
             nonce=nonce,
-            # Each frame is budgeted exactly what it spends, so the
-            # execution dimension is known to the byte.
-            frames=[
-                Frame.verify(
-                    code=verify_code,
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                ),
-                Frame.default(
-                    target=worker,
-                    code=worker_code,
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                    data=bytes(data_length),
-                ),
-            ],
+            frames=frames(worker, worker_code, data_length),
         ).resolve_frames(fork)
 
     tx = floor_boundary_tx(fork, floor_bound, build)
@@ -187,7 +195,7 @@ RLP_EDGE_INTEGERS = tuple(
 )
 """The integers on each side of every RLP integer width edge."""
 
-PROBE_FIELDS_LENGTH = 7
+PROBE_FIELDS_LENGTH = 27
 """Encoded length of the probe frame's fields other than its data."""
 
 TX_FRAMES_FIELD = 4
@@ -206,13 +214,6 @@ FRAME_DATA_FIELD = 5
 def rlp_prefix_length(payload_length: int) -> int:
     """Return the length of the RLP prefix of a long string or a list."""
     return 1 + sum(payload_length > edge for edge in RLP_PREFIX_EDGES)
-
-
-def rlp_list_payload_length(encoded: bytes) -> int:
-    """Return the payload length of an RLP list, counted item by item."""
-    items = rlp.decode(encoded)
-    assert isinstance(items, list)
-    return sum(len(rlp.encode(item)) for item in items)
 
 
 def sent_frames(tx: Transaction) -> Any:
@@ -242,8 +243,7 @@ for _edge in RLP_INTEGER_EDGES:
         *(
             pytest.param(shape, 0, id=shape)
             for shape in (
-                "no_target",
-                "explicit_target",
+                "small_fields",
                 "value_full_word",
                 "value_to_other_account",
                 "unused_budgets",
@@ -264,7 +264,7 @@ for _edge in RLP_INTEGER_EDGES:
         ),
     ],
 )
-def test_calldata_floor_prices_encoded_frames(
+def test_calldata_floor_prices_frame_fields(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
@@ -274,9 +274,10 @@ def test_calldata_floor_prices_encoded_frames(
 ) -> None:
     """
     Bind the calldata floor by its last byte, or fall one byte short, on
-    a transaction whose last frame varies one field's encoding. The floor
-    prices every encoded frame byte and nothing else: the per-frame and
-    value transfer costs and the blob versioned hashes stay out of it.
+    a transaction whose last frame varies one field. The floor prices each
+    byte of the frame's data and a fixed length for its other fields,
+    however short they encode. The per-frame and value transfer costs and
+    the blob versioned hashes stay out of it.
     """
     sender = pre.fund_eoa()
     # Every candidate transaction is built with the same nonce.
@@ -287,15 +288,13 @@ def test_calldata_floor_prices_encoded_frames(
     # The encoded length of the probe frame sent, where its shape puts
     # the frame itself on an RLP prefix edge.
     frame_length: Optional[int] = None
-    if shape == "no_target":
+    if shape == "small_fields":
         pass
-    elif shape == "explicit_target":
-        probe = {"target": sender}
     elif shape == "value":
         probe = {"value": size}
     elif shape == "value_full_word":
         # No sender can cover it, so the frame reverts at entry; the
-        # floor prices its encoding all the same.
+        # floor prices it all the same.
         probe = {"value": 1 << 255, "outcome": FrameOutcome.REVERT}
     elif shape == "value_to_other_account":
         recipient = pre.fund_eoa(amount=1)
@@ -306,7 +305,8 @@ def test_calldata_floor_prices_encoded_frames(
         }
         post[recipient] = Account(balance_change=1)
     elif shape == "unused_budgets":
-        # Unused budgets are refunded, so their bytes cost only the floor.
+        # Unused budgets are refunded, and the floor does not grow with
+        # them.
         probe = {"gas_limit_delta": 1 << 20, "state_gas_limit_delta": 1 << 20}
     elif shape == "gas_limit":
         # The probe's entry access fits the smallest limit, refunded
@@ -363,7 +363,7 @@ def test_calldata_floor_prices_encoded_frames(
             Frame.sender(**probe),
         ]
 
-    # Any address stands in for the worker: all encode to the same size.
+    # Any address stands in for the worker: the floor prices all alike.
     worker_code = floor_padding_code(fork, frames(sender, Bytecode(), 0))
     worker = pre.deploy_contract(code=worker_code)
 
@@ -396,183 +396,6 @@ def test_calldata_floor_prices_encoded_frames(
     state_test(pre=pre, tx=tx, post=post)
 
 
-@pytest.mark.parametrize(
-    "payload_length",
-    # Every container here already spans the 55 edge.
-    [
-        length
-        for length in RLP_EDGE_PAYLOADS
-        if length > RLP_PREFIX_EDGES[0] + 1
-    ],
-)
-@pytest.mark.parametrize(
-    "container", ["frames", "proof_frame", "proof_data", "transaction"]
-)
-def test_calldata_floor_prices_frame_list_edges(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    container: str,
-    payload_length: int,
-) -> None:
-    """
-    Bind the calldata floor on a transaction whose frame list, contract
-    verified proof frame, proof data or own list has a payload on an RLP
-    prefix edge. Only the frames count toward the floor, but a client may
-    size them from any of these.
-    """
-    sender = pre.fund_eoa()
-    verifier = pre.deploy_contract(code=Op.STOP)
-    pads_proof = container in ("proof_frame", "proof_data")
-
-    def build(padding: int) -> Transaction:
-        frames = [Frame.proof(sender)]
-        if pads_proof:
-            frames.append(
-                Frame.proof(
-                    key=verifier,
-                    msg=DIGEST,
-                    proof=bytes(padding),
-                    target=verifier,
-                    # A contract verifier is always charged cold.
-                    gas_limit=Op.BALANCE.with_metadata(
-                        address_warm=False
-                    ).gas_cost(fork),
-                )
-            )
-        frames += [
-            Frame.verify(
-                code=Bytecode(), gas_limit_delta=0, state_gas_limit_delta=0
-            ),
-            Frame.sender(data=b"" if pads_proof else bytes(padding)),
-        ]
-        # Every candidate transaction is built with the same nonce.
-        return Transaction(
-            sender=sender, nonce=0, frames=frames
-        ).resolve_frames(fork)
-
-    def measured(tx: Transaction) -> int:
-        # Each container is read from the transaction as sent, past its
-        # type byte.
-        sent = tx.rlp()[1:]
-        frames = sent_frames(tx)
-        if container == "frames":
-            return rlp_list_payload_length(rlp.encode(frames))
-        elif container == "proof_frame":
-            return rlp_list_payload_length(rlp.encode(frames[1]))
-        elif container == "proof_data":
-            return len(frames[1][FRAME_DATA_FIELD])
-        elif container == "transaction":
-            return rlp_list_payload_length(sent)
-        raise ValueError(f"unknown container: {container}")
-
-    # The same monotone search the floor boundary uses.
-    padding = floor_binding_padding(
-        lambda length: measured(build(length)) >= payload_length,
-        upper_bound=payload_length,
-    )
-    tx = build(padding)
-    assert measured(tx) == payload_length
-    assert tx.frames is not None
-    if pads_proof:
-        assert sent_frames(tx)[1][FRAME_DATA_FIELD] == tx.frames[1].data
-    # The framework's own encoding agrees with the decoded measure.
-    encoded_length = payload_length + rlp_prefix_length(payload_length)
-    if container == "proof_frame":
-        assert len(tx.frames[1].rlp()) == encoded_length
-    elif container == "proof_data":
-        assert len(tx.frames[1].data) == payload_length
-    elif container == "transaction":
-        assert len(tx.rlp()) == 1 + encoded_length
-    settlement = tx.frame_settlement(fork)
-    assert settlement.floor_binds()
-    if container == "frames":
-        # The frame list's payload is exactly what the floor prices: the
-        # sender's proof frame, whose proof costs the proof floor rate,
-        # and every byte past it at the full rate.
-        floor = fork.frame_transaction_data_floor_cost_calculator()
-        sender_proof = tx.frames[0]
-        assert settlement.calldata_floor == floor(
-            frames=[sender_proof]
-        ) + fork.calldata_gas_calculator()(
-            data=bytes(payload_length - len(sender_proof.rlp())), floor=True
-        )
-
-    state_test(pre=pre, tx=tx, post={sender: Account(nonce=1)})
-
-
-@pytest.mark.parametrize(
-    "payload_length",
-    # The lengths `test_calldata_floor_prices_frame_list_edges` leaves out.
-    [
-        length
-        for length in RLP_EDGE_PAYLOADS
-        if length <= RLP_PREFIX_EDGES[0] + 1
-    ],
-)
-@pytest.mark.parametrize("container", ["frames", "transaction"])
-def test_calldata_floor_prices_short_list_edges(
-    state_test: StateTestFiller,
-    pre: Alloc,
-    fork: Fork,
-    container: str,
-    payload_length: int,
-) -> None:
-    """
-    Bind the calldata floor on a transaction whose frame list or own list
-    has a payload on the edge of the one-byte RLP list prefix. An EOA
-    sender's proof frame alone is longer than that, so a contract sender
-    approves in the only frame, which also carries the padding.
-    """
-    verify_code = Op.APPROVE(0, 0, Spec.APPROVE_EXECUTION_AND_PAYMENT)
-    sender = pre.deploy_contract(code=verify_code, balance=10**18)
-    nonce = 1
-
-    def build(padding: int) -> Transaction:
-        # Every candidate transaction is built with the same nonce.
-        return Transaction(
-            sender=sender,
-            nonce=nonce,
-            frames=[
-                Frame.verify(
-                    code=verify_code,
-                    gas_limit_delta=0,
-                    state_gas_limit_delta=0,
-                    data=bytes(padding),
-                )
-            ],
-        ).resolve_frames(fork)
-
-    def measured(tx: Transaction) -> int:
-        # Each container is read from the transaction as sent, past its
-        # type byte.
-        if container == "frames":
-            return rlp_list_payload_length(rlp.encode(sent_frames(tx)))
-        elif container == "transaction":
-            return rlp_list_payload_length(tx.rlp()[1:])
-        raise ValueError(f"unknown container: {container}")
-
-    # The same monotone search the floor boundary uses.
-    padding = floor_binding_padding(
-        lambda length: measured(build(length)) >= payload_length,
-        upper_bound=payload_length,
-    )
-    tx = build(padding)
-    assert measured(tx) == payload_length
-    settlement = tx.frame_settlement(fork)
-    assert settlement.floor_binds()
-    if container == "frames":
-        # The frame list's payload is exactly what the floor prices.
-        floor = fork.frame_transaction_data_floor_cost_calculator()
-        assert settlement.calldata_floor == floor(
-            frames=[]
-        ) + fork.calldata_gas_calculator()(
-            data=bytes(payload_length), floor=True
-        )
-
-    state_test(pre=pre, tx=tx, post={sender: Account(nonce=nonce + 1)})
-
-
 @pytest.mark.with_all_protocol_verifiers
 @pytest.mark.parametrize(
     "floor_bound", [True, False], ids=["floor", "below_floor"]
@@ -587,8 +410,8 @@ def test_calldata_floor_prices_proof_frames(
     """
     Bind the calldata floor by its last byte, or fall one byte short, on
     a transaction carrying a proof for each protocol verifier. The floor
-    prices a proof frame's whole encoding, proof included, while the
-    standard intrinsic prices the proof by its length.
+    prices a proof frame's data, proof included, and its other fields,
+    while the standard intrinsic prices the proof by its length.
     """
     sender = pre.fund_eoa()
     # Every candidate transaction is built with the same nonce.
@@ -621,7 +444,7 @@ def test_calldata_floor_prices_proof_frames(
             ),
         ]
 
-    # Any address stands in for the worker: all encode to the same size.
+    # Any address stands in for the worker: the floor prices all alike.
     worker_code = floor_padding_code(fork, frames(sender, Bytecode(), 0))
     worker = pre.deploy_contract(code=worker_code)
 
@@ -647,7 +470,7 @@ def test_calldata_floor_prices_proof_frames(
     "contract_target",
     [
         pytest.param(True, id="contract_verifier"),
-        pytest.param(False, id="null_target"),
+        pytest.param(False, id="sender_verifier"),
     ],
 )
 def test_calldata_floor_prices_contract_verifier_proofs(
@@ -661,9 +484,9 @@ def test_calldata_floor_prices_contract_verifier_proofs(
     """
     Bind the calldata floor by its last byte, or fall one byte short, on
     a transaction handing a protocol verifier's proof to a contract
-    verifier, named or left to the empty target. Only the proof of a
-    frame naming a protocol verifier is priced at the proof floor rate,
-    so this one costs the full floor rate.
+    verifier or to the sender. Only the proof of a frame targeting a
+    protocol verifier is priced at the proof floor rate, so this one costs
+    the full floor rate.
     """
     # Called with the claim, the sender accepts it, and called without
     # calldata, from its `VERIFY` frame, it approves.
@@ -676,7 +499,7 @@ def test_calldata_floor_prices_contract_verifier_proofs(
     sender = pre.deploy_contract(
         code=approve_path + Op.JUMPDEST + Op.STOP, balance=10**18
     )
-    target = pre.deploy_contract(code=Op.STOP) if contract_target else None
+    target = pre.deploy_contract(code=Op.STOP) if contract_target else sender
     signer = pre.fund_eoa(amount=0)
 
     def frames(
@@ -699,7 +522,7 @@ def test_calldata_floor_prices_contract_verifier_proofs(
             ),
         ]
 
-    # Any address stands in for the worker: all encode to the same size.
+    # Any address stands in for the worker: the floor prices all alike.
     worker_code = floor_padding_code(fork, frames(sender, Bytecode(), 0))
     worker = pre.deploy_contract(code=worker_code)
 

@@ -40,7 +40,6 @@ from ..transactions.frame_transaction import (
     encode_claim,
     proves_claim,
     resolve_claim,
-    resolve_frame_target,
 )
 from . import (
     FRAME_ENTRY_POINT,
@@ -250,7 +249,6 @@ def create_evm_from_frame(
     block_env: BlockEnvironment,
     tx_env: TransactionEnvironment,
     frame: Frame,
-    resolved_target: Address,
     gas_meter: GasMeter,
     accessed_addresses: Set[Address],
     accessed_storage_keys: Set[Tuple[Address, Bytes32]],
@@ -259,25 +257,25 @@ def create_evm_from_frame(
     Build a frame's top-level EVM.
 
     The access sets arrive from `execute_frame`, which seeded them
-    from the journal shared across frames and charged the resolved
-    target's warm or cold access into them at frame entry. Charged
-    here are the frame's remaining entry costs: the access for
-    resolving an EIP-7702 delegation, from the frame's own execution
-    gas budget, and the state gas for a value transfer reviving a
-    dead account — after the caller's balance check and before the
-    frame's code executes. A charge exceeding either budget raises
-    instead of building the EVM, failing the frame.
+    from the journal shared across frames and charged the target's
+    warm or cold access into them at frame entry. Charged here are the
+    frame's remaining entry costs: the access for resolving an EIP-7702
+    delegation, from the frame's own execution gas budget, and the state
+    gas for a value transfer reviving a dead account — after the
+    caller's balance check and before the frame's code executes. A
+    charge exceeding either budget raises instead of building the EVM,
+    failing the frame.
     """
     frame_context = tx_env.frame_context
     assert frame_context is not None
 
     if frame.value > U256(0) and not is_account_alive(
-        tx_env.state, resolved_target
+        tx_env.state, frame.target
     ):
         charge_frame_state_gas(frame_context, StateGasCosts.NEW_ACCOUNT)
 
     code_address, disable_precompiles = resolve_delegated_code_address(
-        tx_env.state, gas_meter, accessed_addresses, resolved_target
+        tx_env.state, gas_meter, accessed_addresses, frame.target
     )
 
     code = get_code(
@@ -294,7 +292,7 @@ def create_evm_from_frame(
         depth=Uint(0),
         # Call Parameters
         caller=tx_env.origin,
-        current_target=resolved_target,
+        current_target=frame.target,
         value=frame.value,
         call_data=frame.data,
         should_transfer_value=True,
@@ -328,12 +326,12 @@ def proves_default_code_signature(
 ) -> bool:
     """
     Check whether the transaction proves the secp256k1 signature of a
-    `VERIFY` frame's resolved target over the canonical signature hash.
+    `VERIFY` frame's target over the canonical signature hash.
 
     The frame's data must be empty, and the transaction must prove, under
-    the secp256k1 protocol verifier, the claim of the resolved target,
-    left-padded, as `key` and the canonical signature hash as `msg`, as
-    `HASCLAIM` tests it (see `proves_claim`). The default code checks the
+    the secp256k1 protocol verifier, the claim of the target, left-padded,
+    as `key` and the canonical signature hash as `msg`, as `HASCLAIM` tests
+    it (see `proves_claim`). The default code checks the
     32-byte signature hash, not the 40-byte one.
     """
     frame_context = tx_env.frame_context
@@ -344,9 +342,7 @@ def proves_default_code_signature(
         return False
 
     signature_hash = frame_context.signature_hash_40[: Hash32.LENGTH]
-    claim = encode_claim(
-        address_key(resolve_frame_target(tx, frame)), signature_hash
-    )
+    claim = encode_claim(address_key(frame.target), signature_hash)
     return proves_claim(
         tx,
         frame_context.signature_hash_40,
@@ -360,19 +356,19 @@ def execute_default_verify_code(
     frame: Frame,
 ) -> FrameStatus:
     """
-    Execute the protocol default code of a `VERIFY` frame whose
-    resolved target has no code, returning the frame's status.
+    Execute the protocol default code of a `VERIFY` frame whose target
+    has no code, returning the frame's status.
 
     The default code draws no execution gas of its own: the frame's
-    only execution charge is the resolved target's access, taken by
+    only execution charge is the target's access, taken by
     `execute_frame` at frame entry. It can consume state gas through
     `APPROVE`, when incrementing the nonce creates the sender
     account; a pool that cannot cover that charge raises, halting the
     frame exceptionally.
 
     The default code approves the scope allowed by the frame's flags,
-    provided the transaction proves the resolved target's secp256k1
-    signature over the canonical signature hash (see
+    provided the transaction proves the target's secp256k1 signature
+    over the canonical signature hash (see
     `proves_default_code_signature`). Anything else reverts the frame —
     which, for a `VERIFY` frame, invalidates the transaction.
     """
@@ -413,8 +409,7 @@ def verify_claim(
     """
     frame_context = tx_env.frame_context
     assert frame_context is not None
-    tx = frame_context.tx
-    verifier = resolve_frame_target(tx, frame)
+    verifier = frame.target
 
     gas_meter = GasMeter(
         gas_left=ExecutionGas(Uint(frame.gas_limits.execution)),
@@ -502,17 +497,16 @@ def execute_frame(
     """
     Run a single frame as a top-level call and reduce its outcome.
 
-    Every frame is charged its resolved target's warm or cold access
-    at frame entry, from its own execution gas budget, before
-    anything else: resolving the target's code is how the protocol
-    dispatches the frame. A `VERIFY` frame whose resolved target has
-    no code then runs the protocol default code instead of an EVM,
-    unless that target is a precompile, which dispatches in every
-    mode, or a protocol verifier, which halts the frame exceptionally
-    in every mode: only a proof frame, which `verify_claim` evaluates
-    instead, may target one. As with an ordinary `CALL`, a caller that
-    cannot cover the transferred value reverts the frame, consuming the
-    gas charged so far.
+    Every frame is charged its target's warm or cold access at frame
+    entry, from its own execution gas budget, before anything else:
+    resolving the target's code is how the protocol dispatches the
+    frame. A `VERIFY` frame whose target has no code then runs the
+    protocol default code instead of an EVM, unless that target is a
+    precompile, which dispatches in every mode, or a protocol verifier,
+    which halts the frame exceptionally in every mode: only a proof
+    frame, which `verify_claim` evaluates instead, may target one. As
+    with an ordinary `CALL`, a caller that cannot cover the transferred
+    value reverts the frame, consuming the gas charged so far.
 
     The frame's receipt reports its usage of both gas dimensions at
     frame exit: the execution gas its meter consumed — the whole
@@ -522,15 +516,13 @@ def execute_frame(
     here at frame entry, so its receipt reports zero state gas.
 
     On success the frame's accesses are committed back to the
-    journal's warm sets — the resolved target included, which is what
+    journal's warm sets — the target included, which is what
     keeps a payer warm for later frames — and a failed frame's
     accesses are discarded, so nothing it touched stays warm.
     """
     frame_context = tx_env.frame_context
     assert frame_context is not None
-    tx = frame_context.tx
     tx_state = tx_env.state
-    resolved_target = resolve_frame_target(tx, frame)
 
     # Checkpoint at frame entry, before any charge: a failing frame's
     # state gas restores to here, and any edits it made to earlier
@@ -550,13 +542,13 @@ def execute_frame(
     accessed_addresses.update(PRE_COMPILED_CONTRACTS.keys())
     accessed_storage_keys = set(journal.warm_storage_keys)
 
-    ## Charge the resolved target's access
+    ## Charge the target's access
     try:
-        if resolved_target in accessed_addresses:
+        if frame.target in accessed_addresses:
             charge_gas_from_meter(gas_meter, GasCosts.WARM_ACCESS)
         else:
             charge_gas_from_meter(gas_meter, GasCosts.COLD_ACCOUNT_ACCESS)
-            accessed_addresses.add(resolved_target)
+            accessed_addresses.add(frame.target)
     except ExceptionalHalt:
         # The target's access exceeded the frame's execution budget:
         # the frame halts exceptionally, consuming the budget whole.
@@ -572,11 +564,11 @@ def execute_frame(
             accounts_to_delete=set(),
         )
 
-    target_account = get_account(tx_state, resolved_target)
+    target_account = get_account(tx_state, frame.target)
     if (
         frame.mode == FrameMode.VERIFY
-        and resolved_target not in PROTOCOL_VERIFIERS
-        and resolved_target not in PRE_COMPILED_CONTRACTS
+        and frame.target not in PROTOCOL_VERIFIERS
+        and frame.target not in PRE_COMPILED_CONTRACTS
         and target_account.code_hash == EMPTY_CODE_HASH
     ):
         try:
@@ -634,7 +626,6 @@ def execute_frame(
             block_env,
             tx_env,
             frame,
-            resolved_target,
             gas_meter,
             accessed_addresses,
             accessed_storage_keys,

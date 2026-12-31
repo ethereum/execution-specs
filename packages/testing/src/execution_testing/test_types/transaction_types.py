@@ -1,6 +1,5 @@
 """Transaction-related types for Ethereum tests."""
 
-import hashlib
 import numbers
 from dataclasses import dataclass
 from enum import Enum, IntEnum, IntFlag, auto, unique
@@ -66,6 +65,7 @@ from execution_testing.logging import (
 )
 from execution_testing.vm import Bytecode
 
+from . import frame_hashes
 from .account_types import EOA
 from .blob_types import Blob
 from .chain_config_types import ChainConfigDefaults
@@ -97,9 +97,6 @@ class FrameFlag(IntFlag):
     APPROVE_PAYMENT = 1
     APPROVE_EXECUTION = 2
     ATOMIC_BATCH = 4
-    # Marks a proof frame elided in a signature hash preimage. No mode
-    # admits it, so a transaction whose frame sets it is invalid.
-    ELIDED = 0x40
 
 
 class FrameStatus(IntEnum):
@@ -319,6 +316,11 @@ class FrameGeneric(CamelModel, Generic[NumberBoundTypeVar], RLPSerializable):
     mode: NumberBoundTypeVar = Field(0)  # type: ignore
     flags: NumberBoundTypeVar = Field(0)  # type: ignore
     target: Address | None = None
+    """
+    Account the frame executes at. A transaction targets its sender with a
+    frame whose target is left unset. An explicit `None` stays empty, which
+    makes the transaction invalid.
+    """
     gas_limit: NumberBoundTypeVar = Field(DEFAULT_FRAME_GAS_LIMIT)  # type: ignore
     state_gas_limit: NumberBoundTypeVar = Field(  # type: ignore
         DEFAULT_FRAME_STATE_GAS_LIMIT
@@ -399,9 +401,9 @@ class Frame(FrameGeneric[HexNumber]):
     # What its target's entry access costs
     warm: Annotated[bool, REQUIRES_RESOLUTION] = Field(False, exclude=True)
     """
-    Whether the resolved target is warm. Unless set explicitly,
-    `Transaction.resolve_frames` sets it for a resolved target in
-    the warm set the transaction starts with: the sender or a precompile.
+    Whether the target is warm. Unless set explicitly,
+    `Transaction.resolve_frames` sets it for a target in the warm set the
+    transaction starts with: the sender or a precompile.
     """
 
     delegated: Annotated[bool, REQUIRES_RESOLUTION] = Field(
@@ -609,6 +611,19 @@ class Frame(FrameGeneric[HexNumber]):
             batch.append(frame.model_copy(update=update))
         return batch
 
+    def copy(self, **kwargs: Any) -> Self:
+        """
+        Create a copy of the frame with the updated fields that are
+        validated, keeping the fields left out of its serialization, such
+        as its expectations and a proof frame's signer.
+        """
+        kept = {
+            name: getattr(self, name)
+            for name, field in type(self).model_fields.items()
+            if field.exclude and name in self.model_fields_set
+        }
+        return super().copy(**(kept | kwargs))
+
     @property
     def proof_claim(self) -> Bytes:
         """
@@ -620,28 +635,6 @@ class Frame(FrameGeneric[HexNumber]):
     def proof_bytes(self) -> Bytes:
         """Return a proof frame's proof, the rest of its data."""
         return Bytes(self.data[claim_length(self.data) :])
-
-    def signing_form(self) -> "Frame | List[Any]":
-        """
-        Return the frame as the canonical signature hash includes it: a
-        proof frame's `data` becomes its claim followed by its proof's
-        length in four big-endian bytes, with `FrameFlag.ELIDED` set. A
-        frame already in that form is included as it is.
-        """
-        if int(self.mode) != FrameMode.PROOF or (
-            int(self.flags) & FrameFlag.ELIDED
-        ):
-            return self
-        proof_length = len(self.proof_bytes)
-        assert proof_length < 2**32, "a proof's length must fit four bytes"
-        return [
-            int(self.mode),
-            int(self.flags) | FrameFlag.ELIDED,
-            self.target,
-            [int(self.gas_limit), int(self.state_gas_limit)],
-            int(self.value),
-            Bytes(self.proof_claim + proof_length.to_bytes(4, "big")),
-        ]
 
     @classmethod
     def expiry(cls, **overrides: Any) -> Self:
@@ -1162,6 +1155,9 @@ class Transaction(
             )
             if self.nonce_keys is None:
                 self.nonce_keys = []
+            for frame in self.frames:
+                if "target" not in frame.model_fields_set:
+                    frame.target = Address(self.sender)
             self._prove_sender()
         elif "v" not in self.model_fields_set and self.secret_key is None:
             if self.sender is not None:
@@ -1284,15 +1280,6 @@ class Transaction(
         assert self.max_priority_fee_per_gas is not None
         return [self.max_fee, self.max_priority_fee_per_gas]
 
-    @property
-    def signing_frames(self) -> List[Any]:
-        """
-        Return the frames as included in the canonical frame transaction
-        signature hash: each proof frame's proof is elided.
-        """
-        assert self.frames is not None
-        return [frame.signing_form() for frame in self.frames]
-
     def _prove_sender(self) -> None:
         """
         Prove the sender's signature in a leading proof frame, unless the
@@ -1402,9 +1389,9 @@ class Transaction(
         Resolve the frames against `fork`: deduce their warmth, resolve the
         budgets they declare as deltas on their cost, and expect the
         receipt their outcomes follow from. A frame whose `warm` is unset
-        is warm when its resolved target is the sender or a precompile; a
-        proof frame's own access sets hold only the precompiles and the
-        protocol verifiers.
+        is warm when its target is the sender or a precompile; a proof
+        frame's own access sets hold only the precompiles and the protocol
+        verifiers.
 
         Encoding the transaction, a frame's receipt and the transaction's
         gas settlement all require the frames to be resolved first.
@@ -1438,18 +1425,12 @@ class Transaction(
         for frame in self.frames:
             if "warm" in frame.model_fields_set:
                 continue
-            resolved_target = (
-                frame.target if frame.target is not None else self.sender
-            )
             warm_set = (
                 proof_frame_warm
                 if int(frame.mode) == FrameMode.PROOF
                 else initially_warm
             )
-            if (
-                resolved_target is not None
-                and Address(resolved_target) in warm_set
-            ):
+            if frame.target is not None and frame.target in warm_set:
                 frame.warm = True
         for frame in self.frames:
             frame.resolve_budgets(fork)
@@ -1483,6 +1464,20 @@ class Transaction(
                 if isinstance(attribute, cached_property):
                     self.__dict__.pop(name, None)
 
+    def _require_resolved_frames(self) -> None:
+        """
+        Check that no frame still holds an expectation that resolving it
+        would turn into a different budget.
+        """
+        assert self.frames is not None
+        assert all(
+            frame.resolved or not frame.requires_resolution
+            for frame in self.frames
+        ), (
+            "the frames' expectations only take effect once resolved: call "
+            "`resolve_frames` before encoding or hashing the transaction"
+        )
+
     def _sign_proof_frames(self) -> None:
         """
         Fill in the proofs of the proof frames whose signer signs a
@@ -1492,13 +1487,7 @@ class Transaction(
         placeholders the proofs replace give the same hash.
         """
         assert self.frames is not None
-        assert all(
-            frame.resolved or not frame.requires_resolution
-            for frame in self.frames
-        ), (
-            "the frames' expectations only take effect once resolved: call "
-            "`resolve_frames` before encoding the transaction"
-        )
+        self._require_resolved_frames()
         unsigned = [f for f in self.frames if f.signed_by is not None]
         if not unsigned:
             return
@@ -1825,16 +1814,10 @@ class Transaction(
         """
         field_list: List[str]
         if self.ty == TransactionType.FRAME:
-            # EIP-8141: https://eips.ethereum.org/EIPS/eip-8141
-            field_list = [
-                "chain_id",
-                "nonce_keys",
-                "nonce",
-                "sender",
-                "signing_frames",
-                "fees",
-                "blob_versioned_hashes",
-            ]
+            raise NotImplementedError(
+                "a frame transaction signs a tree hash instead of an "
+                "encoding: use `signature_hash`"
+            )
         elif self.ty == 4:
             # EIP-7702: https://eips.ethereum.org/EIPS/eip-7702
             field_list = [
@@ -1918,14 +1901,18 @@ class Transaction(
         Return the list of values included in the list used for rlp encoding
         depending on the transaction type.
         """
-        fields = self.get_rlp_signing_fields()
-        if self.ty == TransactionType.FRAME and self.frames is not None:
-            # EIP-8141: The transaction is not wrapped in a signature;
-            # the full encoding carries the proof frames' proofs.
+        if self.ty == TransactionType.FRAME:
+            # EIP-8141: https://eips.ethereum.org/EIPS/eip-8141
             return [
-                "frames" if field == "signing_frames" else field
-                for field in fields
+                "chain_id",
+                "nonce_keys",
+                "nonce",
+                "sender",
+                "frames",
+                "fees",
+                "blob_versioned_hashes",
             ]
+        fields = self.get_rlp_signing_fields()
         if self.ty == 0 and self.protected:
             fields = fields[:-3]
         return fields + ["v", "r", "s"]
@@ -1957,13 +1944,15 @@ class Transaction(
     @property
     def signature_hash_40(self) -> Bytes:
         """
-        Return the 40-byte signature hash of a frame transaction, the
-        SHAKE256 output of its signing bytes, whose first 32 bytes are its
-        canonical signature hash.
+        Return the 40-byte signature hash of a frame transaction, whose
+        first 32 bytes are its canonical signature hash.
         """
         assert self.frames is not None, "not a frame transaction"
+        self._require_resolved_frames()
         return Bytes(
-            hashlib.shake_256(bytes(self.rlp_signing_bytes())).digest(40)
+            frame_hashes.signature_hash_40(
+                self.to_list_from_fields(self.get_rlp_fields())
+            )
         )
 
     @property
@@ -1974,6 +1963,13 @@ class Transaction(
         sign and which identifies it.
         """
         return Hash(self.signature_hash_40[:32])
+
+    def trie_value(self) -> Bytes:
+        """
+        Return the transaction's value in the transactions trie: its
+        encoding, or the type and the tree hash of a frame transaction.
+        """
+        return frame_hashes.transaction_trie_value(self.rlp())
 
     @cached_property
     def hash(self) -> Hash:
