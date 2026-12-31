@@ -38,10 +38,12 @@ from execution_testing import (
 from execution_testing import Macros as Om
 
 from .spec import ref_spec_7928
+from .test_block_access_lists_eip2935 import HISTORY_STORAGE_ADDRESS
 from .test_block_access_lists_eip4788 import (
     BEACON_ROOTS_ADDRESS,
     SYSTEM_ADDRESS,
 )
+from .test_block_access_lists_system_call_reads import _queued_request_types
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_7928.git_path
 REFERENCE_SPEC_VERSION = ref_spec_7928.version
@@ -533,40 +535,57 @@ def _system_contracts_called(
     )
 
 
+@pytest.mark.parametrize(
+    "phase,first,second,index",
+    [
+        # EIP-2935 and EIP-4788 let a client write the storage without
+        # running the code, so this only binds clients that make the call.
+        pytest.param(
+            SystemCallPhase.BEFORE_TRANSACTIONS,
+            BEACON_ROOTS_ADDRESS,
+            HISTORY_STORAGE_ADDRESS,
+            0,
+            id="before_transactions",
+        ),
+        pytest.param(
+            SystemCallPhase.AFTER_TRANSACTIONS,
+            WITHDRAWAL_REQUEST_ADDRESS,
+            CONSOLIDATION_REQUEST_ADDRESS,
+            1,
+            id="after_transactions",
+        ),
+    ],
+)
+# Note: This is a valid test, but the check is deferred to Bogota
+# because it has no meaningful effect in Amsterdam.
+@pytest.mark.valid_from("Bogota")
 @pytest.mark.pre_alloc_mutable()
 def test_bal_post_execution_calls_net_storage_at_last_index(
     pre: Alloc,
     blockchain_test: BlockchainTestFiller,
     fork: Fork,
+    phase: SystemCallPhase,
+    first: Address,
+    second: Address,
+    index: int,
 ) -> None:
     """
-    Two post-execution system calls write the same account at the last
-    block access index: writes are netted over the whole index, not per
-    call. The slot holding the last caller pins the call order.
+    Two system calls of a phase write the same account at one block access
+    index: writes are netted over the whole index, not per call. The slot
+    holding the last caller pins the call order.
     """
-    # The request predeploys carry this because EIP-7002 and EIP-7251
-    # require the EVM call, while EIP-2935 and EIP-4788 let a client skip
-    # the EVM and write the storage itself, so substituted code there
-    # would test a choice the client is free to make.
-    post_execution = _system_contracts_called(
-        fork, SystemCallPhase.AFTER_TRANSACTIONS
-    )
-    assert {
-        WITHDRAWAL_REQUEST_ADDRESS,
-        CONSOLIDATION_REQUEST_ADDRESS,
-    }.issubset(post_execution), (
-        "the request predeploys are no longer called after transactions"
+    assert {first, second}.issubset(_system_contracts_called(fork, phase)), (
+        "the system contracts are no longer called in this phase"
     )
 
     toggle_slot = 1
     counter_slot = 2
     last_caller_slot = 3
 
-    # Requests are made in ascending request type, so the withdrawal
-    # contract runs first and calls the consolidation contract, whose
-    # own system call then runs the same code a second time.
+    # The first contract calls the second, whose own system call then runs
+    # the same code a second time.
     pre.update_account(
-        CONSOLIDATION_REQUEST_ADDRESS,
+        second,
         nonce=1,
         code=Op.SSTORE(toggle_slot, Op.ISZERO(Op.SLOAD(toggle_slot)))
         + Op.SSTORE(counter_slot, Op.ADD(Op.SLOAD(counter_slot), 1))
@@ -574,14 +593,11 @@ def test_bal_post_execution_calls_net_storage_at_last_index(
         + Op.POP(Op.CREATE(0, 0, 0)),
     )
     pre.update_account(
-        WITHDRAWAL_REQUEST_ADDRESS,
-        code=Op.POP(Op.CALL(address=CONSOLIDATION_REQUEST_ADDRESS)),
+        first,
+        code=Op.POP(Op.CALL(address=second)),
     )
     created = [
-        compute_create_address(
-            address=CONSOLIDATION_REQUEST_ADDRESS, nonce=nonce
-        )
-        for nonce in (1, 2)
+        compute_create_address(address=second, nonce=nonce) for nonce in (1, 2)
     ]
 
     blockchain_test(
@@ -591,13 +607,13 @@ def test_bal_post_execution_calls_net_storage_at_last_index(
                 txs=[],
                 expected_block_access_list=BlockAccessListExpectation(
                     account_expectations={
-                        CONSOLIDATION_REQUEST_ADDRESS: BalAccountExpectation(
+                        second: BalAccountExpectation(
                             storage_changes=[
                                 BalStorageSlot(
                                     slot=counter_slot,
                                     slot_changes=[
                                         BalStorageChange(
-                                            block_access_index=1,
+                                            block_access_index=index,
                                             post_value=2,
                                         )
                                     ],
@@ -606,7 +622,7 @@ def test_bal_post_execution_calls_net_storage_at_last_index(
                                     slot=last_caller_slot,
                                     slot_changes=[
                                         BalStorageChange(
-                                            block_access_index=1,
+                                            block_access_index=index,
                                             post_value=SYSTEM_ADDRESS,
                                         )
                                     ],
@@ -615,7 +631,8 @@ def test_bal_post_execution_calls_net_storage_at_last_index(
                             storage_reads=[toggle_slot],
                             nonce_changes=[
                                 BalNonceChange(
-                                    block_access_index=1, post_nonce=3
+                                    block_access_index=index,
+                                    post_nonce=3,
                                 )
                             ],
                         ),
@@ -623,23 +640,22 @@ def test_bal_post_execution_calls_net_storage_at_last_index(
                             address: BalAccountExpectation(
                                 nonce_changes=[
                                     BalNonceChange(
-                                        block_access_index=1, post_nonce=1
+                                        block_access_index=index,
+                                        post_nonce=1,
                                     )
                                 ],
                                 code_changes=[],
                             )
                             for address in created
                         },
-                        WITHDRAWAL_REQUEST_ADDRESS: (
-                            BalAccountExpectation.empty()
-                        ),
+                        first: BalAccountExpectation.empty(),
                         SYSTEM_ADDRESS: None,
                     }
                 ),
             )
         ],
         post={
-            CONSOLIDATION_REQUEST_ADDRESS: Account(
+            second: Account(
                 nonce=3,
                 storage={
                     toggle_slot: 0,
@@ -852,7 +868,11 @@ def test_bal_tx_change_kept_when_system_call_restores_slot(
 @pytest.mark.parametrize(
     "forwarded_share",
     [
-        pytest.param("all", id="forward_all"),
+        # Note: This is a valid test, but the check is deferred to Bogota
+        # because it has no meaningful effect in Amsterdam.
+        pytest.param(
+            "all", id="forward_all", marks=pytest.mark.valid_from("Bogota")
+        ),
         pytest.param("half", id="forward_half"),
     ],
 )
@@ -992,4 +1012,103 @@ def test_bal_pre_execution_call_failure_keeps_read_drops_write(
             )
         ],
         post={BEACON_ROOTS_ADDRESS: Account(storage={})},
+    )
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [
+        # EIP-2935 and EIP-4788 let a client write the storage without
+        # running the code, so this only binds clients that make the call.
+        pytest.param(
+            SystemCallPhase.BEFORE_TRANSACTIONS, id="before_transactions"
+        ),
+        pytest.param(
+            SystemCallPhase.AFTER_TRANSACTIONS, id="after_transactions"
+        ),
+    ],
+)
+# Note: This is a valid test, but the check is deferred to Bogota
+# because it has no meaningful effect in Amsterdam.
+@pytest.mark.valid_from("Bogota")
+@pytest.mark.pre_alloc_mutable()
+def test_bal_balance_passed_along_system_calls(
+    pre: Alloc,
+    blockchain_test: BlockchainTestFiller,
+    fork: Fork,
+    phase: SystemCallPhase,
+) -> None:
+    """
+    All system actions of a phase settle as one unit, not one by one.
+
+    Each contract, in call order, hands its whole balance to the
+    next. A contract paid by one step and emptied by a later one ends where
+    the index began, so it is listed without a balance change.
+    """
+    called = _system_contracts_called(fork, phase)
+    if phase == SystemCallPhase.AFTER_TRANSACTIONS:
+        contracts = [
+            request_type.system_contract_address
+            for request_type in _queued_request_types(fork)
+        ]
+    else:
+        contracts = [BEACON_ROOTS_ADDRESS, HISTORY_STORAGE_ADDRESS]
+    assert sorted(contracts) == called
+
+    amount = 10**9
+    sink = pre.fund_eoa(amount=1)
+    # `SELFDESTRUCT` moves the balance without running the receiver's code.
+    for contract, receiver in zip(
+        contracts, [*contracts[1:], sink], strict=True
+    ):
+        pre.update_account(contract, code=Op.SELFDESTRUCT(receiver))
+
+    unchanged = contracts
+    balance_changes: dict[Address, int] = {sink: 1 + amount}
+    withdrawals = []
+    if phase == SystemCallPhase.AFTER_TRANSACTIONS:
+        block_access_index = 1
+        # The withdrawal is one more step at the same index.
+        withdrawals.append(
+            Withdrawal(
+                index=0, validator_index=0, address=contracts[0], amount=1
+            )
+        )
+    else:
+        block_access_index = 0
+        pre.update_account(contracts[0], balance=amount)
+        unchanged = contracts[1:]
+        balance_changes[contracts[0]] = 0
+
+    blockchain_test(
+        pre=pre,
+        blocks=[
+            Block(
+                txs=[],
+                withdrawals=withdrawals,
+                expected_block_access_list=BlockAccessListExpectation(
+                    account_expectations={
+                        **{
+                            contract: BalAccountExpectation.empty()
+                            for contract in unchanged
+                        },
+                        **{
+                            address: BalAccountExpectation(
+                                balance_changes=[
+                                    BalBalanceChange(
+                                        block_access_index=block_access_index,
+                                        post_balance=balance,
+                                    )
+                                ],
+                            )
+                            for address, balance in balance_changes.items()
+                        },
+                    }
+                ),
+            )
+        ],
+        post={
+            **{contract: Account(balance=0) for contract in contracts},
+            sink: Account(balance=1 + amount),
+        },
     )
