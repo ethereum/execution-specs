@@ -570,6 +570,9 @@ def test_auth_transaction(
             authorizations=[authorization]
         )
     )
+    auth_state_gas = fork.transaction_top_frame_state_gas(
+        authorizations=[authorization]
+    )
     auth_refund = (
         fork.gas_costs().REFUND_AUTH_PER_EXISTING_ACCOUNT
         if not empty_authority
@@ -580,6 +583,7 @@ def test_auth_transaction(
     sender = pre.fund_eoa()
     receiver = pre.fund_eoa(amount=1)
     gas_remaining = gas_benchmark_value
+    gas_used = 0
     txs = []
     post: dict[Address, Account] = {}
     while gas_remaining >= base_gas + auth_gas:
@@ -612,12 +616,16 @@ def test_auth_transaction(
         refund = min(
             auth_count * auth_refund, gas_limit // fork.max_refund_quotient()
         )
-        gas_remaining -= gas_limit - refund
+        tx_gas_used = gas_limit - refund
+        gas_used += tx_gas_used
+        # The block gas is the larger of the execution and state gas.
+        state_gas = auth_count * auth_state_gas
+        gas_remaining -= max(tx_gas_used - state_gas, state_gas)
 
     benchmark_test(
         post=post,
         blocks=[Block(txs=txs)],
-        expected_benchmark_gas_used=gas_benchmark_value - gas_remaining,
+        expected_benchmark_gas_used=gas_used,
     )
 
 
