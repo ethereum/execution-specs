@@ -330,6 +330,12 @@ class Account(BaseAccount):
     state.
     """
 
+    EMPTY: ClassVar["Account"]
+    """
+    Expect an account that exists in the state with a zero nonce and balance,
+    no code and no storage.
+    """
+
     model_config = {
         **CamelModel.model_config,
         "frozen": True,
@@ -593,6 +599,9 @@ class Account(BaseAccount):
         kwargs.update(to_kwargs_dict(account_2))
 
         return cls(**kwargs)
+
+
+Account.EMPTY = Account(nonce=0, balance=0, code=b"", storage={})
 
 
 def _spec_account(account: Account) -> spec_state.Account:
