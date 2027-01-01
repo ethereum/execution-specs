@@ -87,6 +87,14 @@ def build_block_environment(
             fork.BlockAccessListBuilder()
         )
 
+    if fork.has_process_pq_registration_disabling:
+        parent_timestamp = env.parent_timestamp
+        kw_arguments["parent_time"] = (
+            U256(int(parent_timestamp))
+            if parent_timestamp is not None
+            else None
+        )
+
     if fork.has_slot_number:
         slot_number = env.slot_number
         kw_arguments["slot_number"] = (

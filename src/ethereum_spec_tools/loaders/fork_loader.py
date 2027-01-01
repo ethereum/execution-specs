@@ -76,6 +76,20 @@ class ForkLoad:
         return self._module("fork").process_general_purpose_requests
 
     @property
+    def process_pq_registration_disabling(self) -> Any:
+        """process_pq_registration_disabling function of the given fork."""
+        return self._module("fork").process_pq_registration_disabling
+
+    @property
+    def has_process_pq_registration_disabling(self) -> bool:
+        """
+        Check if the fork has a `process_pq_registration_disabling` function.
+        """
+        return hasattr(
+            self._module("fork"), "process_pq_registration_disabling"
+        )
+
+    @property
     def process_unchecked_system_transaction(self) -> Any:
         """process_unchecked_system_transaction function of the given fork."""
         return self._module("fork").process_unchecked_system_transaction

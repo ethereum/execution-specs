@@ -78,6 +78,7 @@ class BlockEnvironment:
     number: Uint
     base_fee_per_gas: Uint
     time: U256
+    parent_time: U256
     prev_randao: Bytes32
     excess_blob_gas: U64
     parent_beacon_block_root: Hash32

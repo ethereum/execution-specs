@@ -413,7 +413,8 @@ class T8N(Load):
         )
 
     def _run_blockchain_test(self, block_env: Any, block_output: Any) -> None:
-        # Same order as the fork's `apply_body`: beacon roots, then history.
+        # Same order as the fork's `apply_body`: beacon roots, history, then
+        # the disabling of the post-quantum registration contracts.
         if self.fork.has_beacon_roots_address:
             self.fork.process_unchecked_system_transaction(
                 block_env=block_env,
@@ -427,6 +428,9 @@ class T8N(Load):
                 target_address=self.fork.HISTORY_STORAGE_ADDRESS,
                 data=block_env.block_hashes[-1],  # The parent hash
             )
+
+        if self.fork.has_process_pq_registration_disabling:
+            self.fork.process_pq_registration_disabling(block_env)
 
         self._process_txs(block_env, block_output)
 

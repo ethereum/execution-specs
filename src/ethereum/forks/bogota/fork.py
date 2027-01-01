@@ -137,6 +137,18 @@ BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS = hex_to_address(
 HISTORY_STORAGE_ADDRESS = hex_to_address(
     "0x0000F90827F1C53a10cb7A02335B175320002935"
 )
+PQ_REGISTRATION_DISABLE_TIMESTAMP = U256(2**63)
+"""
+Timestamp from which the post-quantum registration contracts are disabled,
+per [EIP-8588]. The value is a placeholder until the EIP sets one.
+
+[EIP-8588]: https://eips.ethereum.org/EIPS/eip-8588
+"""
+DISABLE_CALLDATA = b"\x01"
+"""
+Calldata of the system calls that disable the post-quantum registration
+contracts.
+"""
 MAX_BLOCK_SIZE = 10_485_760
 SAFETY_MARGIN = 2_097_152
 MAX_RLP_BLOCK_SIZE = MAX_BLOCK_SIZE - SAFETY_MARGIN
@@ -319,6 +331,7 @@ def execute_block(
         number=block.header.number,
         base_fee_per_gas=block.header.base_fee_per_gas,
         time=block.header.timestamp,
+        parent_time=parent_header.timestamp,
         prev_randao=block.header.prev_randao,
         excess_blob_gas=block.header.excess_blob_gas,
         parent_beacon_block_root=block.header.parent_beacon_block_root,
@@ -849,6 +862,8 @@ def apply_body(
         data=block_env.block_hashes[-1],  # The parent hash
     )
 
+    process_pq_registration_disabling(block_env)
+
     for i, tx in enumerate(map(decode_transaction, transactions)):
         process_transaction(block_env, block_output, tx, Uint(i))
 
@@ -875,6 +890,42 @@ def apply_body(
     )
 
     return block_output
+
+
+def process_pq_registration_disabling(block_env: vm.BlockEnvironment) -> None:
+    """
+    Disable the post-quantum registration contracts in the _disabling block_,
+    the first block with a timestamp at or after
+    [`PQ_REGISTRATION_DISABLE_TIMESTAMP`][t], and do nothing in any other
+    block ([EIP-8588]).
+
+    A system call with [`DISABLE_CALLDATA`][d] sets the inhibitor of the
+    called contract without dequeuing its requests, so that the contract
+    rejects every request from then on. The block is invalid if either
+    contract has no code or its call fails.
+
+    [EIP-8588]: https://eips.ethereum.org/EIPS/eip-8588
+    [t]: ref:ethereum.forks.bogota.fork.PQ_REGISTRATION_DISABLE_TIMESTAMP
+    [d]: ref:ethereum.forks.bogota.fork.DISABLE_CALLDATA
+    """
+    if not (
+        block_env.parent_time
+        < PQ_REGISTRATION_DISABLE_TIMESTAMP
+        <= block_env.time
+    ):
+        return
+
+    process_checked_system_transaction(
+        block_env=block_env,
+        target_address=VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+        data=DISABLE_CALLDATA,
+    )
+
+    process_checked_system_transaction(
+        block_env=block_env,
+        target_address=BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+        data=DISABLE_CALLDATA,
+    )
 
 
 def process_general_purpose_requests(
@@ -944,6 +995,11 @@ def process_general_purpose_requests(
             BUILDER_EXIT_REQUEST_TYPE
             + system_builder_exit_tx_output.return_data
         )
+
+    # The post-quantum registration contracts are no longer called once
+    # they are disabled (EIP-8588).
+    if block_env.time >= PQ_REGISTRATION_DISABLE_TIMESTAMP:
+        return
 
     system_validator_pq_registration_tx_output = (
         process_checked_system_transaction(
