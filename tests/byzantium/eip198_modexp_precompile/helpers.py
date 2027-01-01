@@ -173,6 +173,21 @@ class ModExpOutput(TestParameterGroup):
         return bytes(self.returned_data)
 
 
+GQUADDIVISOR = 20
+
+
+def multiplication_complexity(length: int) -> int:
+    """
+    Return the EIP-198 multiplication complexity of operands whose longer one,
+    base or modulus, has `length` bytes.
+    """
+    if length <= 64:
+        return length**2
+    if length <= 1024:
+        return length**2 // 4 + 96 * length - 3072
+    return length**2 // 16 + 480 * length - 199680
+
+
 WORD_MAX = 2**64 - 1
 
 

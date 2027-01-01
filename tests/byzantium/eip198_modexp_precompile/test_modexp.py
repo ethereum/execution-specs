@@ -13,14 +13,22 @@ from execution_testing import (
     Environment,
     Op,
     StateTestFiller,
+    Storage,
     Transaction,
     compute_create_address,
+    keccak256,
 )
 from execution_testing.base_types.base_types import (
     FixedSizeBytes,
 )
 
-from .helpers import ModExpInput, ModExpOutput, saturated_word_case
+from .helpers import (
+    GQUADDIVISOR,
+    ModExpInput,
+    ModExpOutput,
+    multiplication_complexity,
+    saturated_word_case,
+)
 
 REFERENCE_SPEC_GIT_PATH = "EIPS/eip-198.md"
 REFERENCE_SPEC_VERSION = "5c8f066acb210c704ef80c1033a941aa5374aac5"
@@ -559,3 +567,72 @@ def test_modexp(
     post[account] = Account(storage={0: output.call_success})
 
     state_test(env=env, pre=pre, post=post, tx=tx)
+
+
+@pytest.mark.valid_from("Byzantium")
+@pytest.mark.valid_until("Istanbul")
+@pytest.mark.parametrize("longest", ["base", "modulus"])
+@pytest.mark.parametrize("length", [1022, 1024, 1025, 1026, 1056, 2048])
+@pytest.mark.parametrize(
+    "missing_gas",
+    [
+        pytest.param(0, id="exact_gas"),
+        pytest.param(1, id="out_of_gas"),
+    ],
+)
+def test_modexp_long_operand_gas(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    longest: str,
+    length: int,
+    missing_gas: int,
+) -> None:
+    """
+    Test the EIP-198 gas cost around and above the last length threshold of
+    the multiplication complexity.
+    """
+    if longest == "base":
+        base_length, modulus_length = length, 32
+    elif longest == "modulus":
+        base_length, modulus_length = 32, length
+    else:
+        raise ValueError(f"Unknown operand: {longest}")
+    base = b"\xff" * base_length
+    modulus = b"\xff" * (modulus_length - 1) + b"\xfd"
+    exponent = 2**32 - 1
+    result = pow(
+        int.from_bytes(base, "big"), exponent, int.from_bytes(modulus, "big")
+    ).to_bytes(len(modulus), "big")
+    mod_exp_input = ModExpInput(
+        base=base, exponent=exponent.to_bytes(4, "big"), modulus=modulus
+    )
+
+    iterations = exponent.bit_length() - 1
+    gas_cost = multiplication_complexity(length) * iterations // GQUADDIVISOR
+    call_success = missing_gas == 0
+    returned_data = result if call_success else b""
+
+    storage = Storage()
+    account = pre.deploy_contract(
+        Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+        + Op.SSTORE(
+            storage.store_next(call_success),
+            Op.CALL(
+                gas=gas_cost - missing_gas,
+                address=0x05,
+                args_size=Op.CALLDATASIZE,
+            ),
+        )
+        + Op.SSTORE(storage.store_next(len(returned_data)), Op.RETURNDATASIZE)
+        + Op.RETURNDATACOPY(0, 0, Op.RETURNDATASIZE)
+        + Op.SSTORE(
+            storage.store_next(keccak256(returned_data)),
+            Op.SHA3(0, Op.RETURNDATASIZE),
+        )
+        + Op.STOP,
+        storage=storage.canary(),
+    )
+
+    tx = Transaction(to=account, data=mod_exp_input, sender=pre.fund_eoa())
+
+    state_test(pre=pre, post={account: Account(storage=storage)}, tx=tx)
