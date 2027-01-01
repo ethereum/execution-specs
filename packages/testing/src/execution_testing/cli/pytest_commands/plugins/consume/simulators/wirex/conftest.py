@@ -40,6 +40,7 @@ from execution_testing.fixtures.consume import (
     TestCaseStream,
 )
 
+from ..helpers.group_splitter import split_oversized_groups
 from ..helpers.mock_peer import dial_mock_peer, fork_schedule_of
 from ..helpers.test_tracker import (
     GroupVariants,
@@ -330,11 +331,12 @@ def _chain_properties(
 def pytest_collection_modifyitems(
     session: pytest.Session, config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """Count tests per pre-allocation group and sort largest first."""
+    """Split large pre-allocation groups before counting and sorting them."""
     supported_formats = getattr(config, "supported_fixture_formats", [])
     if BlockchainEngineXFixture not in supported_formats:
         return
 
+    split_oversized_groups(config, items)
     group_counts = count_tests_per_group(session, items)
 
     chain_properties: Dict[str, ChainProperties] = {}

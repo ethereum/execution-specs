@@ -114,9 +114,7 @@ def _collect(tmp_path: Path, sort: bool) -> tuple[list[str], dict[str, int]]:
     session = SimpleNamespace(stash=pytest.Stash())
 
     def getoption(name: str, default: Any = None) -> Any:
-        del default
-        assert name == "wirex_sort_by_chain_length"
-        return sort
+        return sort if name == "wirex_sort_by_chain_length" else default
 
     config = SimpleNamespace(
         supported_fixture_formats=[BlockchainEngineXFixture],
