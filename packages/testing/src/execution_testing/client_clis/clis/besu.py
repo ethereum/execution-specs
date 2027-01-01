@@ -29,7 +29,7 @@ from execution_testing.forks import Fork
 
 from ..cli_types import TransitionToolOutput
 from ..ethereum_cli import EthereumCLI
-from ..fixture_consumer_tool import FixtureConsumerTool
+from ..fixture_consumer_tool import FixtureConsumerTool, FixtureFailedError
 from ..transition_tool import (
     Profiler,
     TransitionTool,
@@ -598,7 +598,8 @@ class BesuFixtureConsumer(
                 command, result, fixture_path, debug_output_path
             )
 
-        if result.returncode != 0:
+        # Exit code 1 means a test failed; the reason is in the results.
+        if result.returncode not in (0, 1) or not result.stdout.strip():
             raise Exception(
                 f"Unexpected exit code:\n{' '.join(command)}\n\n"
                 f"Error:\n{result.stderr}"
@@ -609,7 +610,35 @@ class BesuFixtureConsumer(
         if "Failed:" in stdout:
             failed_match = re.search(r"Failed:\s+(\d+)", stdout)
             if failed_match and int(failed_match.group(1)) > 0:
-                raise Exception(f"Blockchain test failed:\n{stdout}")
+                raise FixtureFailedError(
+                    self._block_test_reason(stdout, fixture_name),
+                    command=command,
+                    logs=f"{stdout}\n{result.stderr}",
+                )
+
+        if result.returncode != 0:
+            raise Exception(
+                f"Unexpected exit code:\n{' '.join(command)}\n\n"
+                f"Output:\n{stdout}\n\nError:\n{result.stderr}"
+            )
+
+    @staticmethod
+    def _block_test_reason(stdout: str, fixture_name: str | None) -> str:
+        """Return the list of failed tests, without progress and totals."""
+        failed = re.search(r"^Failed tests:\n(.+?)\n=+$", stdout, re.M | re.S)
+        if not failed:
+            return stdout.strip()
+        return failed[1].strip().removeprefix(f"- {fixture_name}: ")
+
+    @staticmethod
+    def _state_test_reason(row: Dict[str, Any]) -> str:
+        """Return what Besu says about a failed state test."""
+        reason = [row.get("validationError") or row.get("error") or ""]
+        if "stateRoot" in row:
+            # Besu doesn't say which of the two is wrong.
+            reason.append(f"ended with state root {row['stateRoot']}")
+            reason.append(f"and logs hash {row.get('postLogsHash')}")
+        return "\n".join(filter(None, reason))
 
     @cache  # noqa
     def consume_state_test_file(
@@ -643,7 +672,8 @@ class BesuFixtureConsumer(
                 command, result, fixture_path, debug_output_path
             )
 
-        if result.returncode != 0:
+        # Exit code 1 means a test failed; the reason is in the results.
+        if result.returncode not in (0, 1):
             raise Exception(
                 f"Unexpected exit code:\n{' '.join(command)}\n\n"
                 f"Error:\n{result.stderr}"
@@ -661,6 +691,8 @@ class BesuFixtureConsumer(
                 entry = json.loads(line)
                 if "test" in entry and "name" not in entry:
                     entry["name"] = entry["test"]
+                if not entry.get("pass", True):
+                    entry["error"] = self._state_test_reason(entry)
                 results.append(entry)
             except json.JSONDecodeError as e:
                 raise Exception(
@@ -668,6 +700,11 @@ class BesuFixtureConsumer(
                     f"Offending line:\n{line}\n\n"
                     f"Error: {e}"
                 ) from e
+        if result.returncode != 0 and all(r["pass"] for r in results):
+            raise Exception(
+                f"Unexpected exit code:\n{' '.join(command)}\n\n"
+                f"Output:\n{result.stdout}\n\nError:\n{result.stderr}"
+            )
         return results
 
     def consume_state_test(
@@ -696,18 +733,8 @@ class BesuFixtureConsumer(
             assert len(test_result) == 1, (
                 f"Test result for {fixture_name} missing"
             )
-            assert test_result[0]["pass"], (
-                f"State test failed: "
-                f"{test_result[0].get('error', 'unknown error')}"
-            )
-        else:
-            if any(not r["pass"] for r in file_results):
-                exception_text = "State test failed: \n" + "\n".join(
-                    f"{r['name']}: " + r.get("error", "unknown error")
-                    for r in file_results
-                    if not r["pass"]
-                )
-                raise Exception(exception_text)
+            file_results = test_result
+        self.raise_on_failure(file_results, fixture_name)
 
     def consume_fixture(
         self,

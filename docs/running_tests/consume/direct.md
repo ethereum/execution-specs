@@ -37,7 +37,30 @@ The interface clients share for their block and engine test runners is described
 - **Module scope**: Tests EVM, respectively block import, in isolation, not full client behavior.
 - **Interface dependency**: Requires client-specific test interfaces.
 
+## Reading Failures
+
+Each failed test is shown once, with what the spec expects and what every client did:
+
+```text
+✗ test_multi_transaction_gas_accounting
+│ i Test block gas accounting with refunds per EIP-7778.
+│ ≡ fork=Amsterdam  refund_type=STORAGE_CLEAR  exceed_block_gas_limit=True
+│ ↗ tests/amsterdam/eip7778_block_gas_accounting_without_refunds/test_gas_accounting.py:109
+│
+├─ spec  accepts the block · ↗ EIP-7778
+└─ geth  rejects it
+         could not apply tx 1 [0xef02f0…]: gas limit reached
+```
+
+Cases of a test that fail for the same reason are shown as one, and at most 10 tests are shown. Add `-v` to see every failure in full, with the client's command and logs. It also shows pytest's own header and progress.
+
 ## Example Usage
+
+Compare two clients by using `--bin` more than once:
+
+```bash
+uv run consume direct --input ./fixtures --bin=go-ethereum/evm --bin=erigon/evm
+```
 
 Only run state tests (by using a mark filter, `-m`) from a local `fixtures` folder with go-ethereum:
 

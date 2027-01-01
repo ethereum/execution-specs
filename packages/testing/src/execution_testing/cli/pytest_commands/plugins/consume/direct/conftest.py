@@ -17,6 +17,14 @@ from execution_testing.base_types import to_json
 from execution_testing.cli.pytest_commands.plugins.consume.consume import (
     FixturesSource,
 )
+from execution_testing.cli.pytest_commands.plugins.consume.direct.failure_report import (  # noqa: E501, F401
+    pytest_runtest_makereport,
+    pytest_terminal_summary,
+)
+from execution_testing.cli.pytest_commands.plugins.consume.direct.short_reporter import (  # noqa: E501, F401
+    pytest_collection_modifyitems,
+    pytest_sessionstart,
+)
 from execution_testing.client_clis.ethereum_cli import EthereumCLI
 from execution_testing.client_clis.fixture_consumer_tool import (
     FixtureConsumerTool,
