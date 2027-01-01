@@ -1,210 +1,68 @@
 """Benchmark BLAKE2F precompile."""
 
-import random
-
 import pytest
 from execution_testing import (
-    Address,
-    Alloc,
     BenchmarkTestFiller,
-    Block,
-    Bytes,
+    Bytecode,
     Fork,
     JumpLoopGenerator,
     Op,
-    ReceiptStatusExpected,
-    Transaction,
-    WhileGas,
 )
 
+from tests.benchmark.helper.loops import looped_opcode_count
 from tests.benchmark.helper.precompile import Precompile
 from tests.istanbul.eip152_blake2.common import Blake2bInput
 from tests.istanbul.eip152_blake2.spec import Spec as Blake2bSpec
 
 
-@pytest.mark.parametrize(
-    "precompile_address,calldata",
-    [
-        pytest.param(
-            Blake2bSpec.BLAKE2_PRECOMPILE_ADDRESS,
-            Blake2bInput(rounds=0xFFFF, f=True),
-            id="blake2f",
-        ),
-        pytest.param(
-            Blake2bSpec.BLAKE2_PRECOMPILE_ADDRESS,
-            Blake2bInput(rounds=0, f=True),
-            id="blake2f_zero_rounds",
-        ),
-    ],
-)
-def test_blake2f(
-    benchmark_test: BenchmarkTestFiller,
-    fork: Fork,
-    precompile_address: Address,
-    calldata: bytes,
-) -> None:
-    """Benchmark BLAKE2F precompile."""
-    if precompile_address not in fork.precompiles():
-        pytest.skip("Precompile not enabled")
-
-    attack_block = Op.POP(
-        Op.STATICCALL(
-            gas=Op.GAS, address=precompile_address, args_size=Op.CALLDATASIZE
-        ),
-    )
-
-    benchmark_test(
-        target_opcode=Precompile.BLAKE2F,
-        code_generator=JumpLoopGenerator(
-            setup=Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE),
-            attack_block=attack_block,
-            tx_kwargs={"data": calldata},
-        ),
-    )
-
-
 @pytest.mark.repricing
-@pytest.mark.parametrize("num_rounds", [1, 6, 12, 24])
-def test_blake2f_benchmark(
-    benchmark_test: BenchmarkTestFiller,
-    fork: Fork,
-    num_rounds: int,
-) -> None:
-    """Benchmark BLAKE2F precompile with varying number of rounds."""
-    precompile_address = Blake2bSpec.BLAKE2_PRECOMPILE_ADDRESS
-    if precompile_address not in fork.precompiles():
-        pytest.skip("Precompile not enabled")
-
-    calldata = Blake2bInput(rounds=num_rounds, f=True)
-
-    attack_block = Op.POP(
-        Op.STATICCALL(
-            gas=Op.GAS, address=precompile_address, args_size=Op.CALLDATASIZE
-        ),
-    )
-
-    benchmark_test(
-        target_opcode=Precompile.BLAKE2F,
-        code_generator=JumpLoopGenerator(
-            setup=Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE),
-            attack_block=attack_block,
-            tx_kwargs={"data": calldata},
-        ),
-    )
-
-
-@pytest.mark.repricing
-@pytest.mark.parametrize("num_rounds", [1, 6, 12, 24])
+@pytest.mark.parametrize("num_rounds", [1, 4096])
 def test_blake2f_uncachable(
     benchmark_test: BenchmarkTestFiller,
-    pre: Alloc,
     fork: Fork,
     gas_benchmark_value: int,
-    tx_gas_limit: int,
     num_rounds: int,
 ) -> None:
     """
-    Benchmark BLAKE2F with unique input per call.
+    Benchmark BLAKE2F with the final block flag flipped in every call.
 
-    Each iteration writes the 64-byte output back to offset 4 in
-    memory, overwriting the h[] state so every call receives a
-    distinct input, avoiding precompile result caching in
-    clients.
+    Two inputs, with and without the flag, take turns. Each output is the
+    state of the other input.
     """
-    precompile_address = Blake2bSpec.BLAKE2_PRECOMPILE_ADDRESS
-    if precompile_address not in fork.precompiles():
-        pytest.skip("Precompile not enabled")
+    gas_costs = fork.gas_costs()
+    final = bytes(Blake2bInput(rounds=num_rounds, f=True))
+    not_final = bytes(Blake2bInput(rounds=num_rounds, f=False))
+    size = len(final)
+    state_offset = Blake2bSpec.BLAKE2_PRECOMPILE_ROUNDS_LENGTH
 
-    intrinsic_gas_calculator = fork.transaction_intrinsic_cost_calculator()
-
-    # BLAKE2F costs num_rounds gas.
-    gsc = fork.gas_costs()
-    precompile_cost = (
-        num_rounds * gsc.PRECOMPILE_BLAKE2F_PER_ROUND
-    ) + gsc.PRECOMPILE_BLAKE2F_BASE
-
-    attack_block = Op.POP(
-        Op.STATICCALL(
-            gas=Op.GAS,
-            address=precompile_address,
-            args_size=Op.CALLDATASIZE,
-            # override the h state
-            ret_offset=4,
-            ret_size=64,
-            # gas accounting
-            address_warm=True,
-            inner_call_cost=precompile_cost,
-        ),
-    )
-
-    # rounds: data[0:4] 4 bytes
-    # h: data[4:68] 64 bytes
-    # m: data[68:196] 128 bytes
-    # t: data[196:212] 16 bytes
-    # f: data[212:213] 1 byte
-    setup = Op.CALLDATACOPY(
-        0,
-        0,
-        Op.CALLDATASIZE,
-        # gas accounting
-        data_size=213,
-        old_memory_size=0,
-        new_memory_size=213,
-    )
-    setup_cost = setup.gas_cost(fork)
-
-    loop = WhileGas(
-        body=attack_block,
-        fork=fork,
-    )
-    code = setup + loop
-    attack_contract_address = pre.deploy_contract(code=code)
-
-    iteration_cost = loop.gas_cost(fork)
-
-    base_calldata = bytes(Blake2bInput(rounds=num_rounds, f=True))
-
-    txs: list[Transaction] = []
-    remaining_gas = gas_benchmark_value
-    rng = random.Random(42)
-
-    expected_opcode_count = 0
-    while remaining_gas > 0:
-        per_tx_gas = min(tx_gas_limit, remaining_gas)
-        h_state = rng.randbytes(64)
-
-        calldata = Bytes(
-            base_calldata[:4]  # rounds
-            + h_state  # h
-            + base_calldata[68:]  # m, t, f
-        )
-
-        intrinsic = intrinsic_gas_calculator(
-            calldata=calldata,
-            return_cost_deducted_prior_execution=True,
-        )
-        gas_for_loop = per_tx_gas - intrinsic - setup_cost
-        if gas_for_loop < iteration_cost:
-            break
-
-        expected_opcode_count += gas_for_loop // iteration_cost
-
-        txs.append(
-            Transaction(
-                to=attack_contract_address,
-                sender=pre.fund_eoa(),
-                gas_limit=per_tx_gas,
-                data=calldata,
+    def compress(input_offset: int, next_input_offset: int) -> Bytecode:
+        return Op.POP(
+            Op.STATICCALL(
+                address=Blake2bSpec.BLAKE2_PRECOMPILE_ADDRESS,
+                args_offset=input_offset,
+                args_size=size,
+                ret_offset=next_input_offset + state_offset,
+                ret_size=Blake2bSpec.BLAKE2B_PRECOMPILE_H_LENGTH,
+                # gas accounting
+                address_warm=True,
+                inner_call_cost=gas_costs.PRECOMPILE_BLAKE2F_BASE
+                + gas_costs.PRECOMPILE_BLAKE2F_PER_ROUND * num_rounds,
             )
         )
-        remaining_gas -= per_tx_gas
 
-    assert len(txs) != 0, "No transactions were added to the test."
+    attack_block = compress(0, size) + compress(size, 0)
 
     benchmark_test(
-        target_opcode=Op.STATICCALL,
-        skip_gas_used_validation=True,
-        verifications=[ReceiptStatusExpected()],
-        blocks=[Block(txs=txs)],
-        expected_opcode_count=expected_opcode_count,
+        target_opcode=Precompile.BLAKE2F,
+        code_generator=JumpLoopGenerator(
+            # The sender balance makes the inputs different in every
+            # transaction.
+            setup=Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+            + Op.MSTORE(state_offset, Op.BALANCE(Op.ORIGIN)),
+            attack_block=attack_block,
+            tx_kwargs={"data": final + not_final},
+        ),
+        expected_opcode_count=looped_opcode_count(
+            Op.STATICCALL, attack_block, gas_benchmark_value, fork
+        ),
     )
