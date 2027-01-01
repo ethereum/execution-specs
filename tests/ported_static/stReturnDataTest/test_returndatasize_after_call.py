@@ -8,18 +8,23 @@ state_tests/stReturnDataTest/returndatasize_after_failing_staticcallFiller.json
 state_tests/stReturnDataTest/returndatasize_after_successful_callcodeFiller.json
 state_tests/stReturnDataTest/returndatasize_after_successful_delegatecallFiller.json
 state_tests/stReturnDataTest/returndatasize_after_successful_staticcallFiller.json
+state_tests/stReturnDataTest/call_then_call_value_fail_then_returndatasizeFiller.json
+state_tests/stReturnDataTest/returndatasize_bugFiller.json
 
-@manually-enhanced: Do not overwrite. Six fillers parametrized by call
+@manually-enhanced: Do not overwrite. Eight fillers parametrized by call
 opcode (plus CALL) and callee outcome. The failing fillers' bare REVERT only
 failed through a stack underflow; it is now a REVERT with data, an INVALID
 callee, and callees whose gas runs out at a chosen opcode or covers them
-exactly.
+exactly. A call first fills the buffer, so a stale buffer is caught. The
+returndatasize_bug callee ran out of gas before its unaffordable call, so
+that case is now a direct call the caller cannot afford.
 """
 
 import pytest
 from execution_testing import (
     Account,
     Alloc,
+    Bytecode,
     Fork,
     Op,
     Opcode,
@@ -29,6 +34,8 @@ from execution_testing import (
 
 REFERENCE_SPEC_GIT_PATH = "N/A"
 REFERENCE_SPEC_VERSION = "N/A"
+
+pytestmark = pytest.mark.valid_from("Byzantium")
 
 RETURN_SIZE = 6
 PRESET_VALUE = 0xFFFFFFFF
@@ -44,7 +51,6 @@ PRESET_VALUE = 0xFFFFFFFF
         "state_tests/stReturnDataTest/returndatasize_after_successful_staticcallFiller.json",  # noqa: E501
     ],
 )
-@pytest.mark.valid_from("Byzantium")
 @pytest.mark.with_all_call_opcodes
 @pytest.mark.parametrize(
     "outcome",
@@ -63,6 +69,7 @@ def test_returndatasize_after_call(
     state_test: StateTestFiller,
     pre: Alloc,
     fork: Fork,
+    prefill_buffer_call: Bytecode,
     call_opcode: Opcode,
     outcome: str,
 ) -> None:
@@ -137,7 +144,8 @@ def test_returndatasize_after_call(
         call = call_opcode(gas=call_gas, address=callee)
 
     target = pre.deploy_contract(
-        code=Op.POP(call)
+        code=prefill_buffer_call
+        + Op.POP(call)
         + Op.SSTORE(key=0, value=Op.RETURNDATASIZE)
         + Op.STOP,
         storage={0: PRESET_VALUE},
@@ -146,5 +154,45 @@ def test_returndatasize_after_call(
     tx = Transaction(sender=pre.fund_eoa(), to=target)
 
     post = {target: Account(storage={0: expected_size})}
+
+    state_test(pre=pre, post=post, tx=tx)
+
+
+@pytest.mark.ported_from(
+    [
+        "state_tests/stReturnDataTest/call_then_call_value_fail_then_returndatasizeFiller.json",  # noqa: E501
+        "state_tests/stReturnDataTest/returndatasize_bugFiller.json",
+    ],
+)
+@pytest.mark.with_all_call_opcodes(
+    selector=lambda call_opcode: call_opcode in (Op.CALL, Op.CALLCODE)
+)
+def test_returndatasize_after_insufficient_balance_call(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    prefill_buffer_call: Bytecode,
+    prefill_size: int,
+    call_opcode: Opcode,
+) -> None:
+    """
+    Store RETURNDATASIZE after a call whose value the caller cannot afford.
+
+    The call fails before the callee runs, and still empties the buffer an
+    earlier call filled.
+    """
+    callee = pre.deploy_contract(code=Op.RETURN(offset=0, size=RETURN_SIZE))
+    # The target has no balance, so it cannot send any value.
+    target = pre.deploy_contract(
+        code=prefill_buffer_call
+        + Op.SSTORE(key=1, value=Op.RETURNDATASIZE)
+        + Op.POP(call_opcode(address=callee, value=1))
+        + Op.SSTORE(key=0, value=Op.RETURNDATASIZE)
+        + Op.STOP,
+        storage={0: PRESET_VALUE, 1: PRESET_VALUE},
+    )
+
+    tx = Transaction(sender=pre.fund_eoa(), to=target)
+
+    post = {target: Account(storage={0: 0, 1: prefill_size})}
 
     state_test(pre=pre, post=post, tx=tx)
