@@ -102,6 +102,13 @@ def ether_transfer_case(
         senders = get_single_sender_list(pre)
         receivers = senders
 
+    elif case_id == "diff_acc_to_self":
+        """Multiple senders, each sending to itself."""
+        if balance or receiver_account_type.delegated:
+            pytest.skip("a self-transfer has no receiver account type")
+        senders = get_distinct_sender_list(pre)
+        receivers = senders
+
     elif case_id == "a_to_b":
         """One sender → one receiver."""
         senders = get_single_sender_list(pre)
@@ -132,6 +139,7 @@ def ether_transfer_case(
     "case_id",
     [
         "a_to_a",
+        pytest.param("diff_acc_to_self", marks=pytest.mark.repricing),
         "a_to_b",
         "diff_acc_to_b",
         "a_to_diff_acc",
@@ -190,6 +198,7 @@ def test_ether_transfers(
 
     Scenarios:
     - a_to_a: one sender → one sender
+    - diff_acc_to_self: multiple senders, each → itself
     - a_to_b: one sender → one receiver
     - diff_acc_to_b: multiple senders → one receiver
     - a_to_diff_acc: one sender → multiple receivers
@@ -204,7 +213,7 @@ def test_ether_transfers(
     sends_value = transfer_amount > 0
     distinct_receivers = case_id in ("a_to_diff_acc", "diff_acc_to_diff_acc")
 
-    if case_id == "a_to_a":
+    if case_id in ("a_to_a", "diff_acc_to_self"):
         recipient_type = RecipientType.SELF
     elif receiver_account_type.delegated:
         recipient_type = RecipientType.DELEGATION_7702
@@ -255,7 +264,11 @@ def test_ether_transfers(
 
         gas_used += tx_cost
 
-        receiver = next(receivers)
+        if recipient_type == RecipientType.SELF:
+            sender = receiver = next(senders)
+        else:
+            receiver = next(receivers)
+            sender = next(senders)
         token_transfers[receiver] = (
             token_transfers.get(receiver, 0) + transfer_amount
         )
@@ -265,7 +278,7 @@ def test_ether_transfers(
                 to=receiver,
                 value=transfer_amount,
                 gas_limit=tx_cost,
-                sender=next(senders),
+                sender=sender,
                 access_list=(
                     [AccessList(address=receiver, storage_keys=[])]
                     if warm_access

@@ -22,6 +22,7 @@ from execution_testing.test_types import (
     Alloc,
     Environment,
     Frame,
+    FrameFlag,
     FrameOutcome,
     Transaction,
 )
@@ -306,6 +307,53 @@ def test_repeat_frame_transaction_nonces_per_sender() -> None:
     for sender, first in first_nonces.items():
         nonces = [tx.nonce for tx in txs if tx.sender == sender]
         assert nonces == list(range(first, first + len(nonces)))
+
+
+def test_repeat_frame_transaction_payer_per_copy() -> None:
+    """
+    Name in each copy's receipt the payer a callable returns for that
+    copy, when every copy has a payer of its own.
+    """
+    sender = EOA(key=FRAME_SENDER_KEY)
+    payers = (Address(0x1000 + index) for index in itertools.count())
+
+    def transaction() -> Transaction:
+        return Transaction(
+            sender=sender,
+            frames=[
+                Frame.verify(flags=FrameFlag.APPROVE_EXECUTION),
+                Frame.verify(
+                    flags=FrameFlag.APPROVE_PAYMENT, target=next(payers)
+                ),
+            ],
+        )
+
+    def payer_of(tx: Transaction) -> Address:
+        assert tx.frames is not None
+        (target,) = (
+            frame.target
+            for frame in tx.frames
+            if frame.flags == FrameFlag.APPROVE_PAYMENT
+        )
+        assert target is not None
+        return Address(target)
+
+    benchmark_test = BenchmarkTest(
+        fork=Bogota,
+        pre=Alloc(),
+        tx=transaction,
+        payer=payer_of,
+        gas_benchmark_value=1_000_000,
+    )
+    assert benchmark_test.blocks is not None
+    txs = benchmark_test.blocks[-1].txs
+    assert len(txs) > 2
+    named = []
+    for tx in txs:
+        assert tx.expected_receipt is not None
+        named.append(tx.expected_receipt.payer)
+    assert named == [payer_of(tx) for tx in txs]
+    assert len(set(named)) == len(txs)
 
 
 @pytest.mark.parametrize(

@@ -182,7 +182,11 @@ class BenchmarkTest(BaseTest):
     pre: Alloc = Field(default_factory=Alloc)
     post: Alloc = Field(default_factory=Alloc)
     tx: Transaction | Callable[[], Transaction] | None = None
-    payer: Address | None = None
+    # The payer of the frame transaction `tx`, the sender by default, or a
+    # callable returning the payer of each copy.
+    payer: Callable[[Transaction], Address] | Address | None = Field(
+        default=None, union_mode="left_to_right"
+    )
     setup_blocks: List[Block] = Field(default_factory=list)
     blocks: List[Block] | None = None
     env: Environment = Field(default_factory=Environment)
@@ -394,12 +398,14 @@ class BenchmarkTest(BaseTest):
             sent[sender] += 1
             # Resolving and signing set fields on each frame, so every
             # copy needs its own.
-            return template.model_copy(
+            tx = template.model_copy(
                 update={
                     "nonce": HexNumber(nonce),
                     "frames": [f.model_copy() for f in template.frames],
                 }
-            ).resolve_frames(fork, payer=self.payer, pin_total_gas=False)
+            )
+            payer = self.payer(tx) if callable(self.payer) else self.payer
+            return tx.resolve_frames(fork, payer=payer, pin_total_gas=False)
 
         txs = [copy()]
         count = (
